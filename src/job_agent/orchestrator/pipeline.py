@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
@@ -303,8 +303,9 @@ def discover_jobs(
     job_repo = JobRepository(session)
 
     try:
-        with _open_browser(platform_name, settings) as browser:
+        with _open_browser(platform_name, settings) as browser, ExitStack() as stack:
             driver = get_platform_driver(platform_name, settings, browser)
+            stack.callback(driver.close)
 
             if is_api_platform(platform_name):
                 driver.login("", "")
@@ -354,7 +355,6 @@ def discover_jobs(
                         log.info("job_discovered", title=job.title, company=job.company)
 
             session.commit()
-            driver.close()
 
         log.info("discovery_complete", total=len(postings), new=len(stored))
         return stored
@@ -400,9 +400,10 @@ def run_pipeline(
 
     try:
         for plat in platforms_to_run:
-            with _open_browser(plat, settings) as browser:
+            with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
                 driver = get_platform_driver(plat, settings, browser)
+                stack.callback(driver.close)
 
                 if not _login_driver(driver, plat, session, ai_client, profile):
                     continue
@@ -516,8 +517,6 @@ def run_pipeline(
                         stats["skipped"] += 1
 
                     session.commit()
-
-                driver.close()
 
         # Process approved jobs from the review queue (skip in discover-only mode)
         if discover_only:
