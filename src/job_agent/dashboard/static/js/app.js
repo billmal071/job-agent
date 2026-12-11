@@ -33,7 +33,7 @@
   var lastFocus = null;
   function openDrawer() {
     if (!drawer) return;
-    lastFocus = document.activeElement;
+    if (!drawer.classList.contains('open')) lastFocus = document.activeElement;
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
     if (dScrim) dScrim.classList.add('open');
@@ -108,6 +108,15 @@
     card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
+  // Move selection; if the drawer is open, reload it so it matches the target of a/s.
+  function moveActive(card) {
+    if (!card) return;
+    var changed = !card.classList.contains('active');
+    setActive(card);
+    if (changed && drawer && drawer.classList.contains('open') && window.htmx) {
+      htmx.ajax('GET', '/feed/' + card.dataset.jobId + '/panel', { target: '#drawer-body', swap: 'innerHTML' });
+    }
+  }
   document.addEventListener('click', function (e) {
     var c = e.target.closest && e.target.closest('.job-card');
     if (c && !c.classList.contains('active')) {
@@ -132,8 +141,8 @@
     var idx = list.findIndex(function (c) { return c.classList.contains('active'); });
     var active = idx >= 0 ? list[idx] : null;
     switch (e.key) {
-      case 'j': e.preventDefault(); setActive(list[Math.min(idx + 1, list.length - 1)]); break;
-      case 'k': e.preventDefault(); setActive(list[Math.max(idx - 1, 0)]); break;
+      case 'j': e.preventDefault(); moveActive(list[Math.min(idx + 1, list.length - 1)]); break;
+      case 'k': e.preventDefault(); moveActive(list[Math.max(idx - 1, 0)]); break;
       case 'a': if (active) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
       case 's': if (active) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
       case 'o': if (active && active.dataset.url) { e.preventDefault(); window.open(active.dataset.url, '_blank', 'noopener'); } break;

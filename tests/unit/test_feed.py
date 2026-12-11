@@ -160,3 +160,29 @@ def test_cursor_paging_survives_removed_cards(client, sort, monkeypatch):
             break
         url = m.group(1).replace("&amp;", "&")
     assert sorted(seen) == sorted(f"Role {i}" for i in range(8))
+
+
+def test_platform_display_names():
+    from job_agent.dashboard.routes.feed import _platform_name
+
+    assert _platform_name(Platform.LINKEDIN) == "LinkedIn"
+    assert _platform_name(Platform.ZIPRECRUITER) == "ZipRecruiter"
+    assert _platform_name("wellfound") == "Wellfound"
+    assert _platform_name("other") == "Other"
+    assert {_platform_name(p) for p in Platform} == {
+        "LinkedIn",
+        "Indeed",
+        "Glassdoor",
+        "ZipRecruiter",
+        "Dice",
+        "Wellfound",
+    }
+
+
+def test_remote_tag_not_duplicated():
+    from job_agent.dashboard.routes.feed import _show_remote_tag
+
+    assert not _show_remote_tag(Job(remote=True, location="Remote - US"))
+    assert not _show_remote_tag(Job(remote=False, location="Berlin"))
+    assert _show_remote_tag(Job(remote=True, location="Berlin"))
+    assert _show_remote_tag(Job(remote=True, location=None))

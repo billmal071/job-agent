@@ -6,7 +6,7 @@
         <h3>{{ job.title }}</h3>
         <p class="job-meta"><span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span>{{ job.location }}</span>{% endif %}
-            <span class="plat plat-{{ job.platform.value }}">{{ job.platform.value }}</span>
+            <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
             {% if job.salary %}<span class="tag tag-money">{{ job.salary }}</span>{% endif %}</p>
     </div>
 </header>

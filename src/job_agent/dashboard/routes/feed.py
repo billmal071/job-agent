@@ -232,8 +232,33 @@ def _score_class(score: float | None) -> str:
     return "low"
 
 
+PLATFORM_NAMES = {
+    "linkedin": "LinkedIn",
+    "indeed": "Indeed",
+    "glassdoor": "Glassdoor",
+    "ziprecruiter": "ZipRecruiter",
+    "dice": "Dice",
+    "wellfound": "Wellfound",
+}
+
+
+def _platform_name(platform) -> str:
+    """Proper display name for a Platform enum or its string value."""
+    value = getattr(platform, "value", platform)
+    return PLATFORM_NAMES.get(str(value).lower(), str(value).title())
+
+
+def _show_remote_tag(job) -> bool:
+    """Show a Remote tag only if the location doesn't already say Remote."""
+    if not job.remote:
+        return False
+    return "remote" not in (job.location or "").lower()
+
+
 @bp.record_once
 def _register_helpers(state) -> None:
+    state.app.jinja_env.filters["platform_name"] = _platform_name
+    state.app.jinja_env.tests["show_remote_tag"] = _show_remote_tag
     state.app.jinja_env.filters["timeago"] = _timeago
     state.app.jinja_env.filters["score_class"] = _score_class
 

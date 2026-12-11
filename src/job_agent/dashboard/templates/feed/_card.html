@@ -11,9 +11,9 @@
         <div class="job-meta">
             <span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span><i class="bi bi-geo-alt" aria-hidden="true"></i> {{ job.location }}</span>{% endif %}
-            {% if job.remote %}<span class="tag">Remote</span>{% endif %}
+            {% if job is show_remote_tag %}<span class="tag">Remote</span>{% endif %}
             {% if job.salary %}<span class="tag tag-money"><i class="bi bi-cash" aria-hidden="true"></i> {{ job.salary }}</span>{% endif %}
-            <span class="plat plat-{{ job.platform.value }}">{{ job.platform.value }}</span>
+            <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
             {% if job.easy_apply %}<span class="tag">Easy apply</span>{% endif %}
             {% if job.status.value not in ('discovered', 'matched') %}<span class="tag tag-status">{{ job.status.value|replace('_', ' ') }}</span>{% endif %}
             <time class="muted" datetime="{{ job.discovered_at.isoformat() if job.discovered_at }}">found {{ job.discovered_at|timeago }}</time>

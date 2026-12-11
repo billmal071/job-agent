@@ -61,7 +61,7 @@
             {% for p in platforms %}
             <label class="chip">
                 <input type="checkbox" name="platform" value="{{ p.value }}" {{ 'checked' if p.value in f.platforms }}>
-                <span>{{ p.value|capitalize }}</span>
+                <span>{{ p|platform_name }}</span>
             </label>
             {% endfor %}
             <label class="chip chip-saved">
