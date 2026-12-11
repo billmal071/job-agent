@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 
 from job_agent.db.models import Platform
 from job_agent.platforms.api.base import ApiJobSource, html_to_text
@@ -54,8 +54,18 @@ class ArbeitnowSource(ApiJobSource):
     source_name = "Arbeitnow"
     API = "https://www.arbeitnow.com/api/job-board-api"
 
+    MAX_PAGES = 3
+
     def fetch(self, query, location, remote, limit):
-        return self.parse(self._get_cached(self.API).json())
+        out: list[JobPosting] = []
+        url: str | None = self.API
+        for _ in range(self.MAX_PAGES):
+            if not url or len(out) >= max(limit, 1) * 4:
+                break
+            data = self._get_cached(url).json()
+            out.extend(self.parse(data))
+            url = ((data or {}).get("links") or {}).get("next")
+        return out
 
     def parse(self, data) -> list[JobPosting]:
         out = []
@@ -127,12 +137,17 @@ class WeWorkRemotelySource(ApiJobSource):
 
     def fetch(self, query, location, remote, limit):
         out: list[JobPosting] = []
-        for cat in self.config.categories or ["remote-programming-jobs"]:
+        cats = self.config.categories or ["remote-programming-jobs"]
+        failures = 0
+        for cat in cats:
             try:
                 resp = self._get_cached(self.FEED.format(category=cat))
                 out.extend(self.parse(resp.text, cat))
             except Exception as e:
+                failures += 1
                 log.warning("wwr_fetch_failed", category=cat, error=str(e))
+        if failures == len(cats):
+            raise RuntimeError("weworkremotely: all category feeds failed")
         return out
 
     def parse(self, xml_text: str, category: str = "") -> list[JobPosting]:

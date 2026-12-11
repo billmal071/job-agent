@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from job_agent.db.models import Platform
 from job_agent.platforms.api.base import ApiJobSource, html_to_text
 from job_agent.platforms.base import JobPosting
@@ -39,8 +41,11 @@ class _BoardSource(ApiJobSource):
         raise NotImplementedError
 
 
+_REMOTE_RE = re.compile(r"\bremote\b(?!\s+(?:sensing|control|access))", re.IGNORECASE)
+
+
 def _is_remote(*texts: str) -> bool:
-    return any("remote" in (t or "").lower() for t in texts)
+    return any(_REMOTE_RE.search(t or "") for t in texts)
 
 
 class GreenhouseSource(_BoardSource):
@@ -117,7 +122,7 @@ class AshbySource(_BoardSource):
     source_name = "Ashby"
 
     def board_url(self, slug: str) -> str:
-        return f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+        return f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
 
     def parse(self, slug: str, data) -> list[JobPosting]:
         out = []

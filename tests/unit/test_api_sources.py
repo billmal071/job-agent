@@ -13,7 +13,12 @@ from job_agent.platforms.api.aggregators import (
     RemotiveSource,
     WeWorkRemotelySource,
 )
-from job_agent.platforms.api.base import API_PLATFORMS, USER_AGENT, is_api_platform
+from job_agent.platforms.api.base import (
+    API_PLATFORMS,
+    ApiJobSource,
+    USER_AGENT,
+    is_api_platform,
+)
 from job_agent.platforms.api.boards import AshbySource, GreenhouseSource, LeverSource
 
 GREENHOUSE = {
@@ -190,7 +195,16 @@ def test_lever(cfg):
 
 
 def test_ashby_skips_unlisted_and_strips(cfg):
-    d = AshbySource(cfg, client=_client({"api.ashbyhq.com": _json(ASHBY)}))
+    d = AshbySource(
+        cfg,
+        client=_client(
+            {
+                "api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true": _json(
+                    ASHBY
+                )
+            }
+        ),
+    )
     jobs = d.search_jobs("data")
     assert [j.title for j in jobs] == ["Data Engineer"]
     assert jobs[0].salary == "$100K - $150K"
@@ -210,11 +224,14 @@ def test_remotive(cfg):
 def test_arbeitnow_location_and_remote_filters(cfg):
     d = ArbeitnowSource(cfg, client=_client({"arbeitnow.com/api": _json(ARBEITNOW)}))
     assert len(d.search_jobs("python")) == 2
-    # remote jobs always pass a location filter; non-remote must match it
-    assert len(d.search_jobs("python", location="Berlin")) == 2
-    assert [j.external_id for j in d.search_jobs("python", location="Paris")] == [
+    # remote jobs must still match the location unless worldwide/anywhere
+    assert [j.external_id for j in d.search_jobs("python", location="Berlin")] == [
+        "dev-berlin-1"
+    ]
+    assert [j.external_id for j in d.search_jobs("python", location="Germany")] == [
         "dev-remote-2"
     ]
+    assert d.search_jobs("python", location="Paris") == []
     assert [j.external_id for j in d.search_jobs("python", remote=True)] == [
         "dev-remote-2"
     ]
@@ -291,3 +308,84 @@ def test_pipeline_factory_and_login_skip_credentials(cfg):
             raise AssertionError("credential lookup must be skipped")
 
     assert _login_driver(d, "remotive", NoSession(), None, {}) is True
+
+
+def test_wwr_uses_defusedxml_and_rejects_entity_bombs(cfg):
+    bomb = (
+        '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "x"><!ENTITY b "&a;&a;">]>'
+        "<rss><channel><item><title>&b;</title></item></channel></rss>"
+    )
+    d = WeWorkRemotelySource(cfg, client=_client({}))
+    with pytest.raises(Exception):
+        d.parse(bomb)
+
+
+def test_wwr_raises_when_all_categories_fail(cfg):
+    d = WeWorkRemotelySource(cfg, client=_client({}))
+    with pytest.raises(RuntimeError):
+        d.search_jobs("python")
+
+
+def test_remote_location_filter_worldwide_passes(cfg):
+    d = WeWorkRemotelySource(
+        cfg,
+        client=_client({"weworkremotely.com": httpx.Response(200, text=WWR_RSS)}),
+    )
+    assert len(d.search_jobs("python", location="Berlin")) == 1  # Anywhere
+
+
+def test_arbeitnow_follows_next_links_with_cap(cfg):
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        page = int(request.url.params.get("page", "1"))
+        job = dict(ARBEITNOW["data"][0], slug=f"j{page}")
+        return httpx.Response(
+            200,
+            json={
+                "data": [job],
+                "links": {
+                    "next": f"https://www.arbeitnow.com/api/job-board-api?page={page + 1}"
+                },
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    d = ArbeitnowSource(cfg, client=client)
+    jobs = d.search_jobs("python", limit=50)
+    assert [j.external_id for j in jobs] == ["j1", "j2", "j3"]
+    assert len(calls) == ArbeitnowSource.MAX_PAGES
+
+
+def test_remote_sensing_title_not_remote(cfg):
+    from job_agent.platforms.api.boards import _is_remote
+
+    assert not _is_remote("Berlin", "Remote Sensing Engineer")
+    assert _is_remote("Remote - US", "Engineer")
+
+
+def test_cpp_query_does_not_match_csharp(cfg):
+    from job_agent.platforms.base import JobPosting
+
+    m = ApiJobSource._matches
+    csharp = JobPosting("1", Platform.LEVER, "C# Developer", "c")
+    cpp = JobPosting("2", Platform.LEVER, "C++ Developer", "c")
+    assert not m(csharp, "c++", "", False)
+    assert m(cpp, "c++", "", False)
+    assert not m(cpp, "c#", "", False)
+
+
+def test_limit_zero_returns_nothing(cfg):
+    d = GreenhouseSource(
+        cfg, client=_client({"boards-api.greenhouse.io": _json(GREENHOUSE)})
+    )
+    assert d.search_jobs("", limit=0) == []
+
+
+def test_api_platforms_skip_login_test_and_settings_credentials(cfg):
+    from job_agent.dashboard.app import create_app
+
+    app = create_app(cfg)
+    resp = app.test_client().post("/actions/test-login", data={"platform": "remotive"})
+    assert b"no login needed" in resp.data

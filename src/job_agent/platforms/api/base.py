@@ -37,6 +37,7 @@ def is_api_platform(name: str) -> bool:
     return name in API_PLATFORMS
 
 
+_WORLDWIDE = ("worldwide", "anywhere", "global", "world")
 _TAG_RE = re.compile(r"<[^>]+>")
 _BLOCK_RE = re.compile(r"</?(p|div|br|li|ul|ol|h[1-6])\b[^>]*>", re.IGNORECASE)
 _WS_RE = re.compile(r"[ \t]+")
@@ -99,6 +100,8 @@ class ApiJobSource(PlatformDriver):
         experience_level: str = "",
         limit: int = 25,
     ) -> list[JobPosting]:
+        if limit <= 0:
+            return []
         results: list[JobPosting] = []
         for p in self.fetch(query, location, remote, limit):
             if not self._matches(p, query, location, remote):
@@ -175,14 +178,31 @@ class ApiJobSource(PlatformDriver):
         return f"{description}\n\n{footer}".strip()
 
     @staticmethod
+    def _token_in(token: str, haystack: str) -> bool:
+        """Whole-token match so 'c++' does not match 'c#' (or 'c' match 'c#')."""
+        tail = r"(?![a-z0-9+#])" if len(token) <= 2 else r"(?![+#])"
+        return (
+            re.search(rf"(?<![a-z0-9]){re.escape(token)}{tail}", haystack) is not None
+        )
+
+    @staticmethod
     def _matches(p: JobPosting, query: str, location: str, remote: bool) -> bool:
         tags = " ".join(str(t) for t in p.extra.get("tags", []))
         haystack = f"{p.title} {tags}".lower()
-        tokens = [t for t in re.split(r"\W+", query.lower()) if t]
-        if tokens and not all(t in haystack for t in tokens):
+        tokens = re.findall(r"[a-z0-9]+(?:\+\+|#)?", query.lower())
+        if tokens and not all(ApiJobSource._token_in(t, haystack) for t in tokens):
             return False
         if remote and not p.remote:
             return False
-        if location and not p.remote and location.lower() not in p.location.lower():
+        if location:
+            loc = p.location.lower()
+            if location.lower() in loc:
+                return True
+            if p.remote and (
+                not loc.strip()
+                or loc.strip() == "remote"
+                or any(w in loc for w in _WORLDWIDE)
+            ):
+                return True
             return False
         return True
