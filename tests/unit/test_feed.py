@@ -95,3 +95,68 @@ def test_feed_panel_and_save(client):
 def test_overview_moved(client):
     c, _ = client
     assert c.get("/overview").status_code == 200
+
+
+def test_apply_does_not_downgrade_applied(client):
+    c, settings = client
+    session = get_session(settings)
+    session.get(Job, 1).status = JobStatus.APPLIED
+    session.commit()
+    session.close()
+    assert c.post("/feed/1/apply").status_code == 409
+    session = get_session(settings)
+    assert session.get(Job, 1).status == JobStatus.APPLIED
+    session.close()
+
+
+def test_queued_stat_includes_auto_approved(client):
+    c, settings = client
+    session = get_session(settings)
+    session.get(Job, 1).status = JobStatus.AUTO_APPROVED
+    session.commit()
+    session.close()
+    from job_agent.dashboard.routes.feed import _stats
+
+    session = get_session(settings)
+    assert _stats(session)["queued"] == 1
+    session.close()
+
+
+@pytest.mark.parametrize("sort", ["score", "newest", "company"])
+def test_cursor_paging_survives_removed_cards(client, sort, monkeypatch):
+    from job_agent.dashboard.routes import feed as feed_mod
+
+    c, settings = client
+    monkeypatch.setattr(feed_mod, "PER_PAGE", 2)
+    session = get_session(settings)
+    for i in range(3, 8):
+        job = Job(
+            external_id=f"f{i}",
+            platform=Platform.LINKEDIN,
+            title=f"Role {i}",
+            company=f"Co{i}",
+            status=JobStatus.MATCHED,
+        )
+        session.add(job)
+        session.flush()
+        session.add(MatchResult(job_id=job.id, score=0.5, reasoning="x"))
+    session.commit()
+    session.close()
+
+    import re
+
+    seen: list[str] = []
+    url = f"/?sort={sort}"
+    while True:
+        html = _hx(c, url)
+        titles = re.findall(r"Role \d", html)
+        titles = list(dict.fromkeys(titles))
+        seen += titles
+        # Simulate the user skipping every card just rendered.
+        for t in titles:
+            c.post(f"/feed/{int(t[-1]) + 1}/skip")
+        m = re.search(r'hx-get="([^"]*after=[^"]*)"', html)
+        if not m:
+            break
+        url = m.group(1).replace("&amp;", "&")
+    assert sorted(seen) == sorted(f"Role {i}" for i in range(8))

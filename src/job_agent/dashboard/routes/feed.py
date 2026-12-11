@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, make_response, render_template, request
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from job_agent.db.models import (
     Application,
@@ -45,6 +45,11 @@ STATUS_LABELS = {
     "skipped": "Skipped",
     "all": "All",
 }
+# Only these states may transition to APPROVED via the feed; never downgrade
+# APPLIED (or in-flight/finished states) from a stale request.
+APPLY_FROM_STATUSES = frozenset(
+    {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED}
+)
 SORTS = {
     "score": "Best match",
     "newest": "Newest",
@@ -79,7 +84,37 @@ def _filters_from_request() -> dict:
     }
 
 
-def _query_jobs(session, f: dict, page: int) -> tuple[list[Job], bool]:
+def _sort_key(job: Job, sort: str):
+    """Value of the primary sort key for a job (mirrors the ORDER BY)."""
+    if sort == "company":
+        return (job.company or "").lower()
+    if sort == "newest":
+        return 0
+    match = job.match_result
+    return match.score if match and match.score is not None else -1.0
+
+
+def _encode_cursor(job: Job, sort: str) -> str:
+    return json.dumps(
+        [_sort_key(job, sort), job.discovered_at.isoformat(), job.id],
+        separators=(",", ":"),
+    )
+
+
+def _decode_cursor(raw: str | None):
+    if not raw:
+        return None
+    try:
+        key, dt, job_id = json.loads(raw)
+        return key, datetime.fromisoformat(dt), int(job_id)
+    except (ValueError, TypeError):
+        return None
+
+
+def _query_jobs(
+    session, f: dict, after: str | None = None
+) -> tuple[list[Job], str | None]:
+    """Return one page of jobs plus a keyset cursor for the next page."""
     stmt = select(Job).outerjoin(MatchResult, MatchResult.job_id == Job.id)
     if f["q"]:
         like = f"%{f['q']}%"
@@ -100,19 +135,49 @@ def _query_jobs(session, f: dict, page: int) -> tuple[list[Job], bool]:
     if f["bookmarked"]:
         stmt = stmt.where(Job.bookmarked.is_(True))
 
+    cur = _decode_cursor(after)
     if f["sort"] == "newest":
-        stmt = stmt.order_by(Job.discovered_at.desc())
+        stmt = stmt.order_by(Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            _, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    Job.discovered_at < cd,
+                    and_(Job.discovered_at == cd, Job.id < cid),
+                )
+            )
     elif f["sort"] == "company":
-        stmt = stmt.order_by(func.lower(Job.company), Job.discovered_at.desc())
+        key = func.lower(Job.company)
+        stmt = stmt.order_by(key, Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            ck, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    key > ck,
+                    and_(key == ck, Job.discovered_at < cd),
+                    and_(key == ck, Job.discovered_at == cd, Job.id < cid),
+                )
+            )
     else:
-        stmt = stmt.order_by(
-            MatchResult.score.is_(None),
-            MatchResult.score.desc(),
-            Job.discovered_at.desc(),
-        )
-    stmt = stmt.limit(PER_PAGE + 1).offset((page - 1) * PER_PAGE)
-    jobs = list(session.scalars(stmt).all())
-    return jobs[:PER_PAGE], len(jobs) > PER_PAGE
+        key = func.coalesce(MatchResult.score, -1.0)
+        stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            ck, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    key < ck,
+                    and_(key == ck, Job.discovered_at < cd),
+                    and_(key == ck, Job.discovered_at == cd, Job.id < cid),
+                )
+            )
+    jobs = list(session.scalars(stmt.limit(PER_PAGE + 1)).all())
+    page_jobs = jobs[:PER_PAGE]
+    next_cursor = (
+        _encode_cursor(page_jobs[-1], f["sort"])
+        if len(jobs) > PER_PAGE and page_jobs
+        else None
+    )
+    return page_jobs, next_cursor
 
 
 def _count(session, *where) -> int:
@@ -134,9 +199,7 @@ def _stats(session) -> dict:
     )
     return {
         "new_today": _count(session, Job.discovered_at >= today),
-        "queued": _count(
-            session, Job.status.in_([JobStatus.QUEUED, JobStatus.APPROVED])
-        ),
+        "queued": _count(session, Job.status.in_(STATUS_GROUPS["queued"])),
         "applied": _count(session, Job.status == JobStatus.APPLIED),
         "response_rate": round(confirmed / total_apps * 100) if total_apps else 0,
     }
@@ -181,12 +244,11 @@ def index():
     session = get_session(current_app.config["SETTINGS"])
     try:
         f = _filters_from_request()
-        page = max(1, request.args.get("page", 1, type=int) or 1)
-        jobs, has_more = _query_jobs(session, f, page)
+        after = request.args.get("after") or None
+        jobs, next_cursor = _query_jobs(session, f, after)
         ctx = {
             "jobs": jobs,
-            "has_more": has_more,
-            "page": page,
+            "next_cursor": next_cursor,
             "f": f,
             "platforms": list(Platform),
             "status_labels": STATUS_LABELS,
@@ -197,7 +259,7 @@ def index():
             "feed-results",
             "feed-more",
         ):
-            tpl = "feed/_items.html" if page > 1 else "feed/_results.html"
+            tpl = "feed/_items.html" if after else "feed/_results.html"
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
         return render_template("feed/index.html", **ctx)
@@ -222,13 +284,27 @@ def _toast(resp, message: str, kind: str = "success", refresh_stats: bool = True
     return resp
 
 
-def _set_status(job_id: int, status: JobStatus, verb: str):
+def _set_status(
+    job_id: int,
+    status: JobStatus,
+    verb: str,
+    allowed_from: frozenset[JobStatus] | None = None,
+):
     session = get_session(current_app.config["SETTINGS"])
     try:
-        job = JobRepository(session).update_status(job_id, status)
-        session.commit()
+        repo = JobRepository(session)
+        job = repo.get_by_id(job_id)
         if job is None:
             return _toast(make_response("", 404), "Job not found", "danger", False)
+        if allowed_from is not None and job.status not in allowed_from:
+            # Stale request (e.g. already applied): never downgrade state.
+            return _toast(
+                make_response("", 409),
+                f"No longer actionable ({job.status.value})",
+                "warning",
+            )
+        repo.update_status(job_id, status)
+        session.commit()
         return _toast(make_response("", 200), f"{verb}: {job.title} at {job.company}")
     except Exception as e:  # pragma: no cover - defensive
         session.rollback()
@@ -241,7 +317,9 @@ def _set_status(job_id: int, status: JobStatus, verb: str):
 @bp.route("/feed/<int:job_id>/apply", methods=["POST"])
 def apply(job_id: int):
     """Approve a job; the apply step picks up approved jobs."""
-    return _set_status(job_id, JobStatus.APPROVED, "Approved to apply")
+    return _set_status(
+        job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
+    )
 
 
 @bp.route("/feed/<int:job_id>/skip", methods=["POST"])

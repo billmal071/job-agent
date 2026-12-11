@@ -60,8 +60,11 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
     position: sticky; top: 0; z-index: 90; padding: 0.5rem 0.75rem;
     background: var(--bg-sidebar); border-bottom: 1px solid var(--border-color);
   }
-  .sidebar { display: flex !important; transform: translateX(-100%); transition: transform var(--transition-base); }
-  .nav-open .sidebar { transform: translateX(0); }
+  .sidebar {
+    display: flex !important; transform: translateX(-100%); visibility: hidden;
+    transition: transform var(--transition-base), visibility 0s linear 250ms;
+  }
+  .nav-open .sidebar { transform: translateX(0); visibility: visible; transition-delay: 0s; }
   .nav-open .sidebar-scrim {
     display: block; position: fixed; inset: 0; z-index: 99; background: rgba(0, 0, 0, 0.5);
   }

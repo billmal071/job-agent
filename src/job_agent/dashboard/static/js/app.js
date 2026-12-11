@@ -124,7 +124,10 @@
       if (typing) e.target.blur();
       return;
     }
-    if (typing || !document.getElementById('job-list')) return;
+    var feedRoot = document.getElementById('feed-results') || document.getElementById('job-list');
+    if (typing || !feedRoot) return;
+    var inFeed = feedRoot.contains(e.target) || e.target === document.body || e.target === document.documentElement || (drawer && drawer.contains(e.target));
+    if (!inFeed) return;
     var list = cards();
     var idx = list.findIndex(function (c) { return c.classList.contains('active'); });
     var active = idx >= 0 ? list[idx] : null;
