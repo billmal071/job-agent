@@ -1,0 +1,152 @@
+"""Company-board APIs: Greenhouse, Lever, Ashby (user-configured slugs)."""
+
+from __future__ import annotations
+
+from job_agent.db.models import Platform
+from job_agent.platforms.api.base import ApiJobSource, html_to_text
+from job_agent.platforms.base import JobPosting
+from job_agent.utils.logging import get_logger
+
+log = get_logger(__name__)
+
+
+class _BoardSource(ApiJobSource):
+    """Fetches each configured company slug once per run."""
+
+    def fetch(
+        self, query: str, location: str, remote: bool, limit: int
+    ) -> list[JobPosting]:
+        out: list[JobPosting] = []
+        for slug in (s.strip() for s in self.config.companies):
+            if not slug:
+                continue
+            try:
+                resp = self._get_cached(self.board_url(slug))
+                out.extend(self.parse(slug, resp.json()))
+            except Exception as e:
+                log.warning(
+                    "board_fetch_failed",
+                    platform=self.platform.value,
+                    slug=slug,
+                    error=str(e),
+                )
+        return out
+
+    def board_url(self, slug: str) -> str:
+        raise NotImplementedError
+
+    def parse(self, slug: str, data) -> list[JobPosting]:
+        raise NotImplementedError
+
+
+def _is_remote(*texts: str) -> bool:
+    return any("remote" in (t or "").lower() for t in texts)
+
+
+class GreenhouseSource(_BoardSource):
+    platform = Platform.GREENHOUSE
+    source_name = "Greenhouse"
+
+    def board_url(self, slug: str) -> str:
+        return f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+
+    def parse(self, slug: str, data) -> list[JobPosting]:
+        out = []
+        for j in (data or {}).get("jobs", []):
+            url = j.get("absolute_url", "")
+            loc = (j.get("location") or {}).get("name", "")
+            out.append(
+                JobPosting(
+                    external_id=f"{slug}:{j['id']}",
+                    platform=self.platform,
+                    title=(j.get("title") or "").strip(),
+                    company=j.get("company_name") or slug,
+                    location=loc,
+                    description=self._attribute(html_to_text(j.get("content")), url),
+                    url=url,
+                    remote=_is_remote(loc, j.get("title", "")),
+                    extra={"slug": slug, "source": self.source_name},
+                )
+            )
+        return out
+
+
+class LeverSource(_BoardSource):
+    platform = Platform.LEVER
+    source_name = "Lever"
+
+    def board_url(self, slug: str) -> str:
+        return f"https://api.lever.co/v0/postings/{slug}?mode=json"
+
+    def parse(self, slug: str, data) -> list[JobPosting]:
+        out = []
+        for j in data or []:
+            url = j.get("hostedUrl", "")
+            cats = j.get("categories") or {}
+            loc = cats.get("location", "") or ""
+            sal = j.get("salaryRange") or {}
+            salary = None
+            if sal.get("min") and sal.get("max"):
+                salary = f"{sal['min']}-{sal['max']} {sal.get('currency', '')}".strip()
+            out.append(
+                JobPosting(
+                    external_id=f"{slug}:{j['id']}",
+                    platform=self.platform,
+                    title=(j.get("text") or "").strip(),
+                    company=slug,
+                    location=loc,
+                    description=self._attribute(
+                        j.get("descriptionPlain") or html_to_text(j.get("description")),
+                        url,
+                    ),
+                    url=url,
+                    salary=salary,
+                    remote=(j.get("workplaceType") == "remote") or _is_remote(loc),
+                    extra={
+                        "slug": slug,
+                        "source": self.source_name,
+                        "apply_url": j.get("applyUrl", ""),
+                    },
+                )
+            )
+        return out
+
+
+class AshbySource(_BoardSource):
+    platform = Platform.ASHBY
+    source_name = "Ashby"
+
+    def board_url(self, slug: str) -> str:
+        return f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+
+    def parse(self, slug: str, data) -> list[JobPosting]:
+        out = []
+        for j in (data or {}).get("jobs", []):
+            if j.get("isListed") is False:
+                continue
+            url = j.get("jobUrl", "")
+            loc = j.get("location", "") or ""
+            comp = (j.get("compensation") or {}).get("compensationTierSummary")
+            out.append(
+                JobPosting(
+                    external_id=f"{slug}:{j['id']}",
+                    platform=self.platform,
+                    title=(j.get("title") or "").strip(),
+                    company=slug,
+                    location=loc,
+                    description=self._attribute(
+                        j.get("descriptionPlain")
+                        or html_to_text(j.get("descriptionHtml")),
+                        url,
+                    ),
+                    url=url,
+                    salary=comp or None,
+                    remote=bool(j.get("isRemote")) or _is_remote(loc),
+                    extra={
+                        "slug": slug,
+                        "source": self.source_name,
+                        "apply_url": j.get("applyUrl", ""),
+                    },
+                )
+            )
+        return out

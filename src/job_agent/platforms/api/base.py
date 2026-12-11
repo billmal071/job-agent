@@ -1,0 +1,188 @@
+"""Shared base for API-only job sources (httpx, no browser, no login)."""
+
+from __future__ import annotations
+
+import html
+import re
+from abc import abstractmethod
+from typing import Any
+
+import httpx
+
+from job_agent.config import Settings
+from job_agent.db.models import Platform
+from job_agent.platforms.base import JobPosting, PlatformDriver
+from job_agent.utils.logging import get_logger
+from job_agent.utils.rate_limiter import RateLimiter
+
+log = get_logger(__name__)
+
+USER_AGENT = "job-agent/0.1 (personal job search tool; polls sparingly)"
+
+# Platforms served by API-only drivers (no browser, no credentials).
+API_PLATFORMS: frozenset[str] = frozenset(
+    {
+        "greenhouse",
+        "lever",
+        "ashby",
+        "remotive",
+        "arbeitnow",
+        "remoteok",
+        "weworkremotely",
+    }
+)
+
+
+def is_api_platform(name: str) -> bool:
+    return name in API_PLATFORMS
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_RE = re.compile(r"</?(p|div|br|li|ul|ol|h[1-6])\b[^>]*>", re.IGNORECASE)
+_WS_RE = re.compile(r"[ \t]+")
+
+
+def html_to_text(raw: str | None) -> str:
+    """Convert (possibly entity-escaped) HTML to plain text."""
+    if not raw:
+        return ""
+    text = html.unescape(raw)
+    text = _BLOCK_RE.sub("\n", text)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
+    text = _WS_RE.sub(" ", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+
+
+class ApiJobSource(PlatformDriver):
+    """Base class for keyless HTTP API job sources.
+
+    Subclasses implement :meth:`fetch` returning unfiltered postings; this
+    class applies the user's query/location/remote preferences.
+    """
+
+    platform: Platform
+    source_name: str = ""
+
+    def __init__(
+        self,
+        settings: Settings,
+        browser_manager: Any = None,
+        client: httpx.Client | None = None,
+    ):
+        self.settings = settings
+        cfg = getattr(settings.platforms, self.platform.value)
+        self.config = cfg
+        self.rate_limiter = RateLimiter(
+            requests_per_minute=cfg.max_requests_per_minute,
+            failure_threshold=3,
+            cooldown_seconds=cfg.cooldown_minutes * 60,
+        )
+        self._client = client or httpx.Client(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        )
+        self._cache: dict[tuple, Any] = {}
+        self._by_url: dict[str, JobPosting] = {}
+
+    # -- PlatformDriver API -------------------------------------------------
+
+    def login(self, username: str = "", password: str = "") -> None:
+        """No-op: these sources need no authentication."""
+
+    def search_jobs(
+        self,
+        query: str,
+        location: str = "",
+        remote: bool = False,
+        experience_level: str = "",
+        limit: int = 25,
+    ) -> list[JobPosting]:
+        results: list[JobPosting] = []
+        for p in self.fetch(query, location, remote, limit):
+            if not self._matches(p, query, location, remote):
+                continue
+            self._by_url[p.url] = p
+            results.append(p)
+            if len(results) >= limit:
+                break
+        return results
+
+    def get_job_details(self, job_url: str) -> JobPosting:
+        if job_url in self._by_url:
+            return self._by_url[job_url]
+        raise ValueError(f"Unknown job URL for {self.platform.value}: {job_url}")
+
+    def apply(
+        self,
+        job: JobPosting,
+        resume_path: str,
+        cover_letter_path: str = "",
+        answers: dict[str, str] | None = None,
+    ) -> bool:
+        """API sources cannot submit applications; leave for manual apply."""
+        from job_agent.platforms.external_ats import detect_ats
+
+        ats = detect_ats(job.url)
+        log.info(
+            "api_source_manual_apply",
+            platform=self.platform.value,
+            url=job.url,
+            ats=ats.name if ats else None,
+        )
+        return False
+
+    def is_already_applied(self, job: JobPosting) -> bool:
+        return False
+
+    def close(self) -> None:
+        self._client.close()
+
+    # -- Subclass hook ------------------------------------------------------
+
+    @abstractmethod
+    def fetch(
+        self, query: str, location: str, remote: bool, limit: int
+    ) -> list[JobPosting]:
+        """Fetch postings from the source (unfiltered by preferences)."""
+
+    # -- Helpers ------------------------------------------------------------
+
+    def _get(self, url: str, params: dict | None = None) -> httpx.Response:
+        """Rate-limited GET with circuit breaker; raises on failure."""
+        if not self.rate_limiter.wait():
+            raise RuntimeError(f"{self.platform.value}: circuit breaker open")
+        try:
+            resp = self._client.get(url, params=params)
+            resp.raise_for_status()
+        except httpx.HTTPError:
+            self.rate_limiter.failure()
+            raise
+        self.rate_limiter.success()
+        return resp
+
+    def _get_cached(self, url: str, params: dict | None = None) -> httpx.Response:
+        """GET once per run per URL (avoids re-polling for each keyword)."""
+        key = (url, tuple(sorted((params or {}).items())))
+        if key not in self._cache:
+            self._cache[key] = self._get(url, params)
+        return self._cache[key]
+
+    def _attribute(self, description: str, url: str) -> str:
+        """Append source attribution and a link to the original listing."""
+        footer = f"Source: {self.source_name or self.platform.value} - {url}"
+        return f"{description}\n\n{footer}".strip()
+
+    @staticmethod
+    def _matches(p: JobPosting, query: str, location: str, remote: bool) -> bool:
+        tags = " ".join(str(t) for t in p.extra.get("tags", []))
+        haystack = f"{p.title} {tags}".lower()
+        tokens = [t for t in re.split(r"\W+", query.lower()) if t]
+        if tokens and not all(t in haystack for t in tokens):
+            return False
+        if remote and not p.remote:
+            return False
+        if location and not p.remote and location.lower() not in p.location.lower():
+            return False
+        return True
