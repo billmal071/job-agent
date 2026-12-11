@@ -18,6 +18,7 @@ from flask import (
 from job_agent.db.session import get_session
 from job_agent.db.repository import CredentialRepository
 from job_agent.db.models import Platform
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.crypto import encrypt
 
 bp = Blueprint("settings_page", __name__)
@@ -84,6 +85,8 @@ def index():
 
         credentials = []
         for platform in Platform:
+            if is_api_platform(platform.value):
+                continue  # API sources need no credentials
             cred = cred_repo.get(platform)
             credentials.append(
                 {
