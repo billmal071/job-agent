@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Jobs - Job Agent{% endblock %}
+
+{% block content %}
+<div class="feed-head">
+    <div>
+        <h2 class="feed-title">Jobs</h2>
+        <p class="feed-sub">Ranked by match. Review, then apply or skip.</p>
+    </div>
+    <div class="feed-run">
+        <div id="action-status" class="run-status" aria-live="polite"></div>
+        <button type="button" class="btn btn-primary" id="run-discovery"
+                hx-post="/actions/discover-only"
+                hx-target="#action-status"
+                hx-swap="outerHTML"
+                hx-disabled-elt="this">
+            <i class="bi bi-lightning-charge-fill"></i> Run discovery now
+        </button>
+    </div>
+</div>
+
+<section class="stat-strip" id="stat-strip" aria-label="Summary"
+         hx-get="/feed/stats" hx-trigger="feedstats from:body" hx-swap="innerHTML">
+    {% include "feed/_stats.html" %}
+</section>
+
+<form id="filters" class="filters" role="search" method="get" action="/"
+      hx-get="/" hx-target="#feed-results" hx-push-url="true" hx-swap="innerHTML"
+      hx-trigger="input changed delay:300ms from:#f-q, change from:#f-status, change from:#f-sort, change from:#f-score, change from:.chips">
+    <div class="filter-row">
+        <label class="sr-only" for="f-q">Search jobs</label>
+        <div class="search-box">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input id="f-q" type="search" name="q" value="{{ f.q }}" placeholder="Search title, company, location  ( / )" autocomplete="off">
+        </div>
+        <div class="field">
+            <label for="f-status">Status</label>
+            <select id="f-status" name="status">
+                {% for key, label in status_labels.items() %}
+                <option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-sort">Sort</label>
+            <select id="f-sort" name="sort">
+                {% for key, label in sorts.items() %}
+                <option value="{{ key }}" {{ 'selected' if f.sort == key }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field field-score">
+            <label for="f-score">Min match <output id="f-score-out">{{ f.min_score }}%</output></label>
+            <input id="f-score" type="range" name="min_score" min="0" max="100" step="5" value="{{ f.min_score }}"
+                   oninput="document.getElementById('f-score-out').textContent=this.value+'%'">
+        </div>
+    </div>
+    <div class="filter-row">
+        <fieldset class="chips">
+            <legend class="sr-only">Platforms</legend>
+            {% for p in platforms %}
+            <label class="chip">
+                <input type="checkbox" name="platform" value="{{ p.value }}" {{ 'checked' if p.value in f.platforms }}>
+                <span>{{ p.value|capitalize }}</span>
+            </label>
+            {% endfor %}
+            <label class="chip chip-saved">
+                <input type="checkbox" name="bookmarked" value="1" {{ 'checked' if f.bookmarked }}>
+                <span><i class="bi bi-bookmark-fill"></i> Saved</span>
+            </label>
+        </fieldset>
+        <a class="btn btn-ghost btn-sm" href="/">Reset</a>
+    </div>
+</form>
+
+<div id="feed-results" class="feed-results" aria-live="polite">
+    {% include "feed/_results.html" %}
+</div>
+
+<aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-label="Job details" aria-hidden="true" tabindex="-1">
+    <button class="icon-btn drawer-close" id="drawer-close" aria-label="Close details"><i class="bi bi-x-lg"></i></button>
+    <div id="drawer-body" class="drawer-body"></div>
+</aside>
+<div class="drawer-scrim" id="drawer-scrim"></div>
+
+<div class="shortcuts" aria-label="Keyboard shortcuts">
+    <kbd>j</kbd><kbd>k</kbd> move <kbd>a</kbd> apply <kbd>s</kbd> skip <kbd>o</kbd> open <kbd>Enter</kbd> details <kbd>/</kbd> search
+</div>
+{% endblock %}

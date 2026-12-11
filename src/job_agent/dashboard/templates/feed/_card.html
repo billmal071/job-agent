@@ -1,0 +1,35 @@
+{% set m = job.match_result %}
+{% set sc = m.score if m else None %}
+<li class="job-card" data-job-id="{{ job.id }}" data-url="{{ job.url }}" tabindex="-1">
+    <div class="score score-{{ sc|score_class }}" title="Match score">
+        {% if sc is not none %}<span class="score-num">{{ (sc * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
+    </div>
+    <div class="job-main">
+        <div class="job-line">
+            <button type="button" class="job-title" hx-get="/feed/{{ job.id }}/panel" hx-target="#drawer-body" hx-swap="innerHTML">{{ job.title }}</button>
+        </div>
+        <div class="job-meta">
+            <span class="job-company">{{ job.company }}</span>
+            {% if job.location %}<span><i class="bi bi-geo-alt" aria-hidden="true"></i> {{ job.location }}</span>{% endif %}
+            {% if job.remote %}<span class="tag">Remote</span>{% endif %}
+            {% if job.salary %}<span class="tag tag-money"><i class="bi bi-cash" aria-hidden="true"></i> {{ job.salary }}</span>{% endif %}
+            <span class="plat plat-{{ job.platform.value }}">{{ job.platform.value }}</span>
+            {% if job.easy_apply %}<span class="tag">Easy apply</span>{% endif %}
+            {% if job.status.value not in ('discovered', 'matched') %}<span class="tag tag-status">{{ job.status.value|replace('_', ' ') }}</span>{% endif %}
+            <time class="muted" datetime="{{ job.discovered_at.isoformat() if job.discovered_at }}">found {{ job.discovered_at|timeago }}</time>
+        </div>
+        {% if m and m.reasoning %}<p class="job-reason">{{ m.reasoning }}</p>{% endif %}
+    </div>
+    <div class="job-actions">
+        <button type="button" class="btn btn-success btn-sm act-apply" data-job-action="apply" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/apply" hx-swap="none" aria-label="Apply to {{ job.title }} at {{ job.company }}">
+            <i class="bi bi-check2"></i> Apply
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm act-skip" data-job-action="skip" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/skip" hx-swap="none" aria-label="Skip {{ job.title }}">
+            <i class="bi bi-x-lg"></i> Skip
+        </button>
+        {% include "feed/_save_btn.html" %}
+        {% if job.url %}<a class="icon-btn" href="{{ job.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right"></i></a>{% endif %}
+    </div>
+</li>
