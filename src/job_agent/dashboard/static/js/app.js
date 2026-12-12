@@ -55,7 +55,15 @@
   if (drawer) {
     document.getElementById('drawer-close').addEventListener('click', closeDrawer);
     dScrim.addEventListener('click', closeDrawer);
-    document.body.addEventListener('htmx:beforeRequest', function (e) {
+    // API-source jobs have no auto-applicator: open the posting for a manual apply.
+  // Must happen synchronously in the click handler to avoid popup blockers.
+  document.body.addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('[data-open-url]');
+    if (!btn || btn.disabled || !btn.dataset.openUrl) return;
+    window.open(btn.dataset.openUrl, '_blank', 'noopener,noreferrer');
+  });
+
+  document.body.addEventListener('htmx:beforeRequest', function (e) {
       if (e.detail.target && e.detail.target.id === 'drawer-body') {
         drawerReq = e.detail.elt;
         drawerSeq++;
@@ -98,7 +106,7 @@
       var keep = action === 'apply' ? card.dataset.keepApply === '1' : card.dataset.keepSkip === '1';
       if (keep) {
         // New status still matches the active filter: update in place.
-        var newStatus = action === 'apply' ? 'approved' : 'skipped';
+        var newStatus = action === 'apply' ? (btn.dataset.newStatus || 'approved') : 'skipped';
         card.classList.remove('leaving');
         var tag = card.querySelector('.tag-status');
         if (!tag) {
