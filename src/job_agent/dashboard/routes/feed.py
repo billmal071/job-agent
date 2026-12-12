@@ -50,6 +50,16 @@ STATUS_LABELS = {
 APPLY_FROM_STATUSES = frozenset(
     {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED}
 )
+# Skip is only valid for not-yet-applied jobs; never touch APPLIED/terminal states.
+SKIP_FROM_STATUSES = frozenset(
+    {
+        JobStatus.DISCOVERED,
+        JobStatus.MATCHED,
+        JobStatus.QUEUED,
+        JobStatus.AUTO_APPROVED,
+        JobStatus.APPROVED,
+    }
+)
 SORTS = {
     "score": "Best match",
     "newest": "Newest",
@@ -87,18 +97,11 @@ def _filters_from_request() -> dict:
 def _sort_key(job: Job, sort: str):
     """Value of the primary sort key for a job (mirrors the ORDER BY)."""
     if sort == "company":
-        return (job.company or "").lower()
+        return None  # computed by the DB (see _query_jobs) to match ORDER BY
     if sort == "newest":
         return 0
     match = job.match_result
     return match.score if match and match.score is not None else -1.0
-
-
-def _encode_cursor(job: Job, sort: str) -> str:
-    return json.dumps(
-        [_sort_key(job, sort), job.discovered_at.isoformat(), job.id],
-        separators=(",", ":"),
-    )
 
 
 def _decode_cursor(raw: str | None):
@@ -109,6 +112,10 @@ def _decode_cursor(raw: str | None):
         return key, datetime.fromisoformat(dt), int(job_id)
     except (ValueError, TypeError):
         return None
+
+
+def _company_key():
+    return func.lower(func.coalesce(Job.company, ""))
 
 
 def _query_jobs(
@@ -147,7 +154,7 @@ def _query_jobs(
                 )
             )
     elif f["sort"] == "company":
-        key = func.lower(Job.company)
+        key = _company_key()
         stmt = stmt.order_by(key, Job.discovered_at.desc(), Job.id.desc())
         if cur:
             ck, cd, cid = cur
@@ -172,11 +179,21 @@ def _query_jobs(
             )
     jobs = list(session.scalars(stmt.limit(PER_PAGE + 1)).all())
     page_jobs = jobs[:PER_PAGE]
-    next_cursor = (
-        _encode_cursor(page_jobs[-1], f["sort"])
-        if len(jobs) > PER_PAGE and page_jobs
-        else None
-    )
+    next_cursor = None
+    if len(jobs) > PER_PAGE and page_jobs:
+        last = page_jobs[-1]
+        cursor_key = None
+        if f["sort"] == "company":
+            # Use the DB's lower() so the cursor matches the ORDER BY exactly.
+            cursor_key = session.scalar(select(_company_key()).where(Job.id == last.id))
+        next_cursor = json.dumps(
+            [
+                cursor_key if f["sort"] == "company" else _sort_key(last, f["sort"]),
+                last.discovered_at.isoformat(),
+                last.id,
+            ],
+            separators=(",", ":"),
+        )
     return page_jobs, next_cursor
 
 
@@ -349,7 +366,7 @@ def apply(job_id: int):
 
 @bp.route("/feed/<int:job_id>/skip", methods=["POST"])
 def skip(job_id: int):
-    return _set_status(job_id, JobStatus.SKIPPED, "Skipped")
+    return _set_status(job_id, JobStatus.SKIPPED, "Skipped", SKIP_FROM_STATUSES)
 
 
 @bp.route("/feed/<int:job_id>/save", methods=["POST"])

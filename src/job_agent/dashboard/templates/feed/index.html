@@ -26,7 +26,7 @@
 
 <form id="filters" class="filters" role="search" method="get" action="/"
       hx-get="/" hx-target="#feed-results" hx-push-url="true" hx-swap="innerHTML"
-      hx-trigger="input changed delay:300ms from:#f-q, change from:#f-status, change from:#f-sort, change from:#f-score, change from:.chips">
+      hx-trigger="input changed delay:300ms from:#f-q, change from:#f-status, change from:#f-sort, change from:#f-score, change from:.chips, feedrefresh">
     <div class="filter-row">
         <label class="sr-only" for="f-q">Search jobs</label>
         <div class="search-box">

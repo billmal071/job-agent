@@ -109,6 +109,18 @@ def test_apply_does_not_downgrade_applied(client):
     session.close()
 
 
+def test_skip_does_not_downgrade_applied(client):
+    c, settings = client
+    session = get_session(settings)
+    session.get(Job, 1).status = JobStatus.APPLIED
+    session.commit()
+    session.close()
+    assert c.post("/feed/1/skip").status_code == 409
+    session = get_session(settings)
+    assert session.get(Job, 1).status == JobStatus.APPLIED
+    session.close()
+
+
 def test_queued_stat_includes_auto_approved(client):
     c, settings = client
     session = get_session(settings)

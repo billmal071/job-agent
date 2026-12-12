@@ -80,21 +80,32 @@
         }
         if (!document.querySelector('.job-card')) {
           var f = document.getElementById('filters');
-          if (f) htmx.trigger(f, 'change');
+          if (f) htmx.trigger(f, 'feedrefresh');
         }
       }, 200);
     } else {
       card.classList.remove('leaving');
-      toast('Action failed. Try again.', 'danger');
+      if (e.detail.xhr && e.detail.xhr.status === 409) {
+        // Server already sent a "No longer actionable" toast; refresh stale state.
+        var f409 = document.getElementById('filters');
+        if (f409) htmx.trigger(f409, 'feedrefresh');
+        htmx.trigger(document.body, 'feedstats');
+      } else {
+        toast('Action failed. Try again.', 'danger');
+      }
     }
   });
 
   // ---- Discovery run: refresh feed when finished ----
   document.body.addEventListener('htmx:afterSettle', function (e) {
-    var t = e.detail.target;
-    if (t && t.id === 'action-status' && /completed/i.test(t.textContent)) {
+    // The swap is outerHTML, so detail.target is detached; read the replacement.
+    var t = document.getElementById('action-status');
+    var src = e.detail.elt;
+    var fromStatus = (e.detail.target && e.detail.target.id === 'action-status') ||
+      (src && src.id === 'run-discovery') || (src && src.id === 'action-status');
+    if (fromStatus && t && /completed/i.test(t.textContent)) {
       var f = document.getElementById('filters');
-      if (f) htmx.trigger(f, 'change');
+      if (f) htmx.trigger(f, 'feedrefresh');
       htmx.trigger(document.body, 'feedstats');
     }
   });
