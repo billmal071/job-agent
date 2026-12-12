@@ -198,3 +198,44 @@ def test_remote_tag_not_duplicated():
     assert not _show_remote_tag(Job(remote=False, location="Berlin"))
     assert _show_remote_tag(Job(remote=True, location="Berlin"))
     assert _show_remote_tag(Job(remote=True, location=None))
+
+
+def test_transition_status_is_compare_and_set(client):
+    _, settings = client
+    from job_agent.db.repository import JobRepository
+
+    session = get_session(settings)
+    repo = JobRepository(session)
+    session.get(Job, 1).status = JobStatus.APPLIED
+    session.commit()
+    assert not repo.transition_status(
+        1, JobStatus.SKIPPED, frozenset({JobStatus.APPROVED})
+    )
+    session.expire_all()
+    assert session.get(Job, 1).status == JobStatus.APPLIED
+    assert repo.transition_status(1, JobStatus.SKIPPED, frozenset({JobStatus.APPLIED}))
+    session.commit()
+    session.close()
+
+
+def test_skip_loses_race_with_apply_worker(client, monkeypatch):
+    """Status flips to APPLIED between the read and the write: skip must 409."""
+    c, settings = client
+    from job_agent.db.repository import JobRepository
+
+    orig = JobRepository.get_by_id
+
+    def racing_get(self, job_id):
+        job = orig(self, job_id)
+        other = get_session(settings)
+        other.get(Job, job_id).status = JobStatus.APPLIED
+        other.commit()
+        other.close()
+        return job
+
+    monkeypatch.setattr(JobRepository, "get_by_id", racing_get)
+    assert c.post("/feed/1/skip").status_code == 409
+    monkeypatch.undo()
+    session = get_session(settings)
+    assert session.get(Job, 1).status == JobStatus.APPLIED
+    session.close()

@@ -31,6 +31,8 @@
   var drawer = document.getElementById('drawer');
   var dScrim = document.getElementById('drawer-scrim');
   var lastFocus = null;
+  var drawerGen = 0;      // bumped on close; stale panel responses are dropped
+  var drawerReq = null;   // element that issued the pending panel request
   function openDrawer() {
     if (!drawer) return;
     if (!drawer.classList.contains('open')) lastFocus = document.activeElement;
@@ -41,6 +43,9 @@
   }
   function closeDrawer() {
     if (!drawer || !drawer.classList.contains('open')) return;
+    drawerGen++;
+    if (window.htmx && drawerReq) { try { htmx.trigger(drawerReq, 'htmx:abort'); } catch (_) {} }
+    drawerReq = null;
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
     if (dScrim) dScrim.classList.remove('open');
@@ -49,8 +54,21 @@
   if (drawer) {
     document.getElementById('drawer-close').addEventListener('click', closeDrawer);
     dScrim.addEventListener('click', closeDrawer);
+    document.body.addEventListener('htmx:beforeRequest', function (e) {
+      if (e.detail.target && e.detail.target.id === 'drawer-body') {
+        drawerReq = e.detail.elt;
+        e.detail.elt.__drawerGen = drawerGen;
+      }
+    });
+    document.body.addEventListener('htmx:beforeSwap', function (e) {
+      var t = e.detail.target;
+      if (t && t.id === 'drawer-body' && e.detail.requestConfig &&
+          e.detail.requestConfig.elt.__drawerGen !== drawerGen) {
+        e.detail.shouldSwap = false;  // drawer closed since request started
+      }
+    });
     document.body.addEventListener('htmx:afterSwap', function (e) {
-      if (e.detail.target && e.detail.target.id === 'drawer-body') openDrawer();
+      if (e.detail.target && e.detail.target.id === 'drawer-body') { drawerReq = null; openDrawer(); }
     });
   }
 

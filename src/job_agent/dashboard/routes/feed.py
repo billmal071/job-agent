@@ -338,14 +338,20 @@ def _set_status(
         job = repo.get_by_id(job_id)
         if job is None:
             return _toast(make_response("", 404), "Job not found", "danger", False)
-        if allowed_from is not None and job.status not in allowed_from:
-            # Stale request (e.g. already applied): never downgrade state.
+        if allowed_from is None:
+            repo.update_status(job_id, status)
+            ok = True
+        else:
+            # Atomic compare-and-set so we never race the apply worker.
+            ok = repo.transition_status(job_id, status, allowed_from)
+        if not ok:
+            session.rollback()
+            session.refresh(job)
             return _toast(
                 make_response("", 409),
                 f"No longer actionable ({job.status.value})",
                 "warning",
             )
-        repo.update_status(job_id, status)
         session.commit()
         return _toast(make_response("", 200), f"{verb}: {job.title} at {job.company}")
     except Exception as e:  # pragma: no cover - defensive
