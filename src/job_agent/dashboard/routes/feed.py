@@ -1,0 +1,414 @@
+"""Review-first jobs feed: ranked list, filters, one-click actions, detail panel."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from flask import Blueprint, current_app, make_response, render_template, request
+from sqlalchemy import and_, func, or_, select
+
+from job_agent.db.models import (
+    Application,
+    ApplicationStatus,
+    Job,
+    JobStatus,
+    MatchResult,
+    Platform,
+)
+from job_agent.db.repository import JobRepository
+from job_agent.db.session import get_session
+from job_agent.utils.json_helpers import parse_json_list
+from job_agent.utils.logging import get_logger
+
+log = get_logger(__name__)
+
+bp = Blueprint("feed", __name__)
+
+PER_PAGE = 30
+
+# Friendly status groups shown in the filter bar.
+STATUS_GROUPS: dict[str, list[JobStatus]] = {
+    "review": [JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED],
+    "new": [JobStatus.DISCOVERED, JobStatus.MATCHED],
+    "queued": [JobStatus.QUEUED, JobStatus.APPROVED, JobStatus.AUTO_APPROVED],
+    "applied": [JobStatus.APPLIED],
+    "skipped": [JobStatus.SKIPPED, JobStatus.REJECTED],
+    "all": [],
+}
+STATUS_LABELS = {
+    "review": "To review",
+    "new": "New",
+    "queued": "Queued",
+    "applied": "Applied",
+    "skipped": "Skipped",
+    "all": "All",
+}
+# Only these states may transition to APPROVED via the feed; never downgrade
+# APPLIED (or in-flight/finished states) from a stale request.
+APPLY_FROM_STATUSES = frozenset(
+    {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED}
+)
+# Skip is only valid for not-yet-applied jobs; never touch APPLIED/terminal states.
+SKIP_FROM_STATUSES = frozenset(
+    {
+        JobStatus.DISCOVERED,
+        JobStatus.MATCHED,
+        JobStatus.QUEUED,
+        JobStatus.AUTO_APPROVED,
+        JobStatus.APPROVED,
+    }
+)
+SORTS = {
+    "score": "Best match",
+    "newest": "Newest",
+    "company": "Company A-Z",
+}
+
+
+def _valid_platform(value: str) -> bool:
+    try:
+        Platform(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _filters_from_request() -> dict:
+    platforms = [p for p in request.args.getlist("platform") if _valid_platform(p)]
+    status = request.args.get("status", "review")
+    if status not in STATUS_GROUPS:
+        status = "review"
+    sort = request.args.get("sort", "score")
+    if sort not in SORTS:
+        sort = "score"
+    min_score = max(0, min(100, request.args.get("min_score", 0, type=int) or 0))
+    return {
+        "q": (request.args.get("q") or "").strip(),
+        "platforms": platforms,
+        "status": status,
+        "sort": sort,
+        "min_score": min_score,
+        "bookmarked": request.args.get("bookmarked") == "1",
+    }
+
+
+def _sort_key(job: Job, sort: str):
+    """Value of the primary sort key for a job (mirrors the ORDER BY)."""
+    if sort == "company":
+        return None  # computed by the DB (see _query_jobs) to match ORDER BY
+    if sort == "newest":
+        return 0
+    match = job.match_result
+    return match.score if match and match.score is not None else -1.0
+
+
+def _decode_cursor(raw: str | None):
+    if not raw:
+        return None
+    try:
+        key, dt, job_id = json.loads(raw)
+        return key, datetime.fromisoformat(dt), int(job_id)
+    except (ValueError, TypeError):
+        return None
+
+
+def _company_key():
+    return func.lower(func.coalesce(Job.company, ""))
+
+
+def _query_jobs(
+    session, f: dict, after: str | None = None
+) -> tuple[list[Job], str | None]:
+    """Return one page of jobs plus a keyset cursor for the next page."""
+    stmt = select(Job).outerjoin(MatchResult, MatchResult.job_id == Job.id)
+    if f["q"]:
+        like = f"%{f['q']}%"
+        stmt = stmt.where(
+            or_(
+                Job.title.ilike(like),
+                Job.company.ilike(like),
+                Job.location.ilike(like),
+            )
+        )
+    if f["platforms"]:
+        stmt = stmt.where(Job.platform.in_([Platform(p) for p in f["platforms"]]))
+    statuses = STATUS_GROUPS[f["status"]]
+    if statuses:
+        stmt = stmt.where(Job.status.in_(statuses))
+    if f["min_score"]:
+        stmt = stmt.where(MatchResult.score >= f["min_score"] / 100)
+    if f["bookmarked"]:
+        stmt = stmt.where(Job.bookmarked.is_(True))
+
+    cur = _decode_cursor(after)
+    if f["sort"] == "newest":
+        stmt = stmt.order_by(Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            _, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    Job.discovered_at < cd,
+                    and_(Job.discovered_at == cd, Job.id < cid),
+                )
+            )
+    elif f["sort"] == "company":
+        key = _company_key()
+        stmt = stmt.order_by(key, Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            ck, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    key > ck,
+                    and_(key == ck, Job.discovered_at < cd),
+                    and_(key == ck, Job.discovered_at == cd, Job.id < cid),
+                )
+            )
+    else:
+        key = func.coalesce(MatchResult.score, -1.0)
+        stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            ck, cd, cid = cur
+            stmt = stmt.where(
+                or_(
+                    key < ck,
+                    and_(key == ck, Job.discovered_at < cd),
+                    and_(key == ck, Job.discovered_at == cd, Job.id < cid),
+                )
+            )
+    jobs = list(session.scalars(stmt.limit(PER_PAGE + 1)).all())
+    page_jobs = jobs[:PER_PAGE]
+    next_cursor = None
+    if len(jobs) > PER_PAGE and page_jobs:
+        last = page_jobs[-1]
+        cursor_key = None
+        if f["sort"] == "company":
+            # Use the DB's lower() so the cursor matches the ORDER BY exactly.
+            cursor_key = session.scalar(select(_company_key()).where(Job.id == last.id))
+        next_cursor = json.dumps(
+            [
+                cursor_key if f["sort"] == "company" else _sort_key(last, f["sort"]),
+                last.discovered_at.isoformat(),
+                last.id,
+            ],
+            separators=(",", ":"),
+        )
+    return page_jobs, next_cursor
+
+
+def _count(session, *where) -> int:
+    return session.scalar(select(func.count(Job.id)).where(*where)) or 0
+
+
+def _stats(session) -> dict:
+    today = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    total_apps = session.scalar(select(func.count(Application.id))) or 0
+    confirmed = (
+        session.scalar(
+            select(func.count(Application.id)).where(
+                Application.status == ApplicationStatus.CONFIRMED
+            )
+        )
+        or 0
+    )
+    return {
+        "new_today": _count(session, Job.discovered_at >= today),
+        "queued": _count(session, Job.status.in_(STATUS_GROUPS["queued"])),
+        "applied": _count(session, Job.status == JobStatus.APPLIED),
+        "response_rate": round(confirmed / total_apps * 100) if total_apps else 0,
+    }
+
+
+def _timeago(dt: datetime | None) -> str:
+    if not dt:
+        return ""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    delta = now - dt.replace(tzinfo=None)
+    secs = int(delta.total_seconds())
+    if secs < 60:
+        return "just now"
+    if secs < 3600:
+        return f"{secs // 60}m ago"
+    if secs < 86400:
+        return f"{secs // 3600}h ago"
+    if delta < timedelta(days=30):
+        return f"{delta.days}d ago"
+    return dt.strftime("%b %d")
+
+
+def _score_class(score: float | None) -> str:
+    if score is None:
+        return "none"
+    if score >= 0.8:
+        return "high"
+    if score >= 0.6:
+        return "mid"
+    return "low"
+
+
+PLATFORM_NAMES = {
+    "linkedin": "LinkedIn",
+    "indeed": "Indeed",
+    "glassdoor": "Glassdoor",
+    "ziprecruiter": "ZipRecruiter",
+    "dice": "Dice",
+    "wellfound": "Wellfound",
+}
+
+
+def _platform_name(platform) -> str:
+    """Proper display name for a Platform enum or its string value."""
+    value = getattr(platform, "value", platform)
+    return PLATFORM_NAMES.get(str(value).lower(), str(value).title())
+
+
+def _show_remote_tag(job) -> bool:
+    """Show a Remote tag only if the location doesn't already say Remote."""
+    if not job.remote:
+        return False
+    return "remote" not in (job.location or "").lower()
+
+
+@bp.record_once
+def _register_helpers(state) -> None:
+    state.app.jinja_env.filters["platform_name"] = _platform_name
+    state.app.jinja_env.tests["show_remote_tag"] = _show_remote_tag
+    state.app.jinja_env.filters["timeago"] = _timeago
+    state.app.jinja_env.filters["score_class"] = _score_class
+
+
+@bp.route("/")
+def index():
+    """Ranked jobs feed (home)."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        f = _filters_from_request()
+        after = request.args.get("after") or None
+        jobs, next_cursor = _query_jobs(session, f, after)
+        ctx = {
+            "jobs": jobs,
+            "next_cursor": next_cursor,
+            "f": f,
+            "platforms": list(Platform),
+            "status_labels": STATUS_LABELS,
+            "sorts": SORTS,
+        }
+        target = request.headers.get("HX-Target")
+        if request.headers.get("HX-Request") and target in (
+            "feed-results",
+            "feed-more",
+        ):
+            tpl = "feed/_items.html" if after else "feed/_results.html"
+            return render_template(tpl, **ctx)
+        ctx["stats"] = _stats(session)
+        return render_template("feed/index.html", **ctx)
+    finally:
+        session.close()
+
+
+@bp.route("/feed/stats")
+def stats():
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        return render_template("feed/_stats.html", stats=_stats(session))
+    finally:
+        session.close()
+
+
+def _toast(resp, message: str, kind: str = "success", refresh_stats: bool = True):
+    payload: dict = {"toast": {"message": message, "kind": kind}}
+    if refresh_stats:
+        payload["feedstats"] = True
+    resp.headers["HX-Trigger"] = json.dumps(payload)
+    return resp
+
+
+def _set_status(
+    job_id: int,
+    status: JobStatus,
+    verb: str,
+    allowed_from: frozenset[JobStatus] | None = None,
+):
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        repo = JobRepository(session)
+        job = repo.get_by_id(job_id)
+        if job is None:
+            return _toast(make_response("", 404), "Job not found", "danger", False)
+        if allowed_from is not None and job.status not in allowed_from:
+            # Stale request (e.g. already applied): never downgrade state.
+            return _toast(
+                make_response("", 409),
+                f"No longer actionable ({job.status.value})",
+                "warning",
+            )
+        repo.update_status(job_id, status)
+        session.commit()
+        return _toast(make_response("", 200), f"{verb}: {job.title} at {job.company}")
+    except Exception as e:  # pragma: no cover - defensive
+        session.rollback()
+        log.warning("feed_action_failed", job_id=job_id, error=str(e))
+        return _toast(make_response("", 500), "Action failed", "danger", False)
+    finally:
+        session.close()
+
+
+@bp.route("/feed/<int:job_id>/apply", methods=["POST"])
+def apply(job_id: int):
+    """Approve a job; the apply step picks up approved jobs."""
+    return _set_status(
+        job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
+    )
+
+
+@bp.route("/feed/<int:job_id>/skip", methods=["POST"])
+def skip(job_id: int):
+    return _set_status(job_id, JobStatus.SKIPPED, "Skipped", SKIP_FROM_STATUSES)
+
+
+@bp.route("/feed/<int:job_id>/save", methods=["POST"])
+def save(job_id: int):
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).toggle_bookmark(job_id)
+        session.commit()
+        if job is None:
+            return "", 404
+        resp = make_response(render_template("feed/_save_btn.html", job=job))
+        return _toast(
+            resp,
+            "Saved" if job.bookmarked else "Removed from saved",
+            refresh_stats=False,
+        )
+    finally:
+        session.close()
+
+
+@bp.route("/feed/<int:job_id>/panel")
+def panel(job_id: int):
+    """Detail drawer content for a job."""
+    settings = current_app.config["SETTINGS"]
+    session = get_session(settings)
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        if job is None:
+            return '<div class="empty-state"><p>Job not found</p></div>', 404
+        match = job.match_result
+        resume_dir = Path(settings.data_dir / "resumes")
+        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        return render_template(
+            "feed/_panel.html",
+            job=job,
+            match=match,
+            matched_skills=parse_json_list(match.matched_skills) if match else [],
+            missing_skills=parse_json_list(match.missing_skills) if match else [],
+            red_flags=parse_json_list(match.red_flags) if match else [],
+            has_resume_pdf=(resume_dir / f"{safe_name}.pdf").exists(),
+            has_resume_md=(resume_dir / f"{safe_name}.md").exists(),
+            application=job.application,
+        )
+    finally:
+        session.close()

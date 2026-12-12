@@ -1,0 +1,4 @@
+<button type="button" class="icon-btn {{ 'is-on' if job.bookmarked }}" hx-post="/feed/{{ job.id }}/save" hx-swap="outerHTML"
+        aria-pressed="{{ 'true' if job.bookmarked else 'false' }}" aria-label="{{ 'Unsave' if job.bookmarked else 'Save' }} {{ job.title }}" title="Save (toggle)">
+    <i class="bi {{ 'bi-bookmark-fill' if job.bookmarked else 'bi-bookmark' }}"></i>
+</button>

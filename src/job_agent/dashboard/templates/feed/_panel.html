@@ -1,0 +1,44 @@
+<header class="panel-head">
+    <div class="score score-{{ (match.score if match else None)|score_class }} score-lg">
+        {% if match %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
+    </div>
+    <div>
+        <h3>{{ job.title }}</h3>
+        <p class="job-meta"><span class="job-company">{{ job.company }}</span>
+            {% if job.location %}<span>{{ job.location }}</span>{% endif %}
+            <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
+            {% if job.salary %}<span class="tag tag-money">{{ job.salary }}</span>{% endif %}</p>
+    </div>
+</header>
+
+<div class="panel-actions">
+    <button type="button" class="btn btn-success" data-job-action="apply" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/apply" hx-swap="none"><i class="bi bi-check2"></i> Apply</button>
+    <button type="button" class="btn btn-ghost" data-job-action="skip" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"><i class="bi bi-x-lg"></i> Skip</button>
+    {% if job.url %}<a class="btn btn-ghost" href="{{ job.url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right"></i> Original</a>{% endif %}
+    <a class="btn btn-ghost" href="/jobs/{{ job.id }}">Full page</a>
+</div>
+
+<section class="panel-sec">
+    <h4>Status</h4>
+    <ul class="status-list">
+        <li><span>Job</span><span class="tag tag-status">{{ job.status.value|replace('_', ' ') }}</span></li>
+        <li><span>Application</span>{% if application %}<span class="tag tag-status">{{ application.status.value }}</span>{% else %}<span class="muted">not applied</span>{% endif %}</li>
+        <li><span>Tailored resume</span>{% if has_resume_pdf %}<a href="/jobs/{{ job.id }}/download-resume">PDF ready</a>{% elif has_resume_md or (application and application.resume_path) %}<span>Draft saved</span>{% else %}<span class="muted">not generated</span>{% endif %}</li>
+        <li><span>Cover letter</span>{% if application and application.cover_letter_path %}<span>Generated</span>{% else %}<span class="muted">not generated</span>{% endif %}</li>
+    </ul>
+</section>
+
+{% if match %}
+<section class="panel-sec">
+    <h4>Why it matches</h4>
+    {% if match.reasoning %}<p>{{ match.reasoning }}</p>{% endif %}
+    {% if matched_skills %}<div class="chips-static">{% for s in matched_skills %}<span class="tag tag-good">{{ s }}</span>{% endfor %}</div>{% endif %}
+    {% if missing_skills %}<p class="muted small">Missing</p><div class="chips-static">{% for s in missing_skills %}<span class="tag tag-warn">{{ s }}</span>{% endfor %}</div>{% endif %}
+    {% if red_flags %}<p class="muted small">Red flags</p><div class="chips-static">{% for s in red_flags %}<span class="tag tag-bad">{{ s }}</span>{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
+
+<section class="panel-sec">
+    <h4>Description</h4>
+    <div class="panel-desc">{{ job.description or 'No description captured.' }}</div>
+</section>

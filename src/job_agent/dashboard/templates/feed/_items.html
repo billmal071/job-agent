@@ -1,0 +1,8 @@
+{% for job in jobs %}{% include "feed/_card.html" %}{% endfor %}
+{% if next_cursor %}
+<li id="feed-more" class="more-row">
+    <button type="button" class="btn btn-ghost"
+            hx-get="{{ url_for('feed.index', after=next_cursor, q=f.q or None, status=f.status, sort=f.sort, min_score=f.min_score or None, platform=f.platforms, bookmarked='1' if f.bookmarked else None) }}"
+            hx-target="#feed-more" hx-swap="outerHTML" hx-push-url="false">Load more</button>
+</li>
+{% endif %}

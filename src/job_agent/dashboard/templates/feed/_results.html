@@ -1,0 +1,15 @@
+{% if jobs %}
+<ul class="job-list" id="job-list">
+    {% include "feed/_items.html" %}
+</ul>
+{% else %}
+<div class="empty-state feed-empty">
+    <div class="empty-icon"><i class="bi bi-inbox"></i></div>
+    <p><strong>Nothing to review here.</strong><br>
+    {% if f.q or f.platforms or f.min_score or f.bookmarked or f.status != 'review' %}
+    No jobs match these filters. <a href="/">Reset filters</a>.
+    {% else %}
+    Run discovery to find new jobs.
+    {% endif %}</p>
+</div>
+{% endif %}
