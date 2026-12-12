@@ -47,7 +47,11 @@ def html_to_text(raw: str | None) -> str:
     """Convert (possibly entity-escaped) HTML to plain text."""
     if not raw:
         return ""
-    text = html.unescape(raw)
+    text = raw
+    if "<" not in text and "&lt;" in text:
+        # Entity-escaped HTML (e.g. Greenhouse): decode once to expose tags.
+        text = html.unescape(text)
+    # Strip real tags first so escaped text like "&lt;vector&gt;" survives.
     text = _BLOCK_RE.sub("\n", text)
     text = _TAG_RE.sub("", text)
     text = html.unescape(text)
@@ -196,7 +200,8 @@ class ApiJobSource(PlatformDriver):
             return False
         if location:
             loc = p.location.lower()
-            if location.lower() in loc:
+            want = location.lower().strip()
+            if want and re.search(rf"(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])", loc):
                 return True
             if p.remote and (
                 not loc.strip()

@@ -451,3 +451,38 @@ def test_lever_description_and_all_locations(cfg):
     assert "Closing text" in p.description
     m = ApiJobSource._matches
     assert m(p, "engineer", "paris", False)
+
+
+def test_location_filter_us_does_not_match_australia():
+    from job_agent.platforms.api.base import ApiJobSource
+    from job_agent.platforms.base import JobPosting
+
+    def post(loc):
+        return JobPosting(
+            external_id="1",
+            platform="greenhouse",
+            title="Dev",
+            company="C",
+            location=loc,
+            description="",
+            url="u",
+        )
+
+    assert not ApiJobSource._matches(post("Sydney, Australia"), "", "US", False)
+    assert ApiJobSource._matches(post("New York, US"), "", "US", False)
+    assert ApiJobSource._matches(post("Remote - US"), "", "us", False)
+
+
+def test_html_to_text_keeps_escaped_text_and_decodes_escaped_html():
+    from job_agent.platforms.api.base import html_to_text
+
+    assert html_to_text("<p>Use &lt;vector&gt; here</p>") == "Use <vector> here"
+    assert html_to_text("&lt;p&gt;Hello &amp;amp; bye&lt;/p&gt;") == "Hello & bye"
+
+
+def test_ashby_hybrid_is_not_remote():
+    from job_agent.platforms.api.boards import _ashby_remote
+
+    assert not _ashby_remote({"workplaceType": "Hybrid", "isRemote": True}, "")
+    assert _ashby_remote({"workplaceType": "Remote", "isRemote": False}, "")
+    assert _ashby_remote({"isRemote": True}, "")

@@ -48,6 +48,14 @@ def _is_remote(*texts: str) -> bool:
     return any(_REMOTE_RE.search(t or "") for t in texts)
 
 
+def _ashby_remote(j: dict, loc: str) -> bool:
+    """workplaceType wins over isRemote (hybrid roles set isRemote too)."""
+    wt = str(j.get("workplaceType") or "").lower()
+    if wt:
+        return wt == "remote"
+    return bool(j.get("isRemote")) or _is_remote(loc)
+
+
 class GreenhouseSource(_BoardSource):
     platform = Platform.GREENHOUSE
     source_name = "Greenhouse"
@@ -157,7 +165,7 @@ class AshbySource(_BoardSource):
                     ),
                     url=url,
                     salary=comp or None,
-                    remote=bool(j.get("isRemote")) or _is_remote(loc),
+                    remote=_ashby_remote(j, loc),
                     extra={
                         "slug": slug,
                         "source": self.source_name,
