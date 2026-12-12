@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
+
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
@@ -21,6 +23,7 @@ from job_agent.db.repository import (
     MatchResultRepository,
 )
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.orchestrator.pipeline_steps import (
     apply_to_job,
     build_candidate_summary,
@@ -37,6 +40,13 @@ from job_agent.utils.logging import bind_contextvars, get_logger
 log = get_logger(__name__)
 
 
+def _open_browser(platform_name: str, settings: Settings):
+    """Browser context for a platform; API-only sources need no browser."""
+    if is_api_platform(platform_name):
+        return nullcontext(None)
+    return BrowserManager(settings, **_resolve_browser_opts(platform_name, settings))
+
+
 def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
     """Resolve per-platform browser options (use_camoufox, use_cdp)."""
     plat_cfg = getattr(settings.platforms, platform_name, None)
@@ -50,7 +60,7 @@ def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
 
 
 def get_platform_driver(
-    platform_name: str, settings: Settings, browser_manager: BrowserManager
+    platform_name: str, settings: Settings, browser_manager: BrowserManager | None
 ) -> PlatformDriver:
     """Factory for platform drivers."""
     from job_agent.platforms.indeed.driver import IndeedDriver
@@ -59,7 +69,26 @@ def get_platform_driver(
     from job_agent.platforms.dice.driver import DiceDriver
     from job_agent.platforms.wellfound.driver import WellfoundDriver
 
+    from job_agent.platforms.api.aggregators import (
+        ArbeitnowSource,
+        RemoteOKSource,
+        RemotiveSource,
+        WeWorkRemotelySource,
+    )
+    from job_agent.platforms.api.boards import (
+        AshbySource,
+        GreenhouseSource,
+        LeverSource,
+    )
+
     drivers = {
+        "greenhouse": lambda: GreenhouseSource(settings),
+        "lever": lambda: LeverSource(settings),
+        "ashby": lambda: AshbySource(settings),
+        "remotive": lambda: RemotiveSource(settings),
+        "arbeitnow": lambda: ArbeitnowSource(settings),
+        "remoteok": lambda: RemoteOKSource(settings),
+        "weworkremotely": lambda: WeWorkRemotelySource(settings),
         "linkedin": lambda: LinkedInDriver(settings, browser_manager),
         "indeed": lambda: IndeedDriver(settings, browser_manager),
         "glassdoor": lambda: GlassdoorDriver(settings, browser_manager),
@@ -81,6 +110,9 @@ def _login_driver(
     profile: dict,
 ) -> bool:
     """Login the driver using stored credentials. Returns False if no credentials found."""
+    if is_api_platform(platform_name):
+        driver.login("", "")
+        return True
     cred = CredentialRepository(session).get(Platform(platform_name))
     if not cred:
         log.warning("no_credentials", platform=platform_name)
@@ -162,14 +194,16 @@ def _process_approved_queue(
 
     for plat, jobs in by_platform.items():
         bind_contextvars(platform=plat)
+        if is_api_platform(plat):
+            log.info("api_source_manual_apply_skipped", count=len(jobs))
+            continue
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
             log.warning("no_credentials_for_approved")
             continue
 
-        browser_opts = _resolve_browser_opts(plat, settings)
         try:
-            with BrowserManager(settings, **browser_opts) as browser:
+            with _open_browser(plat, settings) as browser:
                 driver = get_platform_driver(plat, settings, browser)
                 driver.login(cred.username, decrypt(cred.encrypted_password))
                 if hasattr(driver, "set_ai_context"):
@@ -269,17 +303,20 @@ def discover_jobs(
     job_repo = JobRepository(session)
 
     try:
-        browser_opts = _resolve_browser_opts(platform_name, settings)
-        with BrowserManager(settings, **browser_opts) as browser:
+        with _open_browser(platform_name, settings) as browser, ExitStack() as stack:
             driver = get_platform_driver(platform_name, settings, browser)
+            stack.callback(driver.close)
 
-            cred = CredentialRepository(session).get(Platform(platform_name))
-            if not cred:
-                raise RuntimeError(
-                    f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
-                )
+            if is_api_platform(platform_name):
+                driver.login("", "")
+            else:
+                cred = CredentialRepository(session).get(Platform(platform_name))
+                if not cred:
+                    raise RuntimeError(
+                        f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
+                    )
 
-            driver.login(cred.username, decrypt(cred.encrypted_password))
+                driver.login(cred.username, decrypt(cred.encrypted_password))
 
             # Search
             postings = driver.search_jobs(query=query, location=location, limit=limit)
@@ -318,7 +355,6 @@ def discover_jobs(
                         log.info("job_discovered", title=job.title, company=job.company)
 
             session.commit()
-            driver.close()
 
         log.info("discovery_complete", total=len(postings), new=len(stored))
         return stored
@@ -347,14 +383,7 @@ def run_pipeline(
     if platform_name:
         platforms_to_run = [platform_name]
     else:
-        for p in [
-            "linkedin",
-            "indeed",
-            "glassdoor",
-            "ziprecruiter",
-            "dice",
-            "wellfound",
-        ]:
+        for p in [pl.value for pl in Platform]:
             cfg = getattr(settings.platforms, p)
             if cfg.enabled:
                 platforms_to_run.append(p)
@@ -371,10 +400,10 @@ def run_pipeline(
 
     try:
         for plat in platforms_to_run:
-            browser_opts = _resolve_browser_opts(plat, settings)
-            with BrowserManager(settings, **browser_opts) as browser:
+            with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
                 driver = get_platform_driver(plat, settings, browser)
+                stack.callback(driver.close)
 
                 if not _login_driver(driver, plat, session, ai_client, profile):
                     continue
@@ -489,8 +518,6 @@ def run_pipeline(
 
                     session.commit()
 
-                driver.close()
-
         # Process approved jobs from the review queue (skip in discover-only mode)
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
@@ -549,14 +576,16 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
         for plat, jobs in by_platform.items():
             bind_contextvars(platform=plat)
+            if is_api_platform(plat):
+                log.info("api_source_manual_apply_skipped", count=len(jobs))
+                continue
             cred = CredentialRepository(session).get(Platform(plat))
             if not cred:
                 log.warning("no_credentials_for_approved", platform=plat)
                 continue
 
-            browser_opts = _resolve_browser_opts(plat, settings)
             try:
-                with BrowserManager(settings, **browser_opts) as browser:
+                with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
                     driver.login(cred.username, decrypt(cred.encrypted_password))
 

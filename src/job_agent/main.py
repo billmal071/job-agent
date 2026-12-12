@@ -74,9 +74,7 @@ def cmd_add_credential(ctx: click.Context, platform: str, username: str) -> None
 @click.option("--profile", "-p", required=True, help="Path to profile YAML.")
 @click.option(
     "--platform",
-    type=click.Choice(
-        ["linkedin", "indeed", "glassdoor", "ziprecruiter", "dice", "wellfound"]
-    ),
+    type=click.Choice([p.value for p in Platform]),
 )
 @click.option("--dry-run", is_flag=True, help="Discover and match only, don't apply.")
 @click.option("--once", is_flag=True, help="Run once instead of on schedule.")
@@ -124,9 +122,7 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     "--platform",
     "-P",
     default="linkedin",
-    type=click.Choice(
-        ["linkedin", "indeed", "glassdoor", "ziprecruiter", "dice", "wellfound"]
-    ),
+    type=click.Choice([p.value for p in Platform]),
 )
 @click.option("--query", "-q", required=True, help="Search query.")
 @click.option("--location", "-l", default="", help="Location filter.")

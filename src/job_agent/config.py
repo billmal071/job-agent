@@ -45,6 +45,10 @@ class PlatformConfig(BaseModel):
     max_connections_per_day: int = 0
     use_camoufox: bool | None = None
     use_cdp: bool | None = None
+    # API-only sources: company board slugs (Greenhouse/Lever/Ashby)
+    companies: list[str] = Field(default_factory=list)
+    # API-only sources: feed categories (We Work Remotely)
+    categories: list[str] = Field(default_factory=list)
 
 
 class PlatformsConfig(BaseModel):
@@ -87,6 +91,42 @@ class PlatformsConfig(BaseModel):
         max_applications_per_day=20,
         session_duration_minutes=45,
         cooldown_minutes=25,
+    )
+    greenhouse: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=10,
+        cooldown_minutes=30,
+    )
+    lever: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=10,
+        cooldown_minutes=30,
+    )
+    ashby: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=10,
+        cooldown_minutes=30,
+    )
+    remotive: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=2,
+        cooldown_minutes=30,
+    )
+    arbeitnow: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=2,
+        cooldown_minutes=30,
+    )
+    remoteok: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=1,
+        cooldown_minutes=30,
+    )
+    weworkremotely: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=2,
+        cooldown_minutes=30,
+        categories=["remote-programming-jobs"],
     )
 
 

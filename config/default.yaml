@@ -65,6 +65,33 @@ platforms:
     max_applications_per_day: 20
     session_duration_minutes: 45
     cooldown_minutes: 25
+  # Keyless API sources (no browser/login; applies are left for manual handling).
+  # Opt in with enabled: true.
+  greenhouse:
+    enabled: false
+    companies: []  # board slugs, e.g. ["anthropic"]
+    max_requests_per_minute: 10
+  lever:
+    enabled: false
+    companies: []
+    max_requests_per_minute: 10
+  ashby:
+    enabled: false
+    companies: []
+    max_requests_per_minute: 10
+  remotive:
+    enabled: false
+    max_requests_per_minute: 2
+  arbeitnow:
+    enabled: false
+    max_requests_per_minute: 2
+  remoteok:
+    enabled: false
+    max_requests_per_minute: 1
+  weworkremotely:
+    enabled: false
+    categories: ["remote-programming-jobs"]
+    max_requests_per_minute: 2
 
 browser:
   headless: false

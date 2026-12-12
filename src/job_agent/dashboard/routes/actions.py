@@ -123,6 +123,11 @@ def test_login():
     if not platform_name:
         return '<span class="badge badge-red">No platform</span>'
 
+    from job_agent.platforms.api.base import is_api_platform
+
+    if is_api_platform(platform_name):
+        return '<span class="badge badge-green">API source, no login needed</span>'
+
     def _test(settings, plat_name):
         from job_agent.browser.manager import BrowserManager
         from job_agent.db.models import Platform
