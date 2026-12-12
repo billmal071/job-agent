@@ -18,11 +18,12 @@
 
     <!-- Custom Dashboard CSS -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/feed.css') }}">
 
     <!-- Restore theme preference before paint -->
     <script>
     (function() {
-        var theme = localStorage.getItem('ja-theme') || 'dark';
+        var theme = localStorage.getItem('ja-theme') || (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
         document.documentElement.setAttribute('data-theme', theme);
     })();
     </script>
@@ -30,9 +31,16 @@
     {% block head %}{% endblock %}
 </head>
 <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+        <button class="icon-btn" id="nav-toggle" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><i class="bi bi-list"></i></button>
+        <strong>Job Agent</strong>
+        <button class="icon-btn" onclick="toggleTheme()" aria-label="Toggle theme"><i class="bi bi-circle-half"></i></button>
+    </header>
+    <div class="sidebar-scrim" id="nav-scrim"></div>
     <div class="app-layout">
         <!-- Sidebar -->
-        <nav class="sidebar">
+        <nav class="sidebar" id="sidebar" aria-label="Main">
             <div class="sidebar-brand">
                 <div class="sidebar-brand-row">
                     <div class="brand-logo"><i class="bi bi-cpu"></i></div>
@@ -43,64 +51,50 @@
                 </div>
             </div>
 
-            <div class="sidebar-nav">
-                <div class="nav-section-label">Navigation</div>
+            <div class="sidebar-nav" aria-label="Primary">
+                {% set p = request.path %}
                 <ul>
                     <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="/">
-                            <span class="nav-icon"><i class="bi bi-grid-1x2-fill"></i></span>
-                            Overview
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if '/jobs' in request.path %}active{% endif %}" href="/jobs">
-                            <span class="nav-icon"><i class="bi bi-briefcase-fill"></i></span>
+                        <a class="nav-link {% if p == '/' or p.startswith('/queue') or p.startswith('/jobs') %}active{% endif %}" href="/" {% if p == '/' %}aria-current="page"{% endif %}>
+                            <span class="nav-icon"><i class="bi bi-stars"></i></span>
                             Jobs
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if '/queue' in request.path %}active{% endif %}" href="/queue">
-                            <span class="nav-icon"><i class="bi bi-inbox-fill"></i></span>
-                            Review Queue
                             {% if queue_count is defined and queue_count > 0 %}
                             <span class="nav-badge">{{ queue_count }}</span>
                             {% endif %}
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if '/applications' in request.path %}active{% endif %}" href="/applications">
+                        <a class="nav-link {% if p.startswith('/applications') or p.startswith('/outreach') %}active{% endif %}" href="/applications">
                             <span class="nav-icon"><i class="bi bi-send-fill"></i></span>
                             Applications
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if '/outreach' in request.path %}active{% endif %}" href="/outreach">
-                            <span class="nav-icon"><i class="bi bi-people-fill"></i></span>
-                            Outreach
-                        </a>
-                    </li>
-                </ul>
-
-                <div class="nav-section-label" style="margin-top: 0.5rem;">Insights</div>
-                <ul>
-                    <li class="nav-item">
-                        <a class="nav-link {% if '/runs' in request.path %}active{% endif %}" href="/runs">
+                        <a class="nav-link {% if p.startswith('/runs') %}active{% endif %}" href="/runs">
                             <span class="nav-icon"><i class="bi bi-clock-history"></i></span>
-                            Run History
+                            Runs
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if '/analytics' in request.path %}active{% endif %}" href="/analytics">
+                        <a class="nav-link {% if p.startswith('/analytics') or p.startswith('/overview') %}active{% endif %}" href="/analytics">
                             <span class="nav-icon"><i class="bi bi-graph-up"></i></span>
                             Analytics
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if '/settings' in request.path %}active{% endif %}" href="/settings">
+                        <a class="nav-link {% if p.startswith('/settings') %}active{% endif %}" href="/settings">
                             <span class="nav-icon"><i class="bi bi-gear-fill"></i></span>
                             Settings
                         </a>
                     </li>
+                </ul>
+
+                <div class="nav-section-label">More</div>
+                <ul class="nav-more">
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/queue') %}active{% endif %}" href="/queue"><span class="nav-icon"><i class="bi bi-inbox"></i></span>Review queue</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/jobs') %}active{% endif %}" href="/jobs"><span class="nav-icon"><i class="bi bi-table"></i></span>All jobs (table)</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/outreach') %}active{% endif %}" href="/outreach"><span class="nav-icon"><i class="bi bi-people"></i></span>Outreach</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/overview') %}active{% endif %}" href="/overview"><span class="nav-icon"><i class="bi bi-grid-1x2"></i></span>Overview</a></li>
                 </ul>
             </div>
 
@@ -116,7 +110,7 @@
         </nav>
 
         <!-- Main Content -->
-        <main class="main-content">
+        <main class="main-content" id="main">
             {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
                 {% for category, message in messages %}
@@ -132,7 +126,9 @@
         </main>
     </div>
 
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
     {% block scripts %}{% endblock %}
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 
     <script>
     // Theme toggle

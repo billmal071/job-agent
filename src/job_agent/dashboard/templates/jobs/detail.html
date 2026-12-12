@@ -25,7 +25,7 @@
         </p>
 
         <div class="d-flex gap-2 flex-wrap mb-3">
-            <span class="badge badge-neutral">{{ job.platform.value }}</span>
+            <span class="badge badge-neutral">{{ job.platform|platform_name }}</span>
             {% if job.easy_apply %}<span class="badge badge-blue">Easy Apply</span>{% endif %}
             {% if job.remote %}<span class="badge badge-purple">Remote</span>{% endif %}
             {% set status_map = {
@@ -39,7 +39,7 @@
 
         {% if job.url %}
         <a href="{{ job.url }}" target="_blank" class="btn btn-ghost btn-sm mb-3">
-            <i class="bi bi-box-arrow-up-right"></i> View on {{ job.platform.value|capitalize }}
+            <i class="bi bi-box-arrow-up-right"></i> View on {{ job.platform|platform_name }}
         </a>
         {% endif %}
 
