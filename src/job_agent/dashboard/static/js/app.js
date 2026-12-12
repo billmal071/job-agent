@@ -32,6 +32,7 @@
   var dScrim = document.getElementById('drawer-scrim');
   var lastFocus = null;
   var drawerGen = 0;      // bumped on close; stale panel responses are dropped
+  var drawerSeq = 0;      // bumped per panel request; only the newest response may swap
   var drawerReq = null;   // element that issued the pending panel request
   function openDrawer() {
     if (!drawer) return;
@@ -57,14 +58,19 @@
     document.body.addEventListener('htmx:beforeRequest', function (e) {
       if (e.detail.target && e.detail.target.id === 'drawer-body') {
         drawerReq = e.detail.elt;
-        e.detail.elt.__drawerGen = drawerGen;
+        drawerSeq++;
+        if (e.detail.xhr) { e.detail.xhr.__seq = drawerSeq; e.detail.xhr.__gen = drawerGen; }
       }
     });
     document.body.addEventListener('htmx:beforeSwap', function (e) {
       var t = e.detail.target;
-      if (t && t.id === 'drawer-body' && e.detail.requestConfig &&
-          e.detail.requestConfig.elt.__drawerGen !== drawerGen) {
-        e.detail.shouldSwap = false;  // drawer closed since request started
+      if (!t || t.id !== 'drawer-body') return;
+      var xhr = e.detail.xhr;
+      var m = /\/feed\/(\d+)\/panel/.exec((e.detail.pathInfo && e.detail.pathInfo.requestPath) || '');
+      var sel = document.querySelector('.job-card.active');
+      if (!xhr || xhr.__gen !== drawerGen || xhr.__seq !== drawerSeq ||
+          (m && sel && sel.dataset.jobId !== m[1])) {
+        e.detail.shouldSwap = false;  // closed, superseded, or no longer the selected job
       }
     });
     document.body.addEventListener('htmx:afterSwap', function (e) {
@@ -88,6 +94,27 @@
     var card = cardFor(btn.dataset.jobId);
     if (!card) return;
     if (e.detail.successful) {
+      var action = btn.dataset.jobAction;
+      var keep = action === 'apply' ? card.dataset.keepApply === '1' : card.dataset.keepSkip === '1';
+      if (keep) {
+        // New status still matches the active filter: update in place.
+        var newStatus = action === 'apply' ? 'approved' : 'skipped';
+        card.classList.remove('leaving');
+        var tag = card.querySelector('.tag-status');
+        if (!tag) {
+          tag = document.createElement('span');
+          tag.className = 'tag tag-status';
+          var meta = card.querySelector('.job-meta');
+          if (meta) meta.insertBefore(tag, meta.querySelector('time'));
+        }
+        tag.textContent = newStatus;
+        card.dataset.canApply = '0';
+        card.dataset.canSkip = '0';
+        var ab = card.querySelector('.act-apply'), sb = card.querySelector('.act-skip');
+        if (ab) ab.disabled = true;
+        if (sb) sb.disabled = true;
+        return;
+      }
       var next = card.nextElementSibling;
       setTimeout(function () {
         var wasActive = card.classList.contains('active');
@@ -111,6 +138,33 @@
       } else {
         toast('Action failed. Try again.', 'danger');
       }
+    }
+  });
+
+  // ---- Unsave in the saved view: drop the card ----
+  document.body.addEventListener('htmx:beforeRequest', function (e) {
+    var el = e.detail.elt;
+    if (el && el.classList && el.classList.contains('save-btn')) {
+      var x = e.detail.xhr;
+      if (x) { x.__card = el.closest('.job-card'); x.__wasSaved = el.getAttribute('aria-pressed') === 'true'; }
+    }
+  });
+  document.body.addEventListener('htmx:afterRequest', function (e) {
+    var el = e.detail.elt;
+    var xhr = e.detail.xhr;
+    var card = xhr && xhr.__card;
+    // Toggle: a saved job being clicked ends up unsaved.
+    if (!card || !e.detail.successful || !card.dataset.savedView || !xhr.__wasSaved) return;
+    var wasActive = card.classList.contains('active');
+    var next = card.nextElementSibling;
+    card.remove();
+    if (wasActive) {
+      var t = (next && next.classList.contains('job-card')) ? next : document.querySelector('.job-card');
+      if (t) setActive(t);
+    }
+    if (!document.querySelector('.job-card')) {
+      var f = document.getElementById('filters');
+      if (f) htmx.trigger(f, 'feedrefresh');
     }
   });
 
@@ -172,8 +226,8 @@
     switch (e.key) {
       case 'j': e.preventDefault(); moveActive(list[Math.min(idx + 1, list.length - 1)]); break;
       case 'k': e.preventDefault(); moveActive(list[Math.max(idx - 1, 0)]); break;
-      case 'a': if (active) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
-      case 's': if (active) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
+      case 'a': if (active && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
+      case 's': if (active && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
       case 'o': if (active && active.dataset.url) { e.preventDefault(); window.open(active.dataset.url, '_blank', 'noopener'); } break;
       case 'Enter':
         if (active && tag !== 'button' && tag !== 'a') { e.preventDefault(); active.querySelector('.job-title').click(); }

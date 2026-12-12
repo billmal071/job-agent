@@ -239,3 +239,50 @@ def test_skip_loses_race_with_apply_worker(client, monkeypatch):
     session = get_session(settings)
     assert session.get(Job, 1).status == JobStatus.APPLIED
     session.close()
+
+
+def _set_status(settings, job_id, status):
+    session = get_session(settings)
+    session.get(Job, job_id).status = status
+    session.commit()
+    session.close()
+
+
+def test_card_actions_disabled_when_server_would_409(client):
+    import re
+
+    c, settings = client
+    _set_status(settings, 1, JobStatus.APPROVED)
+    _set_status(settings, 2, JobStatus.APPLIED)
+    html = _hx(c, "/?status=all")
+    cards = re.split(r'<li class="job-card"', html)[1:]
+    by_id = {re.search(r'data-job-id="(\d+)"', x).group(1): x for x in cards}
+
+    def disabled(card, cls):
+        return bool(re.search(rf'act-{cls}"[^>]*\sdisabled', card))
+
+    assert disabled(by_id["1"], "apply") and not disabled(by_id["1"], "skip")
+    assert disabled(by_id["2"], "apply") and disabled(by_id["2"], "skip")
+    assert not disabled(by_id["3"], "apply") and not disabled(by_id["3"], "skip")
+    assert 'data-keep-apply="1"' in by_id["3"]
+
+
+def test_card_keep_flags_follow_filter(client):
+    c, _ = client
+    html = _hx(c, "/?status=review")
+    assert 'data-keep-apply="0"' in html and 'data-keep-skip="0"' in html
+    assert 'data-saved-view="1"' not in html
+
+
+def test_panel_actions_disabled_when_not_actionable(client):
+    c, settings = client
+    _set_status(settings, 1, JobStatus.APPLIED)
+    html = c.get("/feed/1/panel").data.decode()
+    assert html.count(" disabled") == 2
+    assert " disabled" not in c.get("/feed/3/panel").data.decode()
+
+
+def test_saved_view_cards_marked(client):
+    c, _ = client
+    c.post("/feed/1/save")
+    assert 'data-saved-view="1"' in _hx(c, "/?bookmarked=1&status=all")

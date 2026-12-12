@@ -1,6 +1,9 @@
 {% set m = job.match_result %}
 {% set sc = m.score if m else None %}
-<li class="job-card" data-job-id="{{ job.id }}" data-url="{{ job.url }}" tabindex="-1">
+{% set can_apply = job.status in apply_from %}
+{% set can_skip = job.status in skip_from %}
+{% set vis = visible_statuses or [] %}
+<li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or 'approved' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
     <div class="score score-{{ sc|score_class }}" title="Match score">
         {% if sc is not none %}<span class="score-num">{{ (sc * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
     </div>
@@ -22,11 +25,11 @@
     </div>
     <div class="job-actions">
         <button type="button" class="btn btn-success btn-sm act-apply" data-job-action="apply" data-job-id="{{ job.id }}"
-                hx-post="/feed/{{ job.id }}/apply" hx-swap="none" aria-label="Apply to {{ job.title }} at {{ job.company }}">
+                hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="Apply to {{ job.title }} at {{ job.company }}">
             <i class="bi bi-check2"></i> Apply
         </button>
         <button type="button" class="btn btn-ghost btn-sm act-skip" data-job-action="skip" data-job-id="{{ job.id }}"
-                hx-post="/feed/{{ job.id }}/skip" hx-swap="none" aria-label="Skip {{ job.title }}">
+                hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if not can_skip %} disabled{% endif %} aria-label="Skip {{ job.title }}">
             <i class="bi bi-x-lg"></i> Skip
         </button>
         {% include "feed/_save_btn.html" %}

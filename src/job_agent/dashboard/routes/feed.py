@@ -278,6 +278,8 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.tests["show_remote_tag"] = _show_remote_tag
     state.app.jinja_env.filters["timeago"] = _timeago
     state.app.jinja_env.filters["score_class"] = _score_class
+    state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
+    state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
 
 @bp.route("/")
@@ -295,6 +297,7 @@ def index():
             "platforms": list(Platform),
             "status_labels": STATUS_LABELS,
             "sorts": SORTS,
+            "visible_statuses": [s.value for s in STATUS_GROUPS[f["status"]]],
         }
         target = request.headers.get("HX-Target")
         if request.headers.get("HX-Request") and target in (
