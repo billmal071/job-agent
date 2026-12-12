@@ -36,8 +36,15 @@ def match_job(
     match_repo: MatchResultRepository,
     profile: dict,
 ) -> object:
-    """Run AI matching on a single job. Updates job status to MATCHED and stores result."""
+    """Run AI matching on a single job. Updates job status to MATCHED and stores result.
+
+    If matching failed (``score.error``), nothing is stored and the job stays
+    DISCOVERED so a later run can retry it.
+    """
     score = matcher.match(posting, profile)
+    if getattr(score, "error", False) is True:
+        log.warning("job_match_error_unscored", job_id=job.id, title=job.title)
+        return score
     match_repo.create(
         job_id=job.id,
         score=score.score,

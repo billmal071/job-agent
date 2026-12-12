@@ -127,8 +127,15 @@ def _discover_postings(
 
             for posting in postings:
                 key = (posting.external_id, posting.platform)
-                if key in seen_ids or job_repo.exists(
+                if key in seen_ids:
+                    continue
+                existing = job_repo.get_by_external_id(
                     posting.external_id, posting.platform
+                )
+                # Jobs left unscored (AI error / quota) are retried
+                if existing is not None and not (
+                    existing.status == JobStatus.DISCOVERED
+                    and existing.match_result is None
                 ):
                     continue
                 seen_ids.add(key)
@@ -341,7 +348,14 @@ def run_pipeline(
     """Run the full discover → match → decide → apply pipeline."""
     profile = load_profile(profile_path)
     search = profile.get("search", {})
-    stats = {"discovered": 0, "matched": 0, "applied": 0, "queued": 0, "skipped": 0}
+    stats = {
+        "discovered": 0,
+        "matched": 0,
+        "applied": 0,
+        "queued": 0,
+        "skipped": 0,
+        "errors": 0,
+    }
 
     platforms_to_run = []
     if platform_name:
@@ -397,19 +411,25 @@ def run_pipeline(
                                 error=str(e),
                             )
 
-                    job = job_repo.create(
-                        external_id=posting.external_id,
-                        platform=posting.platform,
-                        title=posting.title,
-                        company=posting.company,
-                        location=posting.location,
-                        description=posting.description,
-                        url=posting.url,
-                        salary=posting.salary,
-                        easy_apply=posting.easy_apply,
-                        remote=posting.remote,
-                        profile_name=profile.get("name", ""),
+                    job = job_repo.get_by_external_id(
+                        posting.external_id, posting.platform
                     )
+                    if job is None:
+                        job = job_repo.create(
+                            external_id=posting.external_id,
+                            platform=posting.platform,
+                            title=posting.title,
+                            company=posting.company,
+                            location=posting.location,
+                            description=posting.description,
+                            url=posting.url,
+                            salary=posting.salary,
+                            easy_apply=posting.easy_apply,
+                            remote=posting.remote,
+                            profile_name=profile.get("name", ""),
+                        )
+                    elif posting.description and not job.description:
+                        job.description = posting.description
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
@@ -433,6 +453,11 @@ def run_pipeline(
                         match_repo=match_repo,
                         profile=profile,
                     )
+                    if score.error:
+                        # Leave unscored/DISCOVERED; the next run retries it.
+                        stats["errors"] += 1
+                        session.commit()
+                        continue
                     stats["matched"] += 1
 
                     # Decide
