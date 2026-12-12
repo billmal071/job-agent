@@ -1,0 +1,145 @@
+"""AI failures must not score/skip jobs; Gemini key must never be logged."""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+from job_agent.ai.client import AIClient
+from job_agent.ai.job_matcher import JobMatcher, MatchScore
+from job_agent.config import Settings
+from job_agent.db.models import JobStatus, Platform
+from job_agent.db.repository import JobRepository, MatchResultRepository
+from job_agent.orchestrator.pipeline_steps import match_job
+from job_agent.platforms.base import JobPosting
+from job_agent.utils.logging import (
+    SecretScrubFilter,
+    register_secrets,
+    scrub_secrets,
+)
+
+KEY = "AIzaSyFAKEKEY1234567890abcdefghijk"
+
+
+def _settings(**kw) -> Settings:
+    d = dict(
+        _env_file=None,
+        ai_provider="gemini",
+        gemini_api_key=KEY,
+        database_url="sqlite:///:memory:",
+        flask_secret_key="s",
+    )
+    d.update(kw)
+    return Settings(**d)
+
+
+def _posting() -> JobPosting:
+    return JobPosting(
+        external_id="1",
+        platform=Platform.LINKEDIN,
+        title="Python Developer",
+        company="Co",
+        location="Remote",
+        description="Python SQL role",
+    )
+
+
+def test_matcher_flags_ai_failure_as_error():
+    ai = MagicMock()
+    ai.complete.side_effect = RuntimeError("429 Too Many Requests")
+    score = JobMatcher(ai).match(_posting(), {"name": "p"})
+    assert score.error is True
+    assert score.score != 0.5
+
+
+def test_matcher_flags_unparseable_response_as_error():
+    ai = MagicMock()
+    ai.complete.return_value = "not json at all"
+    score = JobMatcher(ai).match(_posting(), {"name": "p"})
+    assert score.error is True
+
+
+def test_match_job_error_stores_nothing_and_keeps_job_pending(db_session):
+    jobs = JobRepository(db_session)
+    repo = MatchResultRepository(db_session)
+    p = _posting()
+    job = jobs.create(
+        external_id=p.external_id,
+        platform=p.platform,
+        title=p.title,
+        company=p.company,
+        location=p.location,
+        description=p.description,
+        url="u",
+    )
+    db_session.commit()
+    matcher = MagicMock()
+    matcher.match.return_value = MatchScore(score=0.0, error=True)
+    match_job(job=job, posting=p, matcher=matcher, match_repo=repo, profile={})
+    assert repo.get_by_job_id(job.id) is None
+    assert job.status == JobStatus.DISCOVERED
+
+
+def test_gemini_key_sent_in_header_not_url():
+    client = AIClient(_settings())
+    resp = MagicMock()
+    resp.json.return_value = {"candidates": [{"content": {"parts": [{"text": "hi"}]}}]}
+    with patch.object(client._http, "post", return_value=resp) as post:
+        client._complete_gemini("p", "", 10, 0.1)
+    url = post.call_args.args[0]
+    assert KEY not in url and "key=" not in url
+    assert post.call_args.kwargs["headers"]["x-goog-api-key"] == KEY
+
+
+def test_gemini_model_configurable_and_used_for_fallback():
+    s = _settings(
+        ai_provider="groq", groq_api_key="gsk_x" * 5, gemini_model="gemini-custom"
+    )
+    assert AIClient(s)._fallback_model == "gemini-custom"
+    assert "2.0" not in AIClient(_settings()).model
+    assert AIClient(_settings(gemini_model="m-1")).model == "m-1"
+
+
+def test_rate_limit_wait_honors_retry_after():
+    req = httpx.Request("POST", "https://x")
+    resp = httpx.Response(429, headers={"retry-after": "7"}, request=req)
+    err = httpx.HTTPStatusError("429", request=req, response=resp)
+    assert 7 <= AIClient._rate_limit_wait(err, 0) <= 8
+    assert 2 <= AIClient._rate_limit_wait(Exception("429"), 0) <= 3
+
+
+def test_scrub_secrets_patterns():
+    assert KEY not in scrub_secrets(f"POST https://g/v1:gen?key={KEY} 404")
+    assert KEY not in scrub_secrets(f"bare {KEY}")
+    assert "abc12345678" not in scrub_secrets("Authorization: Bearer abc12345678")
+
+
+def test_no_log_line_contains_key():
+    register_secrets(KEY)
+    lines: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(self.format(record))
+
+    cap = Capture()
+    cap.addFilter(SecretScrubFilter())
+    root = logging.getLogger()
+    old_level = root.level
+    root.addHandler(cap)
+    root.setLevel(logging.DEBUG)
+    try:
+        logging.getLogger("httpx").warning(
+            "HTTP Request: POST https://g/v1beta/models/m:generateContent?key=%s",
+            KEY,
+        )
+        ai = MagicMock()
+        ai.complete.side_effect = RuntimeError(f"404 for url ...?key={KEY}")
+        JobMatcher(ai).match(_posting(), {"name": "p"})
+    finally:
+        root.removeHandler(cap)
+        root.setLevel(old_level)
+    assert lines
+    assert all(KEY not in line for line in lines)
