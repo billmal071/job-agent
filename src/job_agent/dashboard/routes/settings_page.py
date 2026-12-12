@@ -97,6 +97,20 @@ def index():
                 }
             )
 
+        api_sources = []
+        for platform in Platform:
+            if not is_api_platform(platform.value):
+                continue
+            cfg = getattr(settings.platforms, platform.value)
+            api_sources.append(
+                {
+                    "platform": platform.value,
+                    "enabled": cfg.enabled,
+                    "companies": list(cfg.companies),
+                    "categories": list(cfg.categories),
+                }
+            )
+
         thresholds = {
             "auto_apply": settings.matching.auto_apply_threshold,
             "review": settings.matching.review_threshold,
@@ -130,6 +144,7 @@ def index():
         return render_template(
             "settings/index.html",
             credentials=credentials,
+            api_sources=api_sources,
             thresholds=thresholds,
             ai_config=ai_config,
             email_config=email_config,

@@ -181,14 +181,22 @@ def test_platform_display_names():
     assert _platform_name(Platform.ZIPRECRUITER) == "ZipRecruiter"
     assert _platform_name("wellfound") == "Wellfound"
     assert _platform_name("other") == "Other"
-    assert {_platform_name(p) for p in Platform} == {
-        "LinkedIn",
-        "Indeed",
-        "Glassdoor",
-        "ZipRecruiter",
-        "Dice",
-        "Wellfound",
-    }
+    # Every platform has an explicit display name (no .title() fallback).
+    from job_agent.dashboard.routes.feed import PLATFORM_NAMES
+
+    assert {p.value for p in Platform} <= set(PLATFORM_NAMES)
+    assert _platform_name(Platform.WEWORKREMOTELY) == "We Work Remotely"
+    assert _platform_name(Platform.REMOTEOK) == "RemoteOK"
+
+
+def test_every_platform_has_badge_css():
+    from pathlib import Path
+
+    import job_agent.dashboard as d
+
+    css = (Path(d.__file__).parent / "static/css/feed.css").read_text()
+    for p in Platform:
+        assert f".plat-{p.value}" in css
 
 
 def test_remote_tag_not_duplicated():
@@ -286,3 +294,61 @@ def test_saved_view_cards_marked(client):
     c, _ = client
     c.post("/feed/1/save")
     assert 'data-saved-view="1"' in _hx(c, "/?bookmarked=1&status=all")
+
+
+def _add_api_job(settings, ext="a1", status=JobStatus.MATCHED):
+    session = get_session(settings)
+    job = Job(
+        external_id=ext,
+        platform=Platform.GREENHOUSE,
+        title="API Role",
+        company="ApiCo",
+        url="https://boards.greenhouse.io/x/jobs/1",
+        status=status,
+    )
+    session.add(job)
+    session.commit()
+    jid = job.id
+    session.close()
+    return jid
+
+
+def test_api_job_apply_opens_posting_and_queues(client):
+    c, settings = client
+    jid = _add_api_job(settings)
+    html = c.get("/?status=all").data.decode()
+    assert "Open &amp; apply" in html
+    assert 'data-open-url="https://boards.greenhouse.io/x/jobs/1"' in html
+    panel = c.get(f"/feed/{jid}/panel").data.decode()
+    assert "Open &amp; apply" in panel and "data-open-url" in panel
+
+    resp = c.post(f"/feed/{jid}/apply")
+    assert resp.status_code == 200
+    assert "manual apply" in resp.headers["HX-Trigger"]
+    session = get_session(settings)
+    assert session.get(Job, jid).status == JobStatus.QUEUED  # never APPROVED
+    session.close()
+    # still actionable: no dead end
+    assert c.post(f"/feed/{jid}/apply").status_code == 200
+
+
+def test_browser_job_apply_has_no_open_url(client):
+    c, _ = client
+    html = c.get("/").data.decode()
+    assert "data-open-url" not in html
+    assert "Open &amp; apply" not in html
+
+
+def test_jobs_page_platform_select_data_driven(client):
+    c, _ = client
+    html = c.get("/jobs/").data.decode()
+    for p in Platform:
+        assert f'<option value="{p.value}"' in html
+
+
+def test_settings_lists_api_sources(client):
+    c, _ = client
+    html = c.get("/settings/").data.decode()
+    assert "API Job Sources" in html
+    assert "We Work Remotely" in html
+    assert "remote-programming-jobs" in html
