@@ -54,16 +54,19 @@ class ArbeitnowSource(ApiJobSource):
     source_name = "Arbeitnow"
     API = "https://www.arbeitnow.com/api/job-board-api"
 
-    MAX_PAGES = 3
+    MAX_PAGES = 10
 
     def fetch(self, query, location, remote, limit):
         out: list[JobPosting] = []
+        matched = 0
         url: str | None = self.API
         for _ in range(self.MAX_PAGES):
-            if not url or len(out) >= max(limit, 1) * 4:
+            if not url or matched >= max(limit, 1) * 4:
                 break
             data = self._get_cached(url).json()
-            out.extend(self.parse(data))
+            page = self.parse(data)
+            out.extend(page)
+            matched += sum(1 for p in page if self._matches(p, query, location, remote))
             url = ((data or {}).get("links") or {}).get("next")
         return out
 

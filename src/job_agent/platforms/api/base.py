@@ -179,10 +179,10 @@ class ApiJobSource(PlatformDriver):
 
     @staticmethod
     def _token_in(token: str, haystack: str) -> bool:
-        """Whole-token match so 'c++' does not match 'c#' (or 'c' match 'c#')."""
-        tail = r"(?![a-z0-9+#])" if len(token) <= 2 else r"(?![+#])"
+        """Whole-token match so 'c++' does not match 'c#' and 'java' does not match 'javascript'."""
         return (
-            re.search(rf"(?<![a-z0-9]){re.escape(token)}{tail}", haystack) is not None
+            re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9+#])", haystack)
+            is not None
         )
 
     @staticmethod
