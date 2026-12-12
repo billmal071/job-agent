@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -46,15 +47,16 @@ class JobRepository:
         return self.get_by_external_id(external_id, platform) is not None
 
     def list_by_status(
-        self, status: JobStatus, limit: int = 100, offset: int = 0
+        self,
+        status: JobStatus,
+        limit: int = 100,
+        offset: int = 0,
+        exclude_platforms: Iterable[Platform] | None = None,
     ) -> list[Job]:
-        stmt = (
-            select(Job)
-            .where(Job.status == status)
-            .order_by(Job.discovered_at.desc())
-            .limit(limit)
-            .offset(offset)
-        )
+        stmt = select(Job).where(Job.status == status)
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 
     def list_queued(self, limit: int = 50) -> list[Job]:

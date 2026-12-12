@@ -40,6 +40,9 @@ from job_agent.utils.logging import bind_contextvars, get_logger
 log = get_logger(__name__)
 
 
+_API_PLATFORM_ENUMS = [p for p in Platform if is_api_platform(p.value)]
+
+
 def _open_browser(platform_name: str, settings: Settings):
     """Browser context for a platform; API-only sources need no browser."""
     if is_api_platform(platform_name):
@@ -196,6 +199,7 @@ def _process_approved_queue(
         bind_contextvars(platform=plat)
         if is_api_platform(plat):
             log.info("api_source_manual_apply_skipped", count=len(jobs))
+            stats["skipped"] += len(jobs)
             continue
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
@@ -466,8 +470,12 @@ def run_pipeline(
 
                     # Decide
                     decision = decide_job(job, score, settings)
-                    if discover_only and decision == "auto_apply":
+                    if decision == "auto_apply" and (
+                        discover_only or is_api_platform(plat)
+                    ):
+                        # API sources cannot auto-apply; send to manual review.
                         decision = "queue"
+                        job.status = JobStatus.QUEUED
 
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
@@ -522,7 +530,9 @@ def run_pipeline(
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
         else:
-            approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+            approved_jobs = job_repo.list_by_status(
+                JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            )
             if approved_jobs:
                 _process_approved_queue(
                     approved_jobs=approved_jobs,
@@ -562,7 +572,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     candidate_summary = build_candidate_summary(profile)
 
     try:
-        approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+        approved_jobs = job_repo.list_by_status(
+            JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+        )
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats
@@ -578,6 +590,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             bind_contextvars(platform=plat)
             if is_api_platform(plat):
                 log.info("api_source_manual_apply_skipped", count=len(jobs))
+                stats["skipped"] += len(jobs)
                 continue
             cred = CredentialRepository(session).get(Platform(plat))
             if not cred:
