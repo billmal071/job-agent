@@ -83,12 +83,26 @@ class LeverSource(_BoardSource):
     def board_url(self, slug: str) -> str:
         return f"https://api.lever.co/v0/postings/{slug}?mode=json"
 
+    @staticmethod
+    def _description(j: dict) -> str:
+        """Opening text + requirement lists + closing content."""
+        parts = [j.get("descriptionPlain") or html_to_text(j.get("description"))]
+        for lst in j.get("lists") or []:
+            heading = (lst.get("text") or "").strip()
+            body = html_to_text(lst.get("content"))
+            if heading or body:
+                parts.append(f"{heading}\n{body}".strip())
+        parts.append(j.get("additionalPlain") or html_to_text(j.get("additional")))
+        return "\n\n".join(p for p in parts if p and p.strip())
+
     def parse(self, slug: str, data) -> list[JobPosting]:
         out = []
         for j in data or []:
             url = j.get("hostedUrl", "")
             cats = j.get("categories") or {}
-            loc = cats.get("location", "") or ""
+            locs = [cats.get("location", "") or ""]
+            locs += [x for x in (cats.get("allLocations") or []) if isinstance(x, str)]
+            loc = "; ".join(dict.fromkeys(x.strip() for x in locs if x and x.strip()))
             sal = j.get("salaryRange") or {}
             salary = None
             if sal.get("min") and sal.get("max"):
@@ -100,10 +114,7 @@ class LeverSource(_BoardSource):
                     title=(j.get("text") or "").strip(),
                     company=slug,
                     location=loc,
-                    description=self._attribute(
-                        j.get("descriptionPlain") or html_to_text(j.get("description")),
-                        url,
-                    ),
+                    description=self._attribute(self._description(j), url),
                     url=url,
                     salary=salary,
                     remote=(j.get("workplaceType") == "remote") or _is_remote(loc),

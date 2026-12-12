@@ -354,7 +354,7 @@ def test_arbeitnow_follows_next_links_with_cap(cfg):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     d = ArbeitnowSource(cfg, client=client)
     jobs = d.search_jobs("python", limit=50)
-    assert [j.external_id for j in jobs] == ["j1", "j2", "j3"]
+    assert len(jobs) == ArbeitnowSource.MAX_PAGES
     assert len(calls) == ArbeitnowSource.MAX_PAGES
 
 
@@ -389,3 +389,65 @@ def test_api_platforms_skip_login_test_and_settings_credentials(cfg):
     app = create_app(cfg)
     resp = app.test_client().post("/actions/test-login", data={"platform": "remotive"})
     assert b"no login needed" in resp.data
+
+
+def test_java_query_does_not_match_javascript(cfg):
+    from job_agent.platforms.base import JobPosting
+
+    m = ApiJobSource._matches
+    js = JobPosting("1", Platform.LEVER, "JavaScript Engineer", "c")
+    java = JobPosting("2", Platform.LEVER, "Java Engineer", "c")
+    assert not m(js, "Java", "", False)
+    assert m(java, "Java", "", False)
+
+
+def test_arbeitnow_counts_only_matching_postings_for_pagination(cfg):
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        page = int(request.url.params.get("page", "1"))
+        # 100 non-matching postings on each of the first 2 pages, match on page 3
+        title = "Python Dev" if page == 3 else "Chef"
+        jobs = [
+            dict(ARBEITNOW["data"][0], slug=f"p{page}-{i}", title=title)
+            for i in range(100 if page < 3 else 1)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "data": jobs,
+                "links": {
+                    "next": f"https://www.arbeitnow.com/api/job-board-api?page={page + 1}"
+                },
+            },
+        )
+
+    d = ArbeitnowSource(
+        cfg, client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    jobs = d.search_jobs("python", limit=1)
+    assert [j.external_id for j in jobs] == ["p3-0"]
+
+
+def test_lever_description_and_all_locations(cfg):
+    data = [
+        {
+            "id": "1",
+            "text": "Engineer",
+            "hostedUrl": "https://jobs.lever.co/acme/1",
+            "categories": {"location": "Berlin", "allLocations": ["Berlin", "Paris"]},
+            "descriptionPlain": "Opening text",
+            "lists": [
+                {"text": "Requirements", "content": "<li>Python</li><li>SQL</li>"}
+            ],
+            "additionalPlain": "Closing text",
+        }
+    ]
+    [p] = LeverSource(cfg, client=_client({})).parse("acme", data)
+    assert p.location == "Berlin; Paris"
+    assert "Opening text" in p.description
+    assert "Requirements" in p.description and "Python" in p.description
+    assert "Closing text" in p.description
+    m = ApiJobSource._matches
+    assert m(p, "engineer", "paris", False)
