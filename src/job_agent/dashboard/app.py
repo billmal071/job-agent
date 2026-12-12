@@ -63,6 +63,9 @@ def create_app(settings: Settings | None = None) -> Flask:
     from job_agent.dashboard.routes.analytics import bp as analytics_bp
     from job_agent.dashboard.routes.settings_page import bp as settings_bp
 
+    from job_agent.dashboard.routes.feed import bp as feed_bp
+
+    app.register_blueprint(feed_bp)
     app.register_blueprint(overview_bp)
     app.register_blueprint(jobs_bp, url_prefix="/jobs")
     app.register_blueprint(queue_bp, url_prefix="/queue")

@@ -19,7 +19,7 @@ PROFILES_DIR = Path("config/profiles")
 bp = Blueprint("overview", __name__)
 
 
-@bp.route("/")
+@bp.route("/overview")
 def index():
     """Overview page with summary cards and recent activity timeline."""
     session = get_session(current_app.config["SETTINGS"])

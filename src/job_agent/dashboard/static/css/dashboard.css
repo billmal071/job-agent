@@ -1053,3 +1053,5 @@ code, pre, .mono {
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+.btn:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }

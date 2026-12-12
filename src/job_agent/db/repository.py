@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from job_agent.db.models import (
@@ -86,6 +86,22 @@ class JobRepository:
             job.status = status
             self.session.flush()
         return job
+
+    def transition_status(
+        self, job_id: int, new: JobStatus, allowed_from: frozenset[JobStatus]
+    ) -> bool:
+        """Atomic compare-and-set: update only if current status is allowed.
+
+        Returns True if a row was updated.
+        """
+        result = self.session.execute(
+            update(Job)
+            .where(Job.id == job_id, Job.status.in_(allowed_from))
+            .values(status=new)
+            .execution_options(synchronize_session=False)
+        )
+        self.session.flush()
+        return result.rowcount > 0
 
     def toggle_bookmark(self, job_id: int) -> Job | None:
         """Toggle the bookmarked flag on a job. Returns updated job or None."""
