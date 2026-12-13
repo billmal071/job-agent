@@ -1,9 +1,15 @@
+{% macro tag_list(items, cls, limit=6, wrap=False) %}
+<div class="chips-static">
+{% for s in items %}<span class="tag {{ cls }}{{ ' tag-wrap' if wrap }}{{ ' is-extra' if loop.index > limit }}"{% if loop.index > limit %} hidden{% endif %}>{{ s }}</span>{% endfor %}
+{% if items|length > limit %}<button type="button" class="tag-more" data-more aria-expanded="false">+{{ items|length - limit }} more</button>{% endif %}
+</div>
+{% endmacro %}
 <header class="panel-head">
-    <div class="score score-{{ (match.score if match else None)|score_class }} score-lg">
+    <div class="score score-{{ (match.score if match else None)|score_class }} score-lg"{% if match %} style="--p: {{ (match.score * 100)|round|int }}"{% endif %}>
         {% if match %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
     </div>
     <div>
-        <h3>{{ job.title }}</h3>
+        <h3>{{ job.title|clean_title }}</h3>
         <p class="job-meta"><span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span>{{ job.location }}</span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
@@ -32,9 +38,9 @@
 <section class="panel-sec">
     <h4>Why it matches</h4>
     {% if match.reasoning %}<p>{{ match.reasoning }}</p>{% endif %}
-    {% if matched_skills %}<div class="chips-static">{% for s in matched_skills %}<span class="tag tag-good">{{ s }}</span>{% endfor %}</div>{% endif %}
-    {% if missing_skills %}<p class="muted small">Missing</p><div class="chips-static">{% for s in missing_skills %}<span class="tag tag-warn">{{ s }}</span>{% endfor %}</div>{% endif %}
-    {% if red_flags %}<p class="muted small">Red flags</p><div class="chips-static">{% for s in red_flags %}<span class="tag tag-bad">{{ s }}</span>{% endfor %}</div>{% endif %}
+    {% if matched_skills %}<p class="muted small">Matched</p>{{ tag_list(matched_skills, 'tag-good') }}{% endif %}
+    {% if missing_skills %}<p class="muted small">Missing</p>{{ tag_list(missing_skills, 'tag-warn') }}{% endif %}
+    {% if red_flags %}<p class="muted small">Red flags</p>{{ tag_list(red_flags, 'tag-bad', 3, True) }}{% endif %}
 </section>
 {% endif %}
 

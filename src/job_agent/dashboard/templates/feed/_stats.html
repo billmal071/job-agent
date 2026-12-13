@@ -1,4 +1,7 @@
-<div class="stat"><span class="stat-num">{{ stats.new_today }}</span><span class="stat-lbl">New today</span></div>
-<div class="stat"><span class="stat-num">{{ stats.queued }}</span><span class="stat-lbl">Queued</span></div>
-<div class="stat"><span class="stat-num">{{ stats.applied }}</span><span class="stat-lbl">Applied</span></div>
-<div class="stat"><span class="stat-num">{{ stats.response_rate }}%</span><span class="stat-lbl">Response rate</span></div>
+{# One quiet line; only numbers that mean something are shown. #}
+{% set s = stats %}
+{% if s.new_today %}<span class="summary-item"><b>{{ s.new_today }}</b> new today</span>{% endif %}
+{% if s.queued %}<span class="summary-item"><b>{{ s.queued }}</b> queued</span>{% endif %}
+{% if s.applied %}<span class="summary-item"><b>{{ s.applied }}</b> applied</span>{% endif %}
+{% if s.response_rate %}<span class="summary-item"><b>{{ s.response_rate }}%</b> response rate</span>{% endif %}
+{% if not (s.new_today or s.queued or s.applied or s.response_rate) %}<span class="summary-item">Nothing in the pipeline yet.</span>{% endif %}

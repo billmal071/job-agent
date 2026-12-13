@@ -37,7 +37,7 @@ def index():
         return render_template(
             "queue/index.html",
             jobs=jobs,
-            f={"bookmarked": False},
+            f={"bookmarked": False, "status": "queued"},
             visible_statuses=[s.value for s in statuses],
             queue_count=total or 0,
             awaiting_count=awaiting,

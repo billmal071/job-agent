@@ -67,6 +67,10 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.jinja_env.filters["from_json"] = from_json
     app.jinja_env.globals["now"] = lambda: datetime.now(timezone.utc)
 
+    from job_agent.dashboard import formatting
+
+    formatting.register(app)
+
     # Make settings available in templates
     @app.context_processor
     def inject_settings():

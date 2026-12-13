@@ -267,7 +267,7 @@ def test_queue_count_matches_feed_queued_stat(env):
     c, _ = env
     feed = c.get("/").data.decode()
     # 3 jobs are in the queued group (queued, approved, auto_approved)
-    assert '<span class="stat-num">3</span><span class="stat-lbl">Queued</span>' in feed
+    assert '<span class="summary-item"><b>3</b> queued</span>' in feed
     q = c.get("/queue/").data.decode()
     assert "3 queued or approved" in q
     assert q.count('<li class="job-card"') == 3
@@ -283,3 +283,25 @@ def test_relative_dates_consistent_with_absolute_title():
     assert 'title="Sep 05, 2026 14:30 UTC"' in html
     assert "<time" in html
     assert str(_reltime(None)).count("-") >= 1
+
+
+def test_orphaned_run_does_not_get_a_months_long_duration(env):
+    _, settings = env
+    s = get_session(settings)
+    long_ago = datetime.now(timezone.utc) - timedelta(days=150)
+    s.add(AgentRun(status=RunStatus.RUNNING, started_at=long_ago))
+    s.commit()
+    AgentRunRepository(s).mark_orphaned_running()
+    s.commit()
+    run = s.query(AgentRun).filter(AgentRun.status == RunStatus.FAILED).one()
+    assert run.finished_at == run.started_at
+    s.close()
+
+
+def test_score_distribution_buckets_use_percentages(env):
+    c, _ = env
+    data = c.get("/analytics/data/scores").get_json()
+    # fixture scores are 0.5, 0.6, 0.7, 0.8: they must not all land in 0-10
+    assert data["distribution"]["0-10"] == 0
+    assert data["distribution"]["50-60"] == 1
+    assert data["distribution"]["80-90"] == 1

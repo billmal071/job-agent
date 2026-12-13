@@ -1,38 +1,46 @@
 {% set m = job.match_result %}
 {% set sc = m.score if m else None %}
+{% set pct = (sc * 100)|round|int if sc is not none else None %}
 {% set can_apply = job.status in apply_from %}
 {% set can_skip = job.status in skip_from %}
 {% set vis = visible_statuses or [] %}
+{% set reason = (m.reasoning if m else '')|reason_parts %}
+{% set st = status_tag(job, f.status) %}
+{% set title = job.title|clean_title %}
 <li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or 'approved' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
-    <div class="score score-{{ sc|score_class }}" title="Match score">
-        {% if sc is not none %}<span class="score-num">{{ (sc * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
+    <div class="score score-{{ sc|score_class }}"{% if pct is not none %} style="--p: {{ pct }}"{% endif %} role="img" aria-label="{{ 'Match ' ~ pct ~ ' percent' if pct is not none else 'Not scored' }}">
+        {% if pct is not none %}<span class="score-num">{{ pct }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
     </div>
     <div class="job-main">
         <div class="job-line">
-            <button type="button" class="job-title" hx-get="/feed/{{ job.id }}/panel" hx-target="#drawer-body" hx-swap="innerHTML">{{ job.title }}</button>
+            <button type="button" class="job-title" hx-get="/feed/{{ job.id }}/panel" hx-target="#drawer-body" hx-swap="innerHTML">{{ title }}</button>
         </div>
         <div class="job-meta">
             <span class="job-company">{{ job.company }}</span>
-            {% if job.location %}<span><i class="bi bi-geo-alt" aria-hidden="true"></i> {{ job.location }}</span>{% endif %}
-            {% if job is show_remote_tag %}<span class="tag">Remote</span>{% endif %}
-            {% if job.salary %}<span class="tag tag-money"><i class="bi bi-cash" aria-hidden="true"></i> {{ job.salary }}</span>{% endif %}
+            {% if job.location %}<span class="job-where" title="{{ job.location }}"><i class="bi bi-geo-alt" aria-hidden="true"></i><span>{{ job.location }}</span></span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
-            {% if job.easy_apply %}<span class="tag">Easy apply</span>{% endif %}
-            {% if job.status.value not in ('discovered', 'matched') %}<span class="tag tag-status">{{ job.status.value|replace('_', ' ') }}</span>{% endif %}
-            <span class="muted job-found">found {{ job.discovered_at|reltime }}</span>
+            {% if st %}<span class="tag tag-status">{{ st }}</span>{% endif %}
+            <span class="job-found">found {{ job.discovered_at|reltime }}</span>
         </div>
-        {% if m and m.reasoning %}<p class="job-reason">{{ m.reasoning }}</p>{% endif %}
+        {% if (job is show_remote_tag) or job.salary or job.easy_apply %}
+        <div class="job-tags">
+            {% if job is show_remote_tag %}<span class="tag tag-remote">Remote</span>{% endif %}
+            {% if job.salary %}<span class="tag tag-money" title="{{ job.salary }}">{{ job.salary }}</span>{% endif %}
+            {% if job.easy_apply %}<span class="tag">Easy apply</span>{% endif %}
+        </div>
+        {% endif %}
+        {% if reason.lead %}<p class="job-reason"><span class="reason-lead">{{ reason.lead }}</span>{% if reason.caveat %}<span class="reason-caveat"><i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ reason.caveat }}</span>{% endif %}</p>{% endif %}
     </div>
     <div class="job-actions">
-        <button type="button" class="btn btn-success btn-sm act-apply" data-job-action="apply" data-job-id="{{ job.id }}"
-                hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="Approve {{ job.title }} at {{ job.company }} for apply" title="Approve for apply (a). Applications are submitted by Apply approved.">
-            <i class="bi bi-check2"></i> Approve
+        <button type="button" class="btn btn-success act-apply" data-job-action="apply" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="Approve {{ title }} at {{ job.company }} for apply" title="Approve for apply (a). Applications are submitted by Apply approved.">
+            <i class="bi bi-check2" aria-hidden="true"></i> Approve
         </button>
-        <button type="button" class="btn btn-ghost btn-sm act-skip" data-job-action="skip" data-job-id="{{ job.id }}"
-                hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if not can_skip %} disabled{% endif %} aria-label="Skip {{ job.title }}">
-            <i class="bi bi-x-lg"></i> Skip
+        <button type="button" class="btn btn-ghost act-skip" data-job-action="skip" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if not can_skip %} disabled{% endif %} aria-label="Skip {{ title }}">
+            <i class="bi bi-x-lg" aria-hidden="true"></i> Skip
         </button>
         {% include "feed/_save_btn.html" %}
-        {% if job.url %}<a class="icon-btn" href="{{ job.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right"></i></a>{% endif %}
+        {% if job.url %}<a class="icon-btn" href="{{ job.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
     </div>
 </li>

@@ -5,7 +5,7 @@
 <div class="feed-head">
     <div>
         <h2 class="feed-title">Jobs</h2>
-        <p class="feed-sub">Ranked by match. Review, approve or skip, then apply the approved jobs.</p>
+        <p class="feed-sub">Ranked by match. Approve or skip, then apply the approved jobs.</p>
     </div>
     <div class="feed-run">
         <div id="action-status" class="run-status" aria-live="polite"></div>
@@ -31,10 +31,8 @@
     </div>
 </div>
 
-<section class="stat-strip" id="stat-strip" aria-label="Summary"
-         hx-get="/feed/stats" hx-trigger="feedstats from:body" hx-swap="innerHTML">
-    {% include "feed/_stats.html" %}
-</section>
+<p class="summary" id="stat-strip" aria-label="Summary"
+   hx-get="/feed/stats" hx-trigger="feedstats from:body" hx-swap="innerHTML">{% include "feed/_stats.html" %}</p>
 
 <form id="filters" class="filters" role="search" method="get" action="/"
       hx-get="/" hx-target="#feed-results" hx-push-url="true" hx-swap="innerHTML"
@@ -46,7 +44,7 @@
             <input id="f-q" type="search" name="q" value="{{ f.q }}" placeholder="Search title, company, location  ( / )" autocomplete="off">
         </div>
         <button type="button" class="btn btn-ghost btn-sm filters-toggle" id="filters-toggle" aria-expanded="false" aria-controls="filters">
-            <i class="bi bi-sliders" aria-hidden="true"></i> Filters
+            <i class="bi bi-sliders" aria-hidden="true"></i> Filters{% if f.platforms or f.bookmarked or f.min_score or f.status != "review" or f.sort != "score" %} <span class="tag tag-status">On</span>{% endif %}
         </button>
         <div class="filter-extra">
         <div class="field">
@@ -65,10 +63,13 @@
                 {% endfor %}
             </select>
         </div>
-        <div class="field field-score">
-            <label for="f-score">Min match <output id="f-score-out">{{ f.min_score }}%</output></label>
-            <input id="f-score" type="range" name="min_score" min="0" max="100" step="5" value="{{ f.min_score }}"
-                   oninput="document.getElementById('f-score-out').textContent=this.value+'%'">
+        <div class="field">
+            <label for="f-score">Match</label>
+            <select id="f-score" name="min_score">
+                {% for v in score_options %}
+                <option value="{{ v }}" {{ 'selected' if f.min_score == v }}>{{ 'Any score' if v == 0 else (v ~ '% and up') }}</option>
+                {% endfor %}
+            </select>
         </div>
         </div>
     </div>

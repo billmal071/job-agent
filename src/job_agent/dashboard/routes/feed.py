@@ -312,6 +312,7 @@ def index():
             "platforms": list(Platform),
             "status_labels": STATUS_LABELS,
             "sorts": SORTS,
+            "score_options": sorted({0, 60, 70, 80, 90, f["min_score"]}),
             "visible_statuses": [s.value for s in STATUS_GROUPS[f["status"]]],
         }
         target = request.headers.get("HX-Target")
