@@ -21,6 +21,9 @@ class _BoardSource(ApiJobSource):
     def fetch(
         self, query: str, location: str, remote: bool, limit: int
     ) -> list[JobPosting]:
+        return self._feed(self._fetch_boards)
+
+    def _fetch_boards(self) -> list[JobPosting]:
         out: list[JobPosting] = []
         attempted = failed = 0
         for slug in (s.strip() for s in self.config.companies):

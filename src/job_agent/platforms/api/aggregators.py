@@ -19,13 +19,8 @@ class RemotiveSource(ApiJobSource):
     API = "https://remotive.com/api/remote-jobs"
 
     def fetch(self, query, location, remote, limit):
-        params: dict[str, str] = {}
-        if not location:
-            # With a location filter the limit must apply after local filtering.
-            params["limit"] = str(max(limit, 1) * 4)
-        if query:
-            params["search"] = query
-        return self.parse(self._get_cached(self.API, params).json())
+        # One general feed per run; keywords/location are filtered locally.
+        return self._feed(lambda: self.parse(self._get_cached(self.API).json()))
 
     def parse(self, data) -> list[JobPosting]:
         out = []
@@ -63,19 +58,20 @@ class ArbeitnowSource(ApiJobSource):
     source_name = "Arbeitnow"
     API = "https://www.arbeitnow.com/api/job-board-api"
 
-    MAX_PAGES = 10
+    # Pages are 300 postings (newest first); a few pages cover the fresh feed.
+    MAX_PAGES = 5
 
     def fetch(self, query, location, remote, limit):
+        return self._feed(self._fetch_pages)
+
+    def _fetch_pages(self) -> list[JobPosting]:
         out: list[JobPosting] = []
-        matched = 0
         url: str | None = self.API
         for _ in range(self.MAX_PAGES):
-            if not url or matched >= max(limit, 1) * 4:
+            if not url:
                 break
             data = self._get_cached(url).json()
-            page = self.parse(data)
-            out.extend(page)
-            matched += sum(1 for p in page if self._matches(p, query, location, remote))
+            out.extend(self.parse(data))
             url = ((data or {}).get("links") or {}).get("next")
         return out
 
@@ -84,8 +80,13 @@ class ArbeitnowSource(ApiJobSource):
         for j in (data or {}).get("data", []):
             url = j.get("url", "")
             loc = j.get("location", "") or ""
+            # The posting's own flag decides; a city-only location such as
+            # "Munich" with remote=false is never labelled remote.
+            flag = j.get("remote")
             remote, regions = classify_remote(
-                loc, j.get("title", ""), structured_remote=bool(j.get("remote"))
+                loc,
+                j.get("title", ""),
+                structured_remote=None if flag is None else bool(flag),
             )
             out.append(
                 JobPosting(
@@ -112,7 +113,7 @@ class RemoteOKSource(ApiJobSource):
     API = "https://remoteok.com/api"
 
     def fetch(self, query, location, remote, limit):
-        return self.parse(self._get_cached(self.API).json())
+        return self._feed(lambda: self.parse(self._get_cached(self.API).json()))
 
     def parse(self, data) -> list[JobPosting]:
         out = []
@@ -158,6 +159,9 @@ class WeWorkRemotelySource(ApiJobSource):
     FEED = "https://weworkremotely.com/categories/{category}.rss"
 
     def fetch(self, query, location, remote, limit):
+        return self._feed(self._fetch_categories)
+
+    def _fetch_categories(self) -> list[JobPosting]:
         out: list[JobPosting] = []
         cats = self.config.categories or ["remote-programming-jobs"]
         failures = 0

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
@@ -88,11 +89,13 @@ def run_outcome(stats: dict) -> tuple[str, str]:
     errors = int(stats.get("errors", 0))
     attempts = int(stats.get("ai_attempts", 0))
     trips = int(stats.get("circuit_breaker_trips", 0))
+    notes = [n for n in (stats.get("notes") or []) if n]
     note = (
         "; AI circuit breaker tripped, remaining jobs left unscored for retry"
         if trips
         else ""
     )
+    note += "".join(f"; {n}" for n in notes)
     if attempts > 0 and errors >= attempts:
         return (
             "failed",
@@ -101,6 +104,9 @@ def run_outcome(stats: dict) -> tuple[str, str]:
     if errors > 0 or trips:
         plural = "error" if errors == 1 else "errors"
         return "completed", f"Completed with {errors} {plural}{note}"
+    if notes:
+        plural = "warning" if len(notes) == 1 else "warnings"
+        return "completed", f"Completed with {len(notes)} {plural}{note}"
     return "completed", ""
 
 
@@ -175,6 +181,57 @@ def get_platform_driver(
     if not factory:
         raise ValueError(f"Unsupported platform: {platform_name}")
     return factory()
+
+
+def prefetch_api_sources(
+    settings: Settings, platforms: list[str]
+) -> tuple[dict[str, PlatformDriver], dict[str, str]]:
+    """Load every keyless API source's feed concurrently.
+
+    Each source has its own host and rate limiter, so they run in parallel
+    with failure isolation and a per-source wall-clock timeout
+    (``discovery.source_timeout_seconds``). Returns ``(ready_drivers, errors)``;
+    the drivers hold the loaded feed so later keyword searches are local.
+    """
+    names = [p for p in platforms if is_api_platform(p)]
+    if not names:
+        return {}, {}
+    timeout = settings.discovery.source_timeout_seconds
+    drivers: dict[str, PlatformDriver] = {}
+    errors: dict[str, str] = {}
+    pool = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="feed")
+    futures = {}
+    try:
+        for name in names:
+            try:
+                drivers[name] = get_platform_driver(name, settings, None)
+            except Exception as e:
+                errors[name] = f"{type(e).__name__}: {e}"[:200]
+                continue
+            fetch = getattr(drivers[name], "prefetch", None)
+            if fetch is not None:
+                futures[pool.submit(fetch)] = name
+        done, pending = wait(futures, timeout=timeout)
+        for fut in done:
+            name = futures[fut]
+            try:
+                n = fut.result()
+                log.info("feed_prefetched", platform=name, postings=n)
+            except Exception as e:
+                errors[name] = f"{type(e).__name__}: {e}"[:200]
+        for fut in pending:
+            errors[futures[fut]] = f"timed out after {timeout}s"
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for name in errors:
+        driver = drivers.pop(name, None)
+        if driver is not None:
+            try:
+                driver.close()
+            except Exception:  # pragma: no cover - best effort
+                pass
+        log.warning("feed_prefetch_failed", platform=name, error=errors[name])
+    return drivers, errors
 
 
 def _login_driver(
@@ -599,6 +656,8 @@ def run_pipeline(
         "ai_attempts": 0,
         "circuit_breaker_trips": 0,
         "duplicates": 0,
+        # Non-fatal problems (unavailable sources/providers) shown on the run.
+        "notes": [],
     }
     budget = AIBudget(settings.matching.max_ai_calls_per_run)
     seen_keys: set[str] = set()
@@ -647,8 +706,23 @@ def run_pipeline(
     candidate_summary = build_candidate_summary(profile)
     alerts = AlertCollector(settings)
 
+    prefetched, prefetch_errors = {}, {}
     try:
+        # Keyless sources load their feeds concurrently up front.
+        if any(is_api_platform(p) for p in platforms_to_run):
+            for p in platforms_to_run:
+                if is_api_platform(p):
+                    emit(p, "loading feed")
+            prefetched, prefetch_errors = prefetch_api_sources(
+                settings, platforms_to_run
+            )
         for plat_idx, plat in enumerate(platforms_to_run):
+            if plat in prefetch_errors:
+                msg = f"{plat}: feed unavailable ({prefetch_errors[plat]})"
+                warnings.append(msg)
+                stats["notes"].append(msg)
+                emit(plat, f"skipped ({prefetch_errors[plat]})")
+                continue
             emit(plat, "starting browser")
             with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
@@ -656,7 +730,9 @@ def run_pipeline(
                 if notice and notice not in warnings:
                     warnings.append(notice)
                     emit(plat, "starting browser")
-                driver = get_platform_driver(plat, settings, browser)
+                driver = prefetched.pop(plat, None) or get_platform_driver(
+                    plat, settings, browser
+                )
                 stack.callback(driver.close)
 
                 emit(plat, "logging in")
@@ -915,6 +991,8 @@ def run_pipeline(
         log.error("pipeline_failed", error=str(e))
         raise
     finally:
+        for leftover in prefetched.values():
+            leftover.close()
         # Alerts are sent after all commits; flush never raises.
         alerts.flush()
         session.close()

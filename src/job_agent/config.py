@@ -54,6 +54,9 @@ class DiscoveryConfig(BaseModel):
     min_description_chars: int = 200
     # Also skip (without AI) jobs whose description is missing/too short.
     skip_short_descriptions: bool = False
+    # Wall-clock cap for loading one keyless API source's feed (sources are
+    # fetched concurrently; a slow one is dropped, the others carry on).
+    source_timeout_seconds: int = 90
 
 
 class ResumeConfig(BaseModel):
@@ -124,17 +127,17 @@ class PlatformsConfig(BaseModel):
     )
     greenhouse: PlatformConfig = PlatformConfig(
         enabled=False,
-        max_requests_per_minute=10,
+        max_requests_per_minute=30,
         cooldown_minutes=30,
     )
     lever: PlatformConfig = PlatformConfig(
         enabled=False,
-        max_requests_per_minute=10,
+        max_requests_per_minute=30,
         cooldown_minutes=30,
     )
     ashby: PlatformConfig = PlatformConfig(
         enabled=False,
-        max_requests_per_minute=10,
+        max_requests_per_minute=30,
         cooldown_minutes=30,
     )
     remotive: PlatformConfig = PlatformConfig(
@@ -144,7 +147,7 @@ class PlatformsConfig(BaseModel):
     )
     arbeitnow: PlatformConfig = PlatformConfig(
         enabled=False,
-        max_requests_per_minute=2,
+        max_requests_per_minute=20,
         cooldown_minutes=30,
     )
     remoteok: PlatformConfig = PlatformConfig(

@@ -219,7 +219,7 @@ def test_remotive(cfg):
     )
     (j,) = d.search_jobs("python")
     assert j.remote and j.salary == "$90k"
-    assert calls[0].url.params["search"] == "python"
+    assert "search" not in calls[0].url.params  # general feed, filtered locally
 
 
 def test_arbeitnow_location_and_remote_filters(cfg):
@@ -573,3 +573,111 @@ def test_location_exclusion_rejects_requested_country():
     assert not m(mk("Worldwide except Germany"), "python", "Germany", False)
     assert m(mk("Germany"), "python", "Germany", False)
     assert m(mk("Worldwide"), "python", "Germany", False)
+
+
+def test_remotive_fetched_once_for_many_keywords(cfg):
+    calls = []
+    d = RemotiveSource(
+        cfg, client=_client({"remotive.com/api": _json(REMOTIVE)}, calls)
+    )
+    for kw in ("python", "django", "backend", "sales"):
+        d.search_jobs(kw)
+    assert len(calls) == 1
+
+
+def test_disk_cache_serves_second_instance_without_network(cfg):
+    calls = []
+    RemoteOKSource(
+        cfg, client=_client({"remoteok.com/api": _json(REMOTEOK)}, calls)
+    ).search_jobs("python")
+    d2 = RemoteOKSource(
+        cfg, client=_client({"remoteok.com/api": _json(REMOTEOK)}, calls)
+    )
+    assert len(d2.search_jobs("python")) == 1
+    assert len(calls) == 1
+
+
+def test_disk_cache_expires(cfg, monkeypatch):
+    calls = []
+    RemoteOKSource(
+        cfg, client=_client({"remoteok.com/api": _json(REMOTEOK)}, calls)
+    ).search_jobs("python")
+    monkeypatch.setenv("JOB_AGENT_FEED_CACHE_TTL", "0")
+    RemoteOKSource(
+        cfg, client=_client({"remoteok.com/api": _json(REMOTEOK)}, calls)
+    ).search_jobs("python")
+    assert len(calls) == 2
+
+
+def test_arbeitnow_uses_postings_own_remote_flag(cfg):
+    """Shape taken from the live API: city-only + remote=false is not remote."""
+    base = {
+        "company_name": "X",
+        "description": "d",
+        "url": "https://www.arbeitnow.com/jobs/x",
+        "tags": [],
+        "job_types": [],
+    }
+    data = {
+        "data": [
+            dict(base, slug="a", title="Dev", location="Munich", remote=False),
+            dict(base, slug="b", title="Dev", location="Winterthur", remote=False),
+            dict(base, slug="c", title="Dev", location="Berlin", remote=True),
+            dict(base, slug="d", title="Dev", location="Homeoffice", remote=True),
+            dict(base, slug="e", title="Dev", location="Remote", remote=False),
+            dict(base, slug="f", title="Dev", location="Hamburg"),  # no flag
+        ],
+        "links": {"next": None},
+    }
+    d = ArbeitnowSource(cfg, client=_client({"arbeitnow.com/api": _json(data)}))
+    got = {j.external_id: j.remote for j in d.parse(data)}
+    assert got == {
+        "a": False,
+        "b": False,
+        "c": True,
+        "d": True,
+        "e": True,  # location text says "Remote"
+        "f": False,
+    }
+
+
+def test_prefetch_runs_sources_concurrently_with_failure_isolation(cfg, monkeypatch):
+    import threading
+    import time as _time
+
+    from job_agent.orchestrator import pipeline
+
+    cfg.discovery.source_timeout_seconds = 1
+    started = []
+
+    class Fast:
+        def __init__(self, n):
+            self.n = n
+
+        def prefetch(self):
+            started.append(threading.get_ident())
+            _time.sleep(0.3)
+            return self.n
+
+        def close(self):
+            pass
+
+    class Boom(Fast):
+        def prefetch(self):
+            raise RuntimeError("down")
+
+    class Hang(Fast):
+        def prefetch(self):
+            _time.sleep(5)
+
+    made = {"remotive": Fast(1), "arbeitnow": Boom(0), "remoteok": Hang(0)}
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda name, s, b: made[name])
+    t0 = _time.monotonic()
+    drivers, errors = pipeline.prefetch_api_sources(
+        cfg, ["remotive", "arbeitnow", "remoteok", "linkedin"]
+    )
+    assert _time.monotonic() - t0 < 2  # parallel, bounded by the timeout
+    assert set(drivers) == {"remotive"}
+    assert "down" in errors["arbeitnow"]
+    assert "timed out" in errors["remoteok"]
+    assert "linkedin" not in errors

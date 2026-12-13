@@ -54,3 +54,9 @@ def mock_rate_limiter():
     rl = MagicMock()
     rl.wait.return_value = True  # circuit breaker closed by default
     return rl
+
+
+@pytest.fixture(autouse=True)
+def _isolated_feed_cache(tmp_path, monkeypatch):
+    """Keyless API feeds are cached on disk; never touch the real home dir."""
+    monkeypatch.setenv("JOB_AGENT_FEED_CACHE_DIR", str(tmp_path / "feed-cache"))

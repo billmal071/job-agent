@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
+import os
 import re
+import time
+from pathlib import Path
 from abc import abstractmethod
 from typing import Any
 
@@ -35,6 +40,29 @@ API_PLATFORMS: frozenset[str] = frozenset(
 
 def is_api_platform(name: str) -> bool:
     return name in API_PLATFORMS
+
+
+# Feeds are cached on disk for this long so repeated runs do not re-hit the
+# (free, volunteer-run) APIs. Override with JOB_AGENT_FEED_CACHE_TTL (seconds,
+# 0 disables) and JOB_AGENT_FEED_CACHE_DIR.
+FEED_CACHE_TTL = 30 * 60
+
+
+class _Payload:
+    """Minimal response stand-in for a cached feed body."""
+
+    def __init__(self, text: str):
+        self.text = text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _cache_ttl() -> float:
+    try:
+        return float(os.environ.get("JOB_AGENT_FEED_CACHE_TTL", FEED_CACHE_TTL))
+    except ValueError:
+        return FEED_CACHE_TTL
 
 
 _REMOTE_LOCATIONS = ("remote", "fully remote", "work from home", "wfh")
@@ -105,6 +133,8 @@ class ApiJobSource(PlatformDriver):
             follow_redirects=True,
         )
         self._cache: dict[tuple, Any] = {}
+        self._cache_dir: Path | None = None
+        self._parsed: list[JobPosting] | None = None
         self._by_url: dict[str, JobPosting] = {}
 
     # -- PlatformDriver API -------------------------------------------------
@@ -192,12 +222,53 @@ class ApiJobSource(PlatformDriver):
         self.rate_limiter.success()
         return resp
 
-    def _get_cached(self, url: str, params: dict | None = None) -> httpx.Response:
-        """GET once per run per URL (avoids re-polling for each keyword)."""
+    def _disk_path(self, key: tuple) -> Path | None:
+        if _cache_ttl() <= 0:
+            return None
+        if self._cache_dir is None:
+            env = os.environ.get("JOB_AGENT_FEED_CACHE_DIR")
+            base = Path(env) if env else self.settings.data_dir / "cache" / "feeds"
+            self._cache_dir = base
+        digest = hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+        return self._cache_dir / f"{self.platform.value}-{digest}.json"
+
+    def _get_cached(self, url: str, params: dict | None = None):
+        """GET once per run per URL, backed by a short-TTL on-disk cache."""
         key = (url, tuple(sorted((params or {}).items())))
-        if key not in self._cache:
-            self._cache[key] = self._get(url, params)
-        return self._cache[key]
+        if key in self._cache:
+            return self._cache[key]
+        path = self._disk_path(key)
+        if path is not None:
+            try:
+                if time.time() - path.stat().st_mtime < _cache_ttl():
+                    payload = _Payload(path.read_text(encoding="utf-8"))
+                    self._cache[key] = payload
+                    log.info("feed_cache_hit", platform=self.platform.value, url=url)
+                    return payload
+            except OSError:
+                pass
+        resp = self._get(url, params)
+        payload = _Payload(resp.text)
+        if path is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(resp.text, encoding="utf-8")
+                tmp.replace(path)
+            except OSError as e:  # cache is best-effort
+                log.debug("feed_cache_write_failed", error=str(e))
+        self._cache[key] = payload
+        return payload
+
+    def _feed(self, loader) -> list[JobPosting]:
+        """Parse the source's feed once per instance (memoised)."""
+        if self._parsed is None:
+            self._parsed = loader()
+        return self._parsed
+
+    def prefetch(self) -> int:
+        """Load this source's whole feed (cached); returns postings fetched."""
+        return len(self.fetch("", "", False, 0))
 
     def _attribute(self, description: str, url: str) -> str:
         """Append source attribution and a link to the original listing."""
