@@ -1,7 +1,7 @@
 {% macro tag_list(items, cls, limit=6, wrap=False) %}
 <div class="chips-static">
 {% for s in items %}<span class="tag {{ cls }}{{ ' tag-wrap' if wrap }}{{ ' is-extra' if loop.index > limit }}"{% if loop.index > limit %} hidden{% endif %}>{{ s }}</span>{% endfor %}
-{% if items|length > limit %}<button type="button" class="tag-more" data-more aria-expanded="false">+{{ items|length - limit }} more</button>{% endif %}
+{% if items|length > limit %}<button type="button" class="tag-more" data-more="+{{ items|length - limit }} more" aria-expanded="false">+{{ items|length - limit }} more</button>{% endif %}
 </div>
 {% endmacro %}
 <header class="panel-head">

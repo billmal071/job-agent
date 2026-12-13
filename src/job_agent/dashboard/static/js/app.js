@@ -20,12 +20,15 @@
     fToggle.setAttribute('aria-expanded', String(open));
   });
 
-  // ---- "+N more" tag expanders ----
+  // ---- "+N more" tag expanders: a toggle, so keyboard focus stays put ----
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('[data-more]');
     if (!b) return;
-    b.parentElement.querySelectorAll('.is-extra').forEach(function (t) { t.hidden = false; });
-    b.remove();
+    var open = b.getAttribute('aria-expanded') !== 'true';
+    if (!b.dataset.more) b.dataset.more = b.textContent;
+    b.parentElement.querySelectorAll('.is-extra').forEach(function (t) { t.hidden = !open; });
+    b.setAttribute('aria-expanded', String(open));
+    b.textContent = open ? 'Show fewer' : b.dataset.more;
   });
 
   // ---- Toasts ----

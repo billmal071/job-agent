@@ -17,19 +17,22 @@
     <section class="card" aria-labelledby="h-scores">
         <div class="card-header"><h5 id="h-scores">How well jobs match</h5></div>
         <div class="card-body">
-            <div class="chart-box"><canvas id="scoreChart" role="img" aria-label="Number of jobs in each match score band"></canvas></div>
+            <div class="chart-box"><canvas id="scoreChart" aria-describedby="scoreChart-data" role="img" aria-label="Number of jobs in each match score band"></canvas>
+            <table class="sr-only" id="scoreChart-data"><caption>Chart data</caption><thead><tr><th scope="col">Period</th><th scope="col">Count</th></tr></thead><tbody></tbody></table></div>
         </div>
     </section>
     <section class="card" aria-labelledby="h-found">
         <div class="card-header"><h5 id="h-found">Jobs found</h5><span class="text-sm text-secondary" id="an-grain"></span></div>
         <div class="card-body">
-            <div class="chart-box chart-short"><canvas id="foundChart" role="img" aria-label="Jobs found over time"></canvas></div>
+            <div class="chart-box chart-short"><canvas id="foundChart" aria-describedby="foundChart-data" role="img" aria-label="Jobs found over time"></canvas>
+            <table class="sr-only" id="foundChart-data"><caption>Chart data</caption><thead><tr><th scope="col">Period</th><th scope="col">Count</th></tr></thead><tbody></tbody></table></div>
         </div>
     </section>
     <section class="card" aria-labelledby="h-applied">
         <div class="card-header"><h5 id="h-applied">Applications</h5></div>
         <div class="card-body">
-            <div class="chart-box chart-short"><canvas id="appliedChart" role="img" aria-label="Applications over time"></canvas></div>
+            <div class="chart-box chart-short"><canvas id="appliedChart" aria-describedby="appliedChart-data" role="img" aria-label="Applications over time"></canvas>
+            <table class="sr-only" id="appliedChart-data"><caption>Chart data</caption><thead><tr><th scope="col">Period</th><th scope="col">Count</th></tr></thead><tbody></tbody></table></div>
         </div>
     </section>
 </div>
@@ -62,6 +65,17 @@
         return Object.keys(m).sort().map(function (k) { return { key: k, count: m[k] }; });
     }
 
+    function fillTable(id, rows) {
+        var body = document.querySelector('#' + id + '-data tbody');
+        if (!body) return;
+        body.textContent = '';
+        rows.forEach(function (r) {
+            var tr = document.createElement('tr'), a = document.createElement('th'), b = document.createElement('td');
+            a.scope = 'row'; a.textContent = r[0]; b.textContent = r[1];
+            tr.appendChild(a); tr.appendChild(b); body.appendChild(tr);
+        });
+    }
+
     function baseOptions(C) {
         return {
             responsive: true, maintainAspectRatio: false,
@@ -89,6 +103,7 @@
         var so = baseOptions(C);
         so.plugins.tooltip = { callbacks: { title: function (i) { return 'Match ' + i[0].label + '%'; }, label: function (i) { return i.parsed.y + ' jobs'; } } };
         so.scales.x.ticks.maxTicksLimit = 10;
+        fillTable('scoreChart', keys.map(function (k) { return ['Match ' + k + '%', dist[k]]; }));
         charts.push(new Chart(document.getElementById('scoreChart'), {
             type: 'bar',
             data: { labels: keys, datasets: [{ data: keys.map(function (k) { return dist[k]; }), backgroundColor: keys.map(band), borderRadius: 4, maxBarThickness: 36 }] },
@@ -102,6 +117,7 @@
         document.getElementById('an-grain').textContent = weekly ? 'per week' : 'per day';
         function line(id, rows, color, label) {
             var b = bucket(rows, weekly), o = baseOptions(C);
+            fillTable(id, b.map(function (r) { return [(weekly ? 'Week of ' : '') + fmtDay(r.key), r.count]; }));
             o.plugins.tooltip = { callbacks: { title: function (i) { return (weekly ? 'Week of ' : '') + fmtDay(b[i[0].dataIndex].key); }, label: function (i) { return i.parsed.y + ' ' + label; } } };
             o.scales.x.ticks.callback = function (v) { return b[v] ? fmtDay(b[v].key) : ''; };
             charts.push(new Chart(document.getElementById(id), {

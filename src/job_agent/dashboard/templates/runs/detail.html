@@ -21,7 +21,7 @@
     </div>
     {% if run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
     {% elif run.status.value == 'running' %}<span class="badge badge-blue">Running</span>
-    {% elif run.status.value == 'failed' %}{% if run.error_message.startswith('Interrupted') %}<span class="badge badge-amber">Interrupted</span>{% else %}<span class="badge badge-red">Failed</span>{% endif %}
+    {% elif run.status.value == 'failed' %}{% if (run.error_message or '').startswith('Interrupted') %}<span class="badge badge-amber">Interrupted</span>{% else %}<span class="badge badge-red">Failed</span>{% endif %}
     {% elif run.status.value == 'cancelled' %}<span class="badge badge-amber">Cancelled</span>
     {% else %}<span class="badge badge-neutral">{{ run.status.value|capitalize }}</span>{% endif %}
 </div>
