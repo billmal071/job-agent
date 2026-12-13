@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -67,7 +69,13 @@ def schema_needs_migration(settings: Settings | None = None) -> bool:
     """True if the DB lacks tables/columns init_db would add (read-only check)."""
     import sqlalchemy
 
-    insp = sqlalchemy.inspect(get_engine(settings))
+    engine = get_engine(settings)
+    if engine.dialect.name == "sqlite":
+        db = engine.url.database
+        # Connecting would create a missing SQLite file.
+        if db and db != ":memory:" and not Path(db).exists():
+            return True
+    insp = sqlalchemy.inspect(engine)
     tables = set(insp.get_table_names())
     if not set(Base.metadata.tables) <= tables:
         return True

@@ -251,3 +251,20 @@ def test_cli_dry_run_does_not_migrate_old_schema(env, monkeypatch):
         c["name"] for c in sqlalchemy.inspect(get_engine(settings)).get_columns("jobs")
     ]
     assert "dedupe_key" not in cols
+
+
+def test_cli_dry_run_does_not_create_missing_db(tmp_path, monkeypatch):
+    reset_engine()
+    db = tmp_path / "missing.db"
+    settings = Settings(
+        _env_file=None, database_url=f"sqlite:///{db}", flask_secret_key="t"
+    )
+    prof = tmp_path / "p.yaml"
+    prof.write_text("search:\n  country: United States\n")
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    res = CliRunner().invoke(
+        main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"]
+    )
+    reset_engine()
+    assert res.exit_code != 0
+    assert not db.exists()

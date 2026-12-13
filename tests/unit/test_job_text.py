@@ -258,6 +258,10 @@ def test_detect_regions_keeps_affirmative_before_exclusion():
     assert detect_regions("Remote - US (except Alaska), Canada") == ["US", "Canada"]
     assert detect_regions("Remote - Worldwide (excluding US), Canada") == []
     assert detect_regions("Remote (US only, except Alaska)") == ["US"]
+    assert detect_regions("Remote - US (except Alaska (AK)), Canada") == [
+        "US",
+        "Canada",
+    ]
 
 
 def test_excluded_region_is_not_a_remote_signal():

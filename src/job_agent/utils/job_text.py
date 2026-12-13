@@ -95,8 +95,8 @@ _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
 )
 _PAREN_EXCLUSION_RE = re.compile(
-    r"\(([^()]*?)[,;\s]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
-    r"|apart from|not in)\b[^()]*\)"
+    r"\(((?:[^()]|\([^()]*\))*?)[,;\s]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
+    r"|apart from|not in)\b(?:[^()]|\([^()]*\))*\)"
 )
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
 
