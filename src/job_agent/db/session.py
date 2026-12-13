@@ -43,32 +43,45 @@ def get_session(settings: Settings | None = None) -> Session:
     return factory()
 
 
-def init_db(settings: Settings | None = None, *, backfill: bool = True) -> None:
-    """Create all database tables and migrate missing columns.
-
-    ``backfill=False`` skips the dedupe-key data rewrite (read-only dry runs).
-    """
+def init_db(settings: Settings | None = None) -> None:
+    """Create all database tables and migrate missing columns."""
     engine = get_engine(settings)
     Base.metadata.create_all(engine)
     _migrate(engine)
-    if backfill:
-        _backfill_dedupe_keys(engine)
+    _backfill_dedupe_keys(engine)
+
+
+_MIGRATIONS = [
+    ("jobs", "bookmarked", "BOOLEAN DEFAULT 0"),
+    ("jobs", "duplicate_of_id", "INTEGER REFERENCES jobs(id)"),
+    ("jobs", "match_attempts", "INTEGER DEFAULT 0"),
+    ("jobs", "last_match_attempt_at", "DATETIME"),
+    ("jobs", "region", "VARCHAR(255) DEFAULT ''"),
+    ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
+    ("jobs", "dedupe_key", "VARCHAR(600)"),
+    ("match_results", "content_hash", "VARCHAR(64)"),
+]
+
+
+def schema_needs_migration(settings: Settings | None = None) -> bool:
+    """True if the DB lacks tables/columns init_db would add (read-only check)."""
+    import sqlalchemy
+
+    insp = sqlalchemy.inspect(get_engine(settings))
+    tables = set(insp.get_table_names())
+    if not set(Base.metadata.tables) <= tables:
+        return True
+    return any(
+        col not in {c["name"] for c in insp.get_columns(table)}
+        for table, col, _ in _MIGRATIONS
+    )
 
 
 def _migrate(engine) -> None:
     """Add columns that may be missing from an older schema."""
     import sqlalchemy
 
-    migrations = [
-        ("jobs", "bookmarked", "BOOLEAN DEFAULT 0"),
-        ("jobs", "duplicate_of_id", "INTEGER REFERENCES jobs(id)"),
-        ("jobs", "match_attempts", "INTEGER DEFAULT 0"),
-        ("jobs", "last_match_attempt_at", "DATETIME"),
-        ("jobs", "region", "VARCHAR(255) DEFAULT ''"),
-        ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
-        ("jobs", "dedupe_key", "VARCHAR(600)"),
-        ("match_results", "content_hash", "VARCHAR(64)"),
-    ]
+    migrations = _MIGRATIONS
 
     with engine.connect() as conn:
         for table, column, col_def in migrations:

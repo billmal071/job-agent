@@ -257,3 +257,13 @@ def test_detect_regions_keeps_affirmative_before_exclusion():
     assert detect_regions("excluding Nigeria") == []
     assert detect_regions("Remote - US (except Alaska), Canada") == ["US", "Canada"]
     assert detect_regions("Remote - Worldwide (excluding US), Canada") == []
+    assert detect_regions("Remote (US only, except Alaska)") == ["US"]
+
+
+def test_excluded_region_is_not_a_remote_signal():
+    from job_agent.utils.job_text import classify_remote
+
+    assert (
+        classify_remote("Luxor, Egypt (excluding Europe)", remote_board=True)[0]
+        is False
+    )

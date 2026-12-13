@@ -107,7 +107,7 @@ def test_cli_dry_run_and_apply(env, monkeypatch):
     prof = tmp_path / "p.yaml"
     prof.write_text("search:\n  country: United States\n  experience_level: senior\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
-    monkeypatch.setattr(main_mod, "init_db", lambda st, **kw: None)
+    monkeypatch.setattr(main_mod, "init_db", lambda st: None)
     monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
     runner = CliRunner()
 
@@ -227,3 +227,27 @@ def test_cli_dry_run_does_not_backfill(env, monkeypatch):
     assert res.exit_code == 0, res.output
     s.expire_all()
     assert s.query(Job).one().dedupe_key == "stale-key"
+
+
+def test_cli_dry_run_does_not_migrate_old_schema(env, monkeypatch):
+    import sqlalchemy
+
+    from job_agent.db.session import get_engine
+
+    s, settings, tmp_path = env
+    s.close()
+    with get_engine(settings).begin() as conn:
+        conn.execute(sqlalchemy.text("DROP INDEX IF EXISTS ix_jobs_dedupe_key"))
+        conn.execute(sqlalchemy.text("ALTER TABLE jobs DROP COLUMN dedupe_key"))
+    prof = tmp_path / "p.yaml"
+    prof.write_text("search:\n  country: United States\n")
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    res = CliRunner().invoke(
+        main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"]
+    )
+    assert res.exit_code != 0
+    assert "needs migration" in res.output
+    cols = [
+        c["name"] for c in sqlalchemy.inspect(get_engine(settings)).get_columns("jobs")
+    ]
+    assert "dedupe_key" not in cols

@@ -95,10 +95,23 @@ _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
 )
 _PAREN_EXCLUSION_RE = re.compile(
-    r"\([^()]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from"
-    r"|not in)\b[^()]*\)"
+    r"\(([^()]*?)[,;\s]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
+    r"|apart from|not in)\b[^()]*\)"
 )
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
+
+
+def strip_exclusions(low: str) -> str:
+    """Drop exclusion clauses from lowercased location text.
+
+    A closed parenthesised clause is removed alone, keeping the affirmative
+    text around it: "US (except Alaska), Canada" -> "us (), canada". An
+    open-ended exclusion has an uncertain boundary, so everything from it on
+    is dropped: "excluding Nigeria" -> "".
+    """
+    low = _PAREN_EXCLUSION_RE.sub(r"(\1)", low)
+    excl = _EXCLUSION_RE.search(low)
+    return low[: excl.start()] if excl else low
 
 
 def regions_in_text(text: str) -> list[str]:
@@ -114,17 +127,9 @@ def detect_regions(text: str) -> list[str]:
     Ambiguous mixes such as "Worldwide (excluding US)" return [] so the job
     is never dropped on a guess.
     """
-    low = (text or "").lower()
+    low = strip_exclusions((text or "").lower())
     if not low.strip():
         return []
-    # A closed parenthesised exclusion is dropped on its own, keeping what
-    # follows: "US (except Alaska), Canada" -> US and Canada.
-    low = _PAREN_EXCLUSION_RE.sub(" ", low)
-    excl = _EXCLUSION_RE.search(low)
-    if excl:
-        # An open-ended exclusion has an uncertain boundary, so only text
-        # before it states eligibility: "excluding Nigeria" -> none.
-        low = low[: excl.start()]
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
     if found and _WORLDWIDE_RE.search(low):
         return []
@@ -196,5 +201,5 @@ def classify_remote(
             return True, regions
         # Region-only text counts as remote even with exclusions ("US (except
         # Alaska)"), but a concrete country ("Luxor, Egypt") does not.
-        return _has_region_signal(loc), regions
+        return _has_region_signal(strip_exclusions(loc)), regions
     return False, regions

@@ -9,7 +9,7 @@ import click
 
 from job_agent.config import load_settings
 from job_agent.db.models import Platform
-from job_agent.db.session import get_session, init_db
+from job_agent.db.session import get_session, init_db, schema_needs_migration
 from job_agent.utils.crypto import encrypt
 from job_agent.utils.logging import setup_logging
 
@@ -200,7 +200,14 @@ def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None
     )
 
     settings = ctx.obj["settings"]
-    init_db(settings, backfill=not dry_run)
+    if dry_run:
+        # Dry run must not touch the DB at all: no create/migrate/backfill.
+        if schema_needs_migration(settings):
+            raise click.ClickException(
+                "Database schema needs migration; run without --dry-run first."
+            )
+    else:
+        init_db(settings)
     prof = load_profile(profile)
     session = get_session(settings)
     try:
