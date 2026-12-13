@@ -38,9 +38,20 @@ def is_api_platform(name: str) -> bool:
 
 
 _WORLDWIDE = ("worldwide", "anywhere", "global", "world")
+_RESTRICTED_ANYWHERE_RE = re.compile(r"\banywhere\s+(in|within)\s+(the\s+)?(?!world)")
+_ESCAPED_TAG_RE = re.compile(
+    r"&lt;(/?(?:p|div|br|li|ul|ol|h[1-6]|span|strong|em|b|i|u|a|table|tr|td)\b.*?)&gt;",
+    re.IGNORECASE | re.DOTALL,
+)
 _TAG_RE = re.compile(r"<[^>]+>")
 _BLOCK_RE = re.compile(r"</?(p|div|br|li|ul|ol|h[1-6])\b[^>]*>", re.IGNORECASE)
 _WS_RE = re.compile(r"[ \t]+")
+
+
+def _is_worldwide(loc: str) -> bool:
+    if _RESTRICTED_ANYWHERE_RE.search(loc):
+        loc = _RESTRICTED_ANYWHERE_RE.sub("", loc)
+    return any(w in loc for w in _WORLDWIDE)
 
 
 def html_to_text(raw: str | None) -> str:
@@ -48,9 +59,11 @@ def html_to_text(raw: str | None) -> str:
     if not raw:
         return ""
     text = raw
-    if "<" not in text and "&lt;" in text:
-        # Entity-escaped HTML (e.g. Greenhouse): decode once to expose tags.
-        text = html.unescape(text)
+    if "&lt;" in text:
+        # Entity-escaped HTML (Greenhouse, Arbeitnow, possibly mixed with real
+        # tags): decode only escaped *HTML* tags so literals like
+        # "&lt;vector&gt;" survive.
+        text = _ESCAPED_TAG_RE.sub(lambda m: f"<{html.unescape(m.group(1))}>", text)
     # Strip real tags first so escaped text like "&lt;vector&gt;" survives.
     text = _BLOCK_RE.sub("\n", text)
     text = _TAG_RE.sub("", text)
@@ -204,9 +217,7 @@ class ApiJobSource(PlatformDriver):
             if want and re.search(rf"(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])", loc):
                 return True
             if p.remote and (
-                not loc.strip()
-                or loc.strip() == "remote"
-                or any(w in loc for w in _WORLDWIDE)
+                not loc.strip() or loc.strip() == "remote" or _is_worldwide(loc)
             ):
                 return True
             return False

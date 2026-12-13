@@ -18,7 +18,10 @@ class RemotiveSource(ApiJobSource):
     API = "https://remotive.com/api/remote-jobs"
 
     def fetch(self, query, location, remote, limit):
-        params = {"limit": str(max(limit, 1) * 4)}
+        params: dict[str, str] = {}
+        if not location:
+            # With a location filter the limit must apply after local filtering.
+            params["limit"] = str(max(limit, 1) * 4)
         if query:
             params["search"] = query
         return self.parse(self._get_cached(self.API, params).json())

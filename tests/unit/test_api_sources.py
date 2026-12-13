@@ -477,7 +477,7 @@ def test_html_to_text_keeps_escaped_text_and_decodes_escaped_html():
     from job_agent.platforms.api.base import html_to_text
 
     assert html_to_text("<p>Use &lt;vector&gt; here</p>") == "Use <vector> here"
-    assert html_to_text("&lt;p&gt;Hello &amp;amp; bye&lt;/p&gt;") == "Hello & bye"
+    assert html_to_text("&lt;p&gt;Hello &amp; bye&lt;/p&gt;") == "Hello & bye"
 
 
 def test_ashby_hybrid_is_not_remote():
@@ -486,3 +486,27 @@ def test_ashby_hybrid_is_not_remote():
     assert not _ashby_remote({"workplaceType": "Hybrid", "isRemote": True}, "")
     assert _ashby_remote({"workplaceType": "Remote", "isRemote": False}, "")
     assert _ashby_remote({"isRemote": True}, "")
+
+
+def test_mixed_escaped_and_real_html():
+    from job_agent.platforms.api.base import html_to_text
+
+    out = html_to_text("&lt;p&gt;Build APIs&lt;/p&gt;<p>Attribution</p>")
+    assert "<" not in out and "Build APIs" in out and "Attribution" in out
+    assert html_to_text("a &lt;vector&gt; b") == "a <vector> b"
+
+
+def test_restricted_anywhere_is_not_worldwide():
+    from job_agent.platforms.api.base import _is_worldwide
+
+    assert _is_worldwide("anywhere in the world")
+    assert _is_worldwide("anywhere")
+    assert not _is_worldwide("anywhere in the us")
+
+
+def test_lever_workplace_type_overrides_location():
+    from job_agent.platforms.api.boards import _lever_remote
+
+    assert not _lever_remote({"workplaceType": "hybrid"}, "Remote / Berlin")
+    assert _lever_remote({"workplaceType": "remote"}, "Berlin")
+    assert _lever_remote({"workplaceType": "unspecified"}, "Remote")

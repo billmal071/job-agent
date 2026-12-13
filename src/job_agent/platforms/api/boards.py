@@ -56,6 +56,14 @@ def _ashby_remote(j: dict, loc: str) -> bool:
     return bool(j.get("isRemote")) or _is_remote(loc)
 
 
+def _lever_remote(j: dict, loc: str) -> bool:
+    """Explicit workplaceType wins; fall back to the location heuristic."""
+    wt = str(j.get("workplaceType") or "").lower()
+    if wt and wt != "unspecified":
+        return wt == "remote"
+    return _is_remote(loc)
+
+
 class GreenhouseSource(_BoardSource):
     platform = Platform.GREENHOUSE
     source_name = "Greenhouse"
@@ -125,7 +133,7 @@ class LeverSource(_BoardSource):
                     description=self._attribute(self._description(j), url),
                     url=url,
                     salary=salary,
-                    remote=(j.get("workplaceType") == "remote") or _is_remote(loc),
+                    remote=_lever_remote(j, loc),
                     extra={
                         "slug": slug,
                         "source": self.source_name,
