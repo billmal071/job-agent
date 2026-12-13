@@ -1,5 +1,5 @@
 {% set m = job.match_result %}
-{% set sc = m.score if (m and "match_error" not in (m.red_flags or "")) else None %}
+{% set sc = m.score if (m and "match_error" not in (m.red_flags or "") and "parse_error" not in (m.red_flags or "")) else None %}
 {% set pct = (sc * 100)|round|int if sc is not none else None %}
 {% set can_apply = job.status in apply_from %}
 {% set can_skip = job.status in skip_from %}

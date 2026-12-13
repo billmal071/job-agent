@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import httpx
 import pytest
 
@@ -502,6 +503,19 @@ def test_restricted_anywhere_is_not_worldwide():
     assert _is_worldwide("anywhere in the world")
     assert _is_worldwide("anywhere")
     assert not _is_worldwide("anywhere in the us")
+    assert not _is_worldwide("anywhere outside the us")
+    assert not _is_worldwide("anywhere outside of europe")
+    assert _is_worldwide("anywhere in the world")
+
+
+def test_negated_remote_is_not_remote():
+    from job_agent.platforms.api.boards import _is_remote
+
+    assert not _is_remote("On-site (not remote)")
+    assert not _is_remote("Non-remote, Berlin")
+    assert _is_remote("Remote")
+    assert _is_remote("Berlin or Remote")
+    assert _is_remote("On-site", "Remote - US")
 
 
 def test_lever_workplace_type_overrides_location():
@@ -510,3 +524,13 @@ def test_lever_workplace_type_overrides_location():
     assert not _lever_remote({"workplaceType": "hybrid"}, "Remote / Berlin")
     assert _lever_remote({"workplaceType": "remote"}, "Berlin")
     assert _lever_remote({"workplaceType": "unspecified"}, "Remote")
+
+
+def test_weworkremotely_enabled_only_keeps_default_category(tmp_path, monkeypatch):
+    from job_agent.config import load_settings
+
+    monkeypatch.chdir(Path(__file__).resolve().parents[2])
+    ov = tmp_path / "o.yaml"
+    ov.write_text("platforms:\n  weworkremotely:\n    enabled: true\n")
+    cfg = load_settings(ov).platforms.weworkremotely
+    assert cfg.enabled and cfg.categories == ["remote-programming-jobs"]
