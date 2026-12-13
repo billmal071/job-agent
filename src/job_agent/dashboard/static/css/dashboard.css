@@ -381,3 +381,12 @@ input[type="file"]::file-selector-button:hover { background: var(--bg-elevated);
 .credential-item { flex-wrap: wrap; }
 .credential-item > div:first-child { min-width: 8rem; }
 .nav-badge-wrap { display: contents; }
+
+/* Runs list on phones: show Run / Started / Status (with the failure reason)
+   rather than scrolling Status off-screen; counts live on the run page. */
+@media (max-width: 640px) {
+  .runs-table th:nth-child(n+6), .runs-table td:nth-child(n+6),
+  .runs-table th:nth-child(3), .runs-table td:nth-child(3),
+  .runs-table th:nth-child(4), .runs-table td:nth-child(4) { display: none; }
+  .runs-table .run-reason { white-space: normal; max-width: 14rem; }
+}
