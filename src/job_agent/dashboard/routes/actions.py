@@ -11,37 +11,102 @@ from job_agent.dashboard.tasks import task_runner
 
 bp = Blueprint("actions", __name__)
 
-PROFILES_DIR = Path("config/profiles")
+# Resolved against the project root, not the cwd, so the dashboard finds the
+# profiles no matter where it was launched from.
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+PROFILES_DIR = PROJECT_ROOT / "config" / "profiles"
+
+
+def profiles_dir() -> Path:
+    """Directory holding profile YAMLs (project root first, then the cwd)."""
+    if PROFILES_DIR.is_dir():
+        return PROFILES_DIR
+    cwd_dir = Path.cwd() / "config" / "profiles"
+    return cwd_dir if cwd_dir.is_dir() else PROFILES_DIR
+
+
+def profiles_dir_display() -> str:
+    """Profiles directory for user-facing text: relative, never the absolute path."""
+    d = profiles_dir()
+    for base in (PROJECT_ROOT, Path.cwd()):
+        try:
+            return d.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return "config/profiles"
 
 
 def _get_profiles() -> list[str]:
     """Return list of available profile YAML filenames (excluding example)."""
-    if not PROFILES_DIR.is_dir():
+    d = profiles_dir()
+    if not d.is_dir():
         return []
-    return sorted(
-        f.name for f in PROFILES_DIR.glob("*.yaml") if f.name != "example.yaml"
+    return sorted(f.name for f in d.glob("*.yaml") if f.name != "example.yaml")
+
+
+def no_profile_message() -> str:
+    return (
+        f"No profile found in {profiles_dir_display()}. Copy example.yaml there to "
+        "<name>.yaml and edit it."
     )
 
 
-def _resolve_profile_path(profile_name: str | None = None) -> str:
-    """Resolve a profile name to its file path."""
+def _no_profile_response():
+    return (
+        '<div id="action-status" class="run-status"><div class="alert alert-danger">'
+        f"{escape(no_profile_message())}</div></div>",
+        400,
+    )
+
+
+def default_profile_name(settings=None) -> str:
+    """Profile filename to preselect: the one used by the latest run, else the first."""
+    profiles = _get_profiles()
+    if not profiles:
+        return ""
+    if settings is not None:
+        try:
+            from job_agent.db.repository import AgentRunRepository
+            from job_agent.db.session import get_session
+
+            session = get_session(settings)
+            try:
+                for run in AgentRunRepository(session).get_latest(limit=20):
+                    name = Path(run.profile_name or "").name
+                    if name in profiles:
+                        return name
+            finally:
+                session.close()
+        except Exception:  # pragma: no cover - fall back to alphabetical
+            pass
+    return profiles[0]
+
+
+def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str:
+    """Resolve a profile name to its file path (default: last used, else first)."""
     profiles = _get_profiles()
     if profile_name and profile_name in profiles:
-        return str(PROFILES_DIR / profile_name)
-    if profiles:
-        return str(PROFILES_DIR / profiles[0])
-    return ""
+        return str(profiles_dir() / profile_name)
+    default = default_profile_name(settings)
+    return str(profiles_dir() / default) if default else ""
 
 
 @bp.route("/apply-approved", methods=["POST"])
 def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
-    profile_path = _resolve_profile_path(request.form.get("profile"))
+    profile_path = _resolve_profile_path(request.form.get("profile"), settings)
+
+    if not profile_path:
+        return _no_profile_response()
 
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
-    task_id = task_runner.run("Apply Approved", _apply_approved, settings, profile_path)
+    # Atomic check-and-register; if one is already running, keep polling it
+    # (rather than replacing the status element with a dead-end message).
+    task_id, _started = task_runner.run_exclusive(
+        "Apply Approved", _apply_approved, settings, profile_path
+    )
 
     return _status_snippet(task_id)
 
@@ -52,10 +117,10 @@ def run_pipeline():
     settings = current_app.config["SETTINGS"]
     profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name)
+    profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
-        return '<div class="alert alert-danger">No profile found</div>', 400
+        return _no_profile_response()
 
     from job_agent.orchestrator.engine import OrchestratorEngine
 
@@ -66,6 +131,7 @@ def run_pipeline():
         profile_path,
         platform,
         skip_activity_check=True,
+        on_progress=task_runner.report,
     )
 
     return _status_snippet(task_id)
@@ -77,10 +143,10 @@ def discover_only():
     settings = current_app.config["SETTINGS"]
     profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name)
+    profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
-        return '<div class="alert alert-danger">No profile found</div>', 400
+        return _no_profile_response()
 
     from job_agent.orchestrator.engine import OrchestratorEngine
 
@@ -92,6 +158,7 @@ def discover_only():
         platform,
         skip_activity_check=True,
         discover_only=True,
+        on_progress=task_runner.report,
     )
 
     return _status_snippet(task_id)
@@ -122,6 +189,11 @@ def test_login():
 
     if not platform_name:
         return '<span class="badge badge-red">No platform</span>'
+
+    from job_agent.platforms.api.base import is_api_platform
+
+    if is_api_platform(platform_name):
+        return '<span class="badge badge-green">API source, no login needed</span>'
 
     def _test(settings, plat_name):
         from job_agent.browser.manager import BrowserManager
@@ -158,7 +230,13 @@ def status(task_id: str):
     """Return an HTMX snippet with the current task status."""
     info = task_runner.get_status(task_id)
     if info is None:
-        return '<div class="alert alert-danger">Task not found</div>', 404
+        return (
+            '<div id="action-status" class="run-status"><div class="alert alert-warning">'
+            '<i class="bi bi-exclamation-triangle"></i> This run was lost (the '
+            "dashboard restarted or the task expired). Check Runs for its outcome."
+            "</div></div>",
+            404,
+        )
 
     return _render_status(info)
 
@@ -171,9 +249,27 @@ def _status_snippet(task_id: str) -> str:
         f'hx-trigger="every 2s" '
         f'hx-swap="outerHTML">'
         f'<div class="alert alert-info" style="display:flex;align-items:center;gap:0.5rem;">'
-        f'<span class="spinner"></span> Task started...'
+        f'<span class="spinner"></span> Starting &mdash; this can take a few minutes...'
         f"</div></div>"
     )
+
+
+def _progress_detail(progress: dict) -> str:
+    """Per-platform status lines and warnings for a running task."""
+    parts = []
+    platforms = progress.get("platforms") or {}
+    if platforms:
+        items = "".join(
+            f"<li><strong>{escape(str(name).title())}</strong>: {escape(str(text))}</li>"
+            for name, text in platforms.items()
+        )
+        parts.append(f'<ul class="run-platforms">{items}</ul>')
+    for warning in progress.get("warnings") or []:
+        parts.append(
+            f'<div class="alert alert-warning run-warning">'
+            f'<i class="bi bi-exclamation-triangle"></i> {escape(str(warning))}</div>'
+        )
+    return "".join(parts)
 
 
 def _render_status(info: dict) -> str:
@@ -183,8 +279,8 @@ def _render_status(info: dict) -> str:
 
     if status == "running":
         progress = info.get("progress", {})
-        phase = progress.get("phase", "")
-        phase_text = f" &mdash; {escape(phase)}" if phase else ""
+        detail_html = _progress_detail(progress)
+        phase_text = ""
         cancel_btn = (
             f' <button class="btn btn-ghost btn-sm" '
             f'hx-post="/actions/cancel/{escape(task_id)}" '
@@ -202,7 +298,7 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-info" style="display:flex;align-items:center;gap:0.5rem;">'
             f'<span class="spinner"></span> {escape(info["name"])} running{phase_text}...'
             f"{cancel_btn}"
-            f"</div></div>"
+            f"</div>{detail_html}</div>"
         )
     elif status == "completed":
         result = info.get("result", {})
@@ -216,7 +312,7 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-success">'
             f'<i class="bi bi-check-circle"></i> '
             f"{escape(info['name'])} completed &mdash; {escape(details)}"
-            f"</div></div>"
+            f"</div>{_progress_detail(info.get('progress') or {})}</div>"
         )
     elif status == "cancelled":
         return (
@@ -233,5 +329,5 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-danger">'
             f'<i class="bi bi-exclamation-triangle"></i> '
             f"{escape(info['name'])} failed: {escape(str(error))}"
-            f"</div></div>"
+            f"</div>{_progress_detail(info.get('progress') or {})}</div>"
         )

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template, request, current_app, send_file
 
@@ -16,6 +18,44 @@ log = get_logger(__name__)
 
 bp = Blueprint("jobs", __name__)
 
+PER_PAGE = 50
+
+
+def _percent_to_fraction(value: float | None) -> float | None:
+    if value is None or math.isnan(value):
+        return None
+    return max(0.0, min(100.0, value)) / 100
+
+
+def page_args_filters(args) -> dict:
+    """Active list filters (everything except paging)."""
+    return {
+        k: v
+        for k, v in args.items()
+        if k in ("platform", "status", "bookmarked", "score_min", "score_max") and v
+    }
+
+
+# Pages a job detail may return to (a safe, same-origin allow-list).
+_BACK_PATHS = ("/", "/jobs", "/jobs/", "/queue", "/queue/")
+
+
+def safe_back_url(candidate: str | None, host: str | None = None) -> str | None:
+    """A same-origin list URL to return to, or None. Never an open redirect."""
+    if not candidate:
+        return None
+    parts = urlsplit(candidate)
+    if parts.scheme or parts.netloc:
+        # Absolute (Referer): only accept our own host over http(s).
+        if parts.scheme not in ("http", "https") or parts.netloc != host:
+            return None
+    path = parts.path or "/"
+    if "\\" in candidate or not path.startswith("/") or path.startswith("//"):
+        return None
+    if path not in _BACK_PATHS:
+        return None
+    return path + (f"?{parts.query}" if parts.query else "")
+
 
 @bp.route("/")
 def index():
@@ -28,11 +68,11 @@ def index():
         platform_filter = request.args.get("platform")
         status_filter = request.args.get("status")
         bookmark_filter = request.args.get("bookmarked")
-        score_min = request.args.get("score_min", type=float)
-        score_max = request.args.get("score_max", type=float)
-        page = request.args.get("page", 1, type=int)
-        per_page = 50
-        offset = (page - 1) * per_page
+        # Percent (0-100), the same scale as the feed's Match filter; scores are
+        # stored 0-1.
+        score_min = _percent_to_fraction(request.args.get("score_min", type=float))
+        score_max = _percent_to_fraction(request.args.get("score_max", type=float))
+        page = max(1, request.args.get("page", 1, type=int) or 1)
 
         platform = None
         if platform_filter:
@@ -48,31 +88,20 @@ def index():
             except ValueError:
                 pass
 
-        bookmarked = None
-        if bookmark_filter == "1":
-            bookmarked = True
-
-        jobs = job_repo.list_all(
+        bookmarked = True if bookmark_filter == "1" else None
+        filters = dict(
             platform=platform,
             status=status,
             bookmarked=bookmarked,
-            limit=per_page,
-            offset=offset,
+            score_min=score_min,
+            score_max=score_max,
         )
-
-        # Apply score filtering in Python (requires match_result join)
-        if score_min is not None or score_max is not None:
-            filtered = []
-            for job in jobs:
-                if job.match_result is None:
-                    continue
-                score = job.match_result.score
-                if score_min is not None and score < score_min:
-                    continue
-                if score_max is not None and score > score_max:
-                    continue
-                filtered.append(job)
-            jobs = filtered
+        total = job_repo.count_all(**filters)
+        total_pages = max(1, math.ceil(total / PER_PAGE))
+        page = min(page, total_pages)
+        jobs = job_repo.list_all(
+            limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters
+        )
 
         return render_template(
             "jobs/index.html",
@@ -81,10 +110,20 @@ def index():
             statuses=JobStatus,
             current_platform=platform_filter or "",
             current_status=status_filter or "",
-            current_score_min=score_min,
-            current_score_max=score_max,
+            current_score_min=request.args.get("score_min", type=float),
+            current_score_max=request.args.get("score_max", type=float),
+            filtered=bool(page_args_filters(request.args)),
             current_bookmarked=bookmark_filter or "",
             page=page,
+            total=total,
+            total_pages=total_pages,
+            first_shown=(page - 1) * PER_PAGE + 1 if total else 0,
+            last_shown=(page - 1) * PER_PAGE + len(jobs),
+            page_args={
+                k: v
+                for k, v in request.args.items(multi=True)
+                if k != "page" and v != ""
+            },
         )
     finally:
         session.close()
@@ -128,7 +167,11 @@ def detail(job_id: int):
         job = job_repo.get_by_id(job_id)
 
         if job is None:
-            return render_template("errors/404.html", message="Job not found"), 404
+            return render_template(
+                "errors/404.html",
+                title="Job not found",
+                message="This job does not exist (it may have been removed).",
+            ), 404
 
         match_result = job.match_result
         matched_skills = []
@@ -146,8 +189,14 @@ def detail(job_id: int):
         existing_pdf = resume_dir / f"{safe_name}.pdf"
         existing_md = resume_dir / f"{safe_name}.md"
 
+        back_url = (
+            safe_back_url(request.args.get("back"))
+            or safe_back_url(request.referrer, request.host)
+            or "/"
+        )
         return render_template(
             "jobs/detail.html",
+            back_url=back_url,
             job=job,
             match=match_result,
             matched_skills=matched_skills,

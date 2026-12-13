@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Not found - Job Agent{% endblock %}
+
+{% block content %}
+<div class="empty-state feed-empty">
+    <div class="empty-icon"><i class="bi bi-question-circle"></i></div>
+    <h2>{{ title or 'Not found' }}</h2>
+    <p>{{ message or "That page doesn't exist." }}</p>
+    <p><a class="btn btn-ghost" href="/">Back to Jobs</a></p>
+</div>
+{% endblock %}

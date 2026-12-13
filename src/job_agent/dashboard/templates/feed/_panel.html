@@ -1,9 +1,15 @@
+{% macro tag_list(items, cls, limit=6, wrap=False) %}
+<div class="chips-static">
+{% for s in items %}<span class="tag {{ cls }}{{ ' tag-wrap' if wrap }}{{ ' is-extra' if loop.index > limit }}"{% if loop.index > limit %} hidden{% endif %}>{{ s }}</span>{% endfor %}
+{% if items|length > limit %}<button type="button" class="tag-more" data-more="+{{ items|length - limit }} more" aria-expanded="false">+{{ items|length - limit }} more</button>{% endif %}
+</div>
+{% endmacro %}
 <header class="panel-head">
-    <div class="score score-{{ (match.score if match else None)|score_class }} score-lg">
-        {% if match %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
+    <div class="score score-{{ (match.score if (match and "match_error" not in (match.red_flags or "") and "parse_error" not in (match.red_flags or "")) else None)|score_class }} score-lg"{% if match and "match_error" not in (match.red_flags or "") and "parse_error" not in (match.red_flags or "") %} style="--p: {{ (match.score * 100)|round|int }}"{% endif %}>
+        {% if match and "match_error" not in (match.red_flags or "") and "parse_error" not in (match.red_flags or "") %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none">Not scored</span>{% endif %}
     </div>
     <div>
-        <h3>{{ job.title }}</h3>
+        <h3>{{ job.title|clean_title }}</h3>
         <p class="job-meta"><span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span>{{ job.location }}</span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
@@ -12,8 +18,13 @@
 </header>
 
 <div class="panel-actions">
-    <button type="button" class="btn btn-success" data-job-action="apply" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if job.status not in apply_from %} disabled{% endif %}><i class="bi bi-check2"></i> Apply</button>
+    {% if job is manual_job %}
+    <button type="button" class="btn btn-success act-mark" data-job-action="mark-applied" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/mark-applied" hx-swap="none" title="You applied on the original posting"><i class="bi bi-check2-all"></i> Mark applied</button>
+    <button type="button" class="btn btn-ghost" data-job-action="skip" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"><i class="bi bi-x-lg"></i> Not applying</button>
+    {% else %}
+    <button type="button" class="btn btn-success" data-job-action="apply" data-job-id="{{ job.id }}"{% if job is api_job %} data-open-url="{{ job.url }}" data-new-status="queued"{% endif %} hx-post="/feed/{{ job.id }}/apply" hx-swap="none" title="{{ 'Open the posting and queue it for manual apply (a)' if job is api_job else 'Approve for apply (a)' }}"{% if job.status not in apply_from %} disabled{% endif %}>{% if job is api_job %}<i class="bi bi-box-arrow-up-right"></i> Open &amp; apply{% else %}<i class="bi bi-check2"></i> Approve{% endif %}</button>
     <button type="button" class="btn btn-ghost" data-job-action="skip" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if job.status not in skip_from %} disabled{% endif %}><i class="bi bi-x-lg"></i> Skip</button>
+    {% endif %}
     {% if job.url %}<a class="btn btn-ghost" href="{{ job.url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right"></i> Original</a>{% endif %}
     <a class="btn btn-ghost" href="/jobs/{{ job.id }}">Full page</a>
 </div>
@@ -32,9 +43,9 @@
 <section class="panel-sec">
     <h4>Why it matches</h4>
     {% if match.reasoning %}<p>{{ match.reasoning }}</p>{% endif %}
-    {% if matched_skills %}<div class="chips-static">{% for s in matched_skills %}<span class="tag tag-good">{{ s }}</span>{% endfor %}</div>{% endif %}
-    {% if missing_skills %}<p class="muted small">Missing</p><div class="chips-static">{% for s in missing_skills %}<span class="tag tag-warn">{{ s }}</span>{% endfor %}</div>{% endif %}
-    {% if red_flags %}<p class="muted small">Red flags</p><div class="chips-static">{% for s in red_flags %}<span class="tag tag-bad">{{ s }}</span>{% endfor %}</div>{% endif %}
+    {% if matched_skills %}<p class="muted small">Matched</p>{{ tag_list(matched_skills, 'tag-good') }}{% endif %}
+    {% if missing_skills %}<p class="muted small">Missing</p>{{ tag_list(missing_skills, 'tag-warn') }}{% endif %}
+    {% if red_flags %}<p class="muted small">Red flags</p>{{ tag_list(red_flags, 'tag-bad', 3, True) }}{% endif %}
 </section>
 {% endif %}
 

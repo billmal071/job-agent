@@ -10,7 +10,7 @@ from typing import Any
 from job_agent.ai.client import AIClient
 from job_agent.ai.prompts import JOB_MATCH_TEMPLATE
 from job_agent.platforms.base import JobPosting
-from job_agent.utils.logging import get_logger
+from job_agent.utils.logging import get_logger, scrub_secrets
 
 log = get_logger(__name__)
 
@@ -68,6 +68,9 @@ class MatchScore:
     missing_skills: list[str] = field(default_factory=list)
     role_fit: str = ""
     red_flags: list[str] = field(default_factory=list)
+    # True when the AI call or response parsing failed. Such a result carries no
+    # real score and must not be stored or used to decide the job's fate.
+    error: bool = False
 
 
 class JobMatcher:
@@ -193,11 +196,16 @@ class JobMatcher:
             )
             return self._parse_response(response)
         except Exception as e:
-            log.error("match_failed", job_id=job.external_id, error=str(e))
+            log.error(
+                "match_failed",
+                job_id=job.external_id,
+                error=scrub_secrets(str(e)),
+            )
             return MatchScore(
-                score=0.5,
-                reasoning=f"Matching failed: {e}",
+                score=0.0,
+                reasoning="Matching failed; will retry on next run.",
                 red_flags=["match_error"],
+                error=True,
             )
 
     def _parse_response(self, response: str) -> MatchScore:
@@ -250,7 +258,8 @@ class JobMatcher:
         except (json.JSONDecodeError, ValueError) as e:
             log.warning("match_parse_error", error=str(e), response=text[:200])
             return MatchScore(
-                score=0.5,
+                score=0.0,
                 reasoning=f"Failed to parse AI response: {e}",
                 red_flags=["parse_error"],
+                error=True,
             )

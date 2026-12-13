@@ -7,8 +7,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, make_response, render_template, request
-from sqlalchemy import and_, func, or_, select
+from markupsafe import Markup
+from sqlalchemy import and_, case, func, or_, select
 
+from job_agent.dashboard.routes.actions import (
+    _get_profiles,
+    default_profile_name,
+    profiles_dir_display,
+)
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -17,8 +23,9 @@ from job_agent.db.models import (
     MatchResult,
     Platform,
 )
-from job_agent.db.repository import JobRepository
+from job_agent.db.repository import ApplicationRepository, JobRepository
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.json_helpers import parse_json_list
 from job_agent.utils.logging import get_logger
 
@@ -60,11 +67,69 @@ SKIP_FROM_STATUSES = frozenset(
         JobStatus.APPROVED,
     }
 )
+# API-source jobs have no automated applicator: while they sit in one of these
+# states the user applies by hand ("Mark applied" / "Not applying").
+MANUAL_PENDING_STATUSES = frozenset(
+    {JobStatus.QUEUED, JobStatus.APPROVED, JobStatus.AUTO_APPROVED}
+)
+MARK_APPLIED_FROM_STATUSES = frozenset(
+    {JobStatus.DISCOVERED, JobStatus.MATCHED} | MANUAL_PENDING_STATUSES
+)
 SORTS = {
     "score": "Best match",
     "newest": "Newest",
     "company": "Company A-Z",
 }
+
+
+def api_platforms() -> list[Platform]:
+    """Platforms fed by public APIs (no browser applicator)."""
+    return [p for p in Platform if is_api_platform(p.value)]
+
+
+def approved_apply_count(session) -> int:
+    """Approved jobs the apply step can actually submit (API jobs are skipped)."""
+    return _count(
+        session,
+        Job.status == JobStatus.APPROVED,
+        Job.platform.not_in(api_platforms()),
+    )
+
+
+def queue_counts(session) -> dict[str, int]:
+    """Single source of truth for the queue numbers shown everywhere.
+
+    ``queued``: jobs in the Queue (queued + approved + auto-approved), which is
+    the nav badge, the Jobs strip, the Overview card and the Queue header.
+    ``awaiting``: queued browser-platform jobs still needing a decision.
+    ``manual``: API-source jobs to apply by hand. ``approved``: ready to submit.
+    """
+    api = api_platforms()
+    queued_statuses = STATUS_GROUPS["queued"]
+    return {
+        "queued": _count(session, Job.status.in_(queued_statuses)),
+        "awaiting": _count(
+            session, Job.status == JobStatus.QUEUED, Job.platform.not_in(api)
+        ),
+        "manual": _count(
+            session, Job.status.in_(queued_statuses), Job.platform.in_(api)
+        ),
+        "approved": approved_apply_count(session),
+    }
+
+
+def platform_counts(session, status: str = "all") -> dict[str, int]:
+    """Jobs per platform within the given status view (matches the list shown)."""
+    stmt = select(Job.platform, func.count(Job.id))
+    statuses = STATUS_GROUPS.get(status) or []
+    if statuses:
+        stmt = stmt.where(Job.status.in_(statuses))
+    return {p.value: n for p, n in session.execute(stmt.group_by(Job.platform))}
+
+
+def is_manual_job(job) -> bool:
+    """API-source job awaiting a manual apply."""
+    return is_api_platform(job.platform.value) and job.status in MANUAL_PENDING_STATUSES
 
 
 def _valid_platform(value: str) -> bool:
@@ -101,7 +166,30 @@ def _sort_key(job: Job, sort: str):
     if sort == "newest":
         return 0
     match = job.match_result
-    return match.score if match and match.score is not None else -1.0
+    if match is None or match.score is None or _is_match_error(match):
+        return -1.0
+    return match.score
+
+
+_UNSCORED_FLAGS = ("match_error", "parse_error")
+
+
+def _is_match_error(match) -> bool:
+    flags = match.red_flags or ""
+    return any(f in flags for f in _UNSCORED_FLAGS)
+
+
+def _effective_score():
+    """Score as shown: legacy ``match_error``/``parse_error`` rows count as unscored (NULL)."""
+    # instr() is a case-sensitive literal substring test (no LIKE wildcards),
+    # matching ``_is_match_error``.
+    flagged = or_(
+        *(
+            func.instr(func.coalesce(MatchResult.red_flags, ""), f) > 0
+            for f in _UNSCORED_FLAGS
+        )
+    )
+    return case((flagged, None), else_=MatchResult.score)
 
 
 def _decode_cursor(raw: str | None):
@@ -138,7 +226,7 @@ def _query_jobs(
     if statuses:
         stmt = stmt.where(Job.status.in_(statuses))
     if f["min_score"]:
-        stmt = stmt.where(MatchResult.score >= f["min_score"] / 100)
+        stmt = stmt.where(_effective_score() >= f["min_score"] / 100)
     if f["bookmarked"]:
         stmt = stmt.where(Job.bookmarked.is_(True))
 
@@ -166,7 +254,7 @@ def _query_jobs(
                 )
             )
     else:
-        key = func.coalesce(MatchResult.score, -1.0)
+        key = func.coalesce(_effective_score(), -1.0)
         stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
         if cur:
             ck, cd, cid = cur
@@ -216,7 +304,7 @@ def _stats(session) -> dict:
     )
     return {
         "new_today": _count(session, Job.discovered_at >= today),
-        "queued": _count(session, Job.status.in_(STATUS_GROUPS["queued"])),
+        "queued": queue_counts(session)["queued"],
         "applied": _count(session, Job.status == JobStatus.APPLIED),
         "response_rate": round(confirmed / total_apps * 100) if total_apps else 0,
     }
@@ -236,7 +324,19 @@ def _timeago(dt: datetime | None) -> str:
         return f"{secs // 3600}h ago"
     if delta < timedelta(days=30):
         return f"{delta.days}d ago"
-    return dt.strftime("%b %d")
+    if delta < timedelta(days=365):
+        return f"{delta.days // 30}mo ago"
+    return f"{delta.days // 365}y ago"
+
+
+def _reltime(dt: datetime | None) -> Markup:
+    """Relative time in a <time> element; the absolute date shows on hover."""
+    if not dt:
+        return Markup('<span class="muted">-</span>')
+    absolute = dt.strftime("%b %d, %Y %H:%M") + " UTC"
+    return Markup('<time datetime="{}" title="{}">{}</time>').format(
+        dt.isoformat(), absolute, _timeago(dt)
+    )
 
 
 def _score_class(score: float | None) -> str:
@@ -256,6 +356,13 @@ PLATFORM_NAMES = {
     "ziprecruiter": "ZipRecruiter",
     "dice": "Dice",
     "wellfound": "Wellfound",
+    "greenhouse": "Greenhouse",
+    "lever": "Lever",
+    "ashby": "Ashby",
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "remoteok": "RemoteOK",
+    "weworkremotely": "We Work Remotely",
 }
 
 
@@ -277,7 +384,12 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.filters["platform_name"] = _platform_name
     state.app.jinja_env.tests["show_remote_tag"] = _show_remote_tag
     state.app.jinja_env.filters["timeago"] = _timeago
+    state.app.jinja_env.filters["reltime"] = _reltime
     state.app.jinja_env.filters["score_class"] = _score_class
+    state.app.jinja_env.tests["api_job"] = lambda job: is_api_platform(
+        job.platform.value
+    )
+    state.app.jinja_env.tests["manual_job"] = is_manual_job
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
@@ -297,7 +409,10 @@ def index():
             "platforms": list(Platform),
             "status_labels": STATUS_LABELS,
             "sorts": SORTS,
+            "score_options": sorted({0, 60, 70, 80, 90, f["min_score"]}),
             "visible_statuses": [s.value for s in STATUS_GROUPS[f["status"]]],
+            "platform_counts": platform_counts(session, f["status"]),
+            "has_any_jobs": _count(session) > 0,
         }
         target = request.headers.get("HX-Target")
         if request.headers.get("HX-Request") and target in (
@@ -305,8 +420,13 @@ def index():
             "feed-more",
         ):
             tpl = "feed/_items.html" if after else "feed/_results.html"
+            ctx["oob_chips"] = not after
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
+        ctx["approved_count"] = approved_apply_count(session)
+        ctx["profiles"] = _get_profiles()
+        ctx["profiles_dir"] = profiles_dir_display()
+        ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
         return render_template("feed/index.html", **ctx)
     finally:
         session.close()
@@ -321,8 +441,39 @@ def stats():
         session.close()
 
 
-def _toast(resp, message: str, kind: str = "success", refresh_stats: bool = True):
+@bp.route("/feed/nav-badge")
+def nav_badge():
+    """Sidebar Jobs badge; refreshed live when counts change."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        return render_template(
+            "_nav_badge.html", nav_count=queue_counts(session)["queued"]
+        )
+    finally:
+        session.close()
+
+
+@bp.route("/feed/approved-action")
+def approved_action():
+    """Header 'Apply approved (N)' button; refreshed when stats change."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        count = approved_apply_count(session)
+        return render_template("feed/_apply_approved.html", approved_count=count)
+    finally:
+        session.close()
+
+
+def _toast(
+    resp,
+    message: str,
+    kind: str = "success",
+    refresh_stats: bool = True,
+    undo: dict | None = None,
+):
     payload: dict = {"toast": {"message": message, "kind": kind}}
+    if undo:
+        payload["toast"]["undo"] = undo
     if refresh_stats:
         payload["feedstats"] = True
     resp.headers["HX-Trigger"] = json.dumps(payload)
@@ -334,6 +485,7 @@ def _set_status(
     status: JobStatus,
     verb: str,
     allowed_from: frozenset[JobStatus] | None = None,
+    on_success=None,
 ):
     session = get_session(current_app.config["SETTINGS"])
     try:
@@ -341,12 +493,16 @@ def _set_status(
         job = repo.get_by_id(job_id)
         if job is None:
             return _toast(make_response("", 404), "Job not found", "danger", False)
+        previous = job.status
         if allowed_from is None:
             repo.update_status(job_id, status)
             ok = True
         else:
             # Atomic compare-and-set so we never race the apply worker.
-            ok = repo.transition_status(job_id, status, allowed_from)
+            # Only from the status we just read, so the undo data stays accurate.
+            ok = repo.transition_status(
+                job_id, status, allowed_from & frozenset({previous})
+            )
         if not ok:
             session.rollback()
             session.refresh(job)
@@ -355,8 +511,21 @@ def _set_status(
                 f"No longer actionable ({job.status.value})",
                 "warning",
             )
+        if on_success is not None:
+            on_success(session, job)
         session.commit()
-        return _toast(make_response("", 200), f"{verb}: {job.title} at {job.company}")
+        undo = None
+        if allowed_from is not None and previous != status:
+            undo = {
+                "url": f"/feed/{job_id}/undo",
+                "status": previous.value,
+                "from": status.value,
+            }
+        return _toast(
+            make_response("", 200),
+            f"{verb}: {job.title} at {job.company}",
+            undo=undo,
+        )
     except Exception as e:  # pragma: no cover - defensive
         session.rollback()
         log.warning("feed_action_failed", job_id=job_id, error=str(e))
@@ -367,15 +536,149 @@ def _set_status(
 
 @bp.route("/feed/<int:job_id>/apply", methods=["POST"])
 def apply(job_id: int):
-    """Approve a job; the apply step picks up approved jobs."""
+    """Approve a job; the apply step picks up approved jobs.
+
+    API-source jobs have no automated applicator, so the UI opens the original
+    posting for a manual apply and the job is kept as QUEUED (never APPROVED,
+    which would strand it).
+    """
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        is_api = job is not None and is_api_platform(job.platform.value)
+    finally:
+        session.close()
+    if is_api:
+        return _set_status(
+            job_id,
+            JobStatus.QUEUED,
+            "Opened for manual apply",
+            APPLY_FROM_STATUSES,
+        )
     return _set_status(
         job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
     )
 
 
+@bp.route("/feed/<int:job_id>/mark-applied", methods=["POST"])
+def mark_applied(job_id: int):
+    """Record a manual apply for an API-source job (with undo)."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        if job is not None and not is_api_platform(job.platform.value):
+            return _toast(
+                make_response("", 400),
+                "Only API-source jobs are applied manually",
+                "danger",
+                False,
+            )
+    finally:
+        session.close()
+    return _set_status(
+        job_id,
+        JobStatus.APPLIED,
+        "Marked applied",
+        MARK_APPLIED_FROM_STATUSES,
+        on_success=_record_manual_application,
+    )
+
+
+def _record_manual_application(session, job: Job) -> None:
+    """Create the Application row a real apply would, so the job shows up on
+    the Applications page. Idempotent: an existing record is left untouched."""
+    app_repo = ApplicationRepository(session)
+    if app_repo.get_by_job_id(job.id) is None:
+        app_repo.create(
+            job_id=job.id,
+            status=ApplicationStatus.SUBMITTED,
+            applied_at=datetime.now(timezone.utc),
+        )
+
+
+def _is_manual_application(app) -> bool:
+    # Manual records carry no generated artefacts or errors (API-source jobs
+    # have no automated applicator, so a real apply never produces this shape).
+    return (
+        app.status == ApplicationStatus.SUBMITTED
+        and not app.resume_path
+        and not app.cover_letter_path
+        and not app.screenshot_path
+        and not app.error_message
+    )
+
+
+@bp.route("/feed/<int:job_id>/card")
+def card(job_id: int):
+    """One rendered job card (used to refresh a card in place after an action)."""
+    status = request.args.get("status", "review")
+    if status not in STATUS_GROUPS:
+        status = "review"
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        if job is None:
+            return "", 404
+        return render_template(
+            "feed/_card.html",
+            job=job,
+            f={"status": status, "bookmarked": request.args.get("bookmarked") == "1"},
+            visible_statuses=[s.value for s in STATUS_GROUPS[status]],
+        )
+    finally:
+        session.close()
+
+
 @bp.route("/feed/<int:job_id>/skip", methods=["POST"])
 def skip(job_id: int):
     return _set_status(job_id, JobStatus.SKIPPED, "Skipped", SKIP_FROM_STATUSES)
+
+
+# States an undo may restore to / from (the two feed actions and their sources).
+UNDO_FROM_STATUSES = frozenset(
+    {JobStatus.APPROVED, JobStatus.SKIPPED, JobStatus.QUEUED, JobStatus.APPLIED}
+)
+
+
+@bp.route("/feed/<int:job_id>/undo", methods=["POST"])
+def undo(job_id: int):
+    """Restore the status a job had before Apply/Skip.
+
+    Uses the atomic compare-and-set helper so it only succeeds while the job is
+    still in the state the action put it in (never clobbers a later change).
+    """
+    try:
+        previous = JobStatus(request.form.get("status", ""))
+        current = JobStatus(request.form.get("from", ""))
+    except ValueError:
+        return _toast(make_response("", 400), "Cannot undo", "danger", False)
+    if current not in UNDO_FROM_STATUSES or previous not in SKIP_FROM_STATUSES:
+        return _toast(make_response("", 400), "Cannot undo", "danger", False)
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        repo = JobRepository(session)
+        if current == JobStatus.APPLIED:
+            # Only a manual "Mark applied" may be undone; never a real application.
+            job = repo.get_by_id(job_id)
+            if job is None or not is_api_platform(job.platform.value):
+                return _toast(make_response("", 400), "Cannot undo", "danger", False)
+        ok = repo.transition_status(job_id, previous, frozenset({current}))
+        if not ok:
+            session.rollback()
+            return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        if current == JobStatus.APPLIED:
+            app_repo = ApplicationRepository(session)
+            app = app_repo.get_by_job_id(job_id)
+            if app is not None and _is_manual_application(app):
+                session.delete(app)
+        session.commit()
+        return _toast(make_response("", 200), "Undone")
+    except Exception as e:  # pragma: no cover - defensive
+        session.rollback()
+        log.warning("feed_undo_failed", job_id=job_id, error=str(e))
+        return _toast(make_response("", 500), "Undo failed", "danger", False)
+    finally:
+        session.close()
 
 
 @bp.route("/feed/<int:job_id>/save", methods=["POST"])

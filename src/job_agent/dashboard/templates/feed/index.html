@@ -1,28 +1,41 @@
 {% extends "base.html" %}
+{% from "feed/_macros.html" import chip_count %}
 {% block title %}Jobs - Job Agent{% endblock %}
 
 {% block content %}
 <div class="feed-head">
     <div>
         <h2 class="feed-title">Jobs</h2>
-        <p class="feed-sub">Ranked by match. Review, then apply or skip.</p>
+        <p class="feed-sub">Ranked by match. Approve or skip, then apply the approved jobs.</p>
     </div>
     <div class="feed-run">
         <div id="action-status" class="run-status" aria-live="polite"></div>
+        {% if profiles %}
+        <label class="sr-only" for="run-profile">Profile</label>
+        <select id="run-profile" name="profile" class="run-profile" title="Profile used for discovery">
+            {% for name in profiles %}
+            <option value="{{ name }}" {{ 'selected' if name == default_profile }}>{{ name[:-5] if name.endswith('.yaml') else name }}</option>
+            {% endfor %}
+        </select>
+        {% else %}
+        <p class="run-note" role="note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> No profile found in <code>{{ profiles_dir }}</code>. Copy <code>example.yaml</code> to <code>&lt;name&gt;.yaml</code> to enable discovery.</p>
+        {% endif %}
+        <div id="apply-approved-wrap" hx-get="/feed/approved-action" hx-trigger="feedstats from:body" hx-swap="innerHTML">
+            {% include "feed/_apply_approved.html" %}
+        </div>
         <button type="button" class="btn btn-primary" id="run-discovery"
                 hx-post="/actions/discover-only"
+                hx-include="#run-profile"
                 hx-target="#action-status"
                 hx-swap="outerHTML"
-                hx-disabled-elt="this">
+                hx-disabled-elt="this"{% if not profiles %} disabled title="No profile found"{% endif %}>
             <i class="bi bi-lightning-charge-fill"></i> Run discovery now
         </button>
     </div>
 </div>
 
-<section class="stat-strip" id="stat-strip" aria-label="Summary"
-         hx-get="/feed/stats" hx-trigger="feedstats from:body" hx-swap="innerHTML">
-    {% include "feed/_stats.html" %}
-</section>
+<p class="summary" id="stat-strip" aria-label="Summary"
+   hx-get="/feed/stats" hx-trigger="feedstats from:body" hx-swap="innerHTML">{% include "feed/_stats.html" %}</p>
 
 <form id="filters" class="filters" role="search" method="get" action="/"
       hx-get="/" hx-target="#feed-results" hx-push-url="true" hx-swap="innerHTML"
@@ -33,6 +46,10 @@
             <i class="bi bi-search" aria-hidden="true"></i>
             <input id="f-q" type="search" name="q" value="{{ f.q }}" placeholder="Search title, company, location  ( / )" autocomplete="off">
         </div>
+        <button type="button" class="btn btn-ghost btn-sm filters-toggle" id="filters-toggle" aria-expanded="false" aria-controls="filters">
+            <i class="bi bi-sliders" aria-hidden="true"></i> Filters{% if f.platforms or f.bookmarked or f.min_score or f.status != "review" or f.sort != "score" %} <span class="tag tag-status">On</span>{% endif %}
+        </button>
+        <div class="filter-extra">
         <div class="field">
             <label for="f-status">Status</label>
             <select id="f-status" name="status">
@@ -49,19 +66,25 @@
                 {% endfor %}
             </select>
         </div>
-        <div class="field field-score">
-            <label for="f-score">Min match <output id="f-score-out">{{ f.min_score }}%</output></label>
-            <input id="f-score" type="range" name="min_score" min="0" max="100" step="5" value="{{ f.min_score }}"
-                   oninput="document.getElementById('f-score-out').textContent=this.value+'%'">
+        <div class="field">
+            <label for="f-score">Match</label>
+            <select id="f-score" name="min_score">
+                {% for v in score_options %}
+                <option value="{{ v }}" {{ 'selected' if f.min_score == v }}>{{ 'Any score' if v == 0 else (v ~ '% and up') }}</option>
+                {% endfor %}
+            </select>
+        </div>
         </div>
     </div>
-    <div class="filter-row">
-        <fieldset class="chips">
+    <div class="filter-row filter-extra-row">
+        <fieldset class="chips" data-roving aria-describedby="chips-hint">
             <legend class="sr-only">Platforms</legend>
+            <span id="chips-hint" class="sr-only">Use the arrow keys to move between platforms and Space to toggle one.</span>
             {% for p in platforms %}
+            {% set n = platform_counts.get(p.value, 0) %}
             <label class="chip">
                 <input type="checkbox" name="platform" value="{{ p.value }}" {{ 'checked' if p.value in f.platforms }}>
-                <span>{{ p|platform_name }}</span>
+                <span>{{ p|platform_name }} {{ chip_count(p, n) }}</span>
             </label>
             {% endfor %}
             <label class="chip chip-saved">
@@ -77,13 +100,9 @@
     {% include "feed/_results.html" %}
 </div>
 
-<aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-label="Job details" aria-hidden="true" tabindex="-1">
-    <button class="icon-btn drawer-close" id="drawer-close" aria-label="Close details"><i class="bi bi-x-lg"></i></button>
-    <div id="drawer-body" class="drawer-body"></div>
-</aside>
-<div class="drawer-scrim" id="drawer-scrim"></div>
+{% include "feed/_drawer.html" %}
 
 <div class="shortcuts" aria-label="Keyboard shortcuts">
-    <kbd>j</kbd><kbd>k</kbd> move <kbd>a</kbd> apply <kbd>s</kbd> skip <kbd>o</kbd> open <kbd>Enter</kbd> details <kbd>/</kbd> search
+    <kbd>j</kbd><kbd>k</kbd> move <kbd>a</kbd> approve <kbd>s</kbd> skip <kbd>b</kbd> save <kbd>o</kbd> open <kbd>Enter</kbd> details <kbd>/</kbd> search
 </div>
 {% endblock %}

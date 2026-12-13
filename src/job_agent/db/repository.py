@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -46,19 +47,43 @@ class JobRepository:
         return self.get_by_external_id(external_id, platform) is not None
 
     def list_by_status(
-        self, status: JobStatus, limit: int = 100, offset: int = 0
+        self,
+        status: JobStatus,
+        limit: int = 100,
+        offset: int = 0,
+        exclude_platforms: Iterable[Platform] | None = None,
     ) -> list[Job]:
-        stmt = (
-            select(Job)
-            .where(Job.status == status)
-            .order_by(Job.discovered_at.desc())
-            .limit(limit)
-            .offset(offset)
-        )
+        stmt = select(Job).where(Job.status == status)
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)
+
+    def _filtered(
+        self,
+        stmt,
+        platform: Platform | None,
+        status: JobStatus | None,
+        bookmarked: bool | None,
+        score_min: float | None,
+        score_max: float | None,
+    ):
+        if platform:
+            stmt = stmt.where(Job.platform == platform)
+        if status:
+            stmt = stmt.where(Job.status == status)
+        if bookmarked is not None:
+            stmt = stmt.where(Job.bookmarked == bookmarked)
+        if score_min is not None or score_max is not None:
+            stmt = stmt.join(MatchResult, MatchResult.job_id == Job.id)
+            if score_min is not None:
+                stmt = stmt.where(MatchResult.score >= score_min)
+            if score_max is not None:
+                stmt = stmt.where(MatchResult.score <= score_max)
+        return stmt
 
     def list_all(
         self,
@@ -67,16 +92,36 @@ class JobRepository:
         bookmarked: bool | None = None,
         limit: int = 100,
         offset: int = 0,
+        score_min: float | None = None,
+        score_max: float | None = None,
     ) -> list[Job]:
-        stmt = select(Job)
-        if platform:
-            stmt = stmt.where(Job.platform == platform)
-        if status:
-            stmt = stmt.where(Job.status == status)
-        if bookmarked is not None:
-            stmt = stmt.where(Job.bookmarked == bookmarked)
-        stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
+        stmt = self._filtered(
+            select(Job), platform, status, bookmarked, score_min, score_max
+        )
+        stmt = (
+            stmt.order_by(Job.discovered_at.desc(), Job.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         return list(self.session.scalars(stmt).all())
+
+    def count_all(
+        self,
+        platform: Platform | None = None,
+        status: JobStatus | None = None,
+        bookmarked: bool | None = None,
+        score_min: float | None = None,
+        score_max: float | None = None,
+    ) -> int:
+        stmt = self._filtered(
+            select(func.count(Job.id)),
+            platform,
+            status,
+            bookmarked,
+            score_min,
+            score_max,
+        )
+        return self.session.scalar(stmt) or 0
 
     def update_status(self, job_id: int, status: JobStatus) -> Job | None:
         job = self.get_by_id(job_id)
@@ -199,13 +244,27 @@ class ApplicationRepository:
         return app
 
     def list_all(
-        self, status: ApplicationStatus | None = None, limit: int = 100
+        self,
+        status: ApplicationStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
     ) -> list[Application]:
         stmt = select(Application)
         if status:
             stmt = stmt.where(Application.status == status)
-        stmt = stmt.order_by(Application.created_at.desc()).limit(limit)
+        stmt = (
+            stmt.order_by(Application.created_at.desc(), Application.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         return list(self.session.scalars(stmt).all())
+
+    def count_by_status(self) -> dict[str, int]:
+        """Real totals per status (no row cap)."""
+        stmt = select(Application.status, func.count(Application.id)).group_by(
+            Application.status
+        )
+        return {st.value: n for st, n in self.session.execute(stmt)}
 
     def list_needing_followup(self, days: int = 7) -> list[Application]:
         """Return submitted applications with no response after N days."""
@@ -378,6 +437,27 @@ class AgentRunRepository:
                 setattr(run, key, value)
             self.session.flush()
         return run
+
+    def mark_orphaned_running(self, older_than: timedelta | None = None) -> int:
+        """Mark RUNNING runs left behind by a killed process as FAILED.
+
+        ``older_than`` spares recent runs that another live process may own.
+        """
+        stmt = update(AgentRun).where(AgentRun.status == RunStatus.RUNNING)
+        if older_than is not None:
+            cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - older_than
+            stmt = stmt.where(AgentRun.started_at < cutoff)
+        result = self.session.execute(
+            stmt.values(
+                status=RunStatus.FAILED,
+                # The real end time is unknown. Using "now" would stretch the run
+                # over however long the process stayed down (months, in practice).
+                finished_at=AgentRun.started_at,
+                error_message="Interrupted: process stopped before the run finished",
+            ).execution_options(synchronize_session=False)
+        )
+        self.session.flush()
+        return result.rowcount or 0
 
     def get_latest(self, limit: int = 10) -> list[AgentRun]:
         stmt = select(AgentRun).order_by(AgentRun.started_at.desc()).limit(limit)

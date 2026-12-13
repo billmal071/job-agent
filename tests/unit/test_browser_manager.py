@@ -117,6 +117,7 @@ class TestStartCamoufox:
         s.browser.use_camoufox = True
 
         mgr = BrowserManager(s)
+        mgr._camoufox_cached = MagicMock(return_value=True)
         mgr._start_camoufox = MagicMock()
         mgr.start()
 

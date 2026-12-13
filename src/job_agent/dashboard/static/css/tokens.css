@@ -1,0 +1,179 @@
+/* ============================================================
+   Design tokens: palette, type, spacing, motion.
+   Direction: "desk ledger". A calm paper-and-ink workspace with a
+   serif voice for titles (the thing you read) and a grotesque for
+   everything you operate. One accent (ultramarine ink). Green,
+   amber and red are reserved for meaning (score bands, status).
+   Every text/background pair is checked in
+   tests/unit/test_design_tokens.py (WCAG AA, light and dark).
+   Fonts are self-hosted: no third-party requests.
+   ============================================================ */
+
+@font-face {
+  font-family: "Newsreader"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("../vendor/fonts/newsreader-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Newsreader"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url("../vendor/fonts/newsreader-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Hanken Grotesk"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("../vendor/fonts/hanken-grotesk-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Hanken Grotesk"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("../vendor/fonts/hanken-grotesk-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Hanken Grotesk"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url("../vendor/fonts/hanken-grotesk-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Hanken Grotesk"; font-style: normal; font-weight: 700; font-display: swap;
+  src: url("../vendor/fonts/hanken-grotesk-latin-700-normal.woff2") format("woff2");
+}
+
+:root {
+  /* Type */
+  --font-display: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-body: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* Type scale (html is 15px; nothing smaller than 0.8rem = 12px) */
+  --fs-xs: 0.8rem;
+  --fs-sm: 0.875rem;
+  --fs-base: 1rem;
+  --fs-md: 1.125rem;
+  --fs-lg: 1.375rem;
+  --fs-xl: 1.75rem;
+
+  /* Spacing scale (4px base) */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.5rem;
+  --sp-6: 2rem;
+  --sp-7: 3rem;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 50%;
+  --sidebar-width: 244px;
+
+  /* Targets: 32px on desktop, 44px on touch (see @media pointer) */
+  --target: 32px;
+
+  /* Motion */
+  --transition-fast: 120ms ease;
+  --transition-base: 220ms ease;
+}
+
+@media (pointer: coarse) {
+  :root { --target: 44px; }
+}
+
+/* ---------- Light (default when data-theme is light) ---------- */
+:root,
+[data-theme="light"] {
+  --bg-page: #f3f4f8;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8f9fc;
+  --bg-input: #f7f8fb;
+  --bg-elevated: #eef0f5;
+  --border-color: #d9dee8;
+  --border-hover: #7f8aa3; /* control outlines: >= 3:1 (WCAG 1.4.11) */
+
+  --text-primary: #141827;
+  --text-secondary: #444d63;
+  --text-muted: #5a6479;
+  --text-inverse: #ffffff;
+
+  --accent: #3447c4;
+  --accent-hover: #2a3aa8;
+  --accent-fg: #ffffff;
+  --accent-text: #3447c4;
+  --accent-soft: #e8ebfb;
+
+  --ok-text: #166534;   --ok-bg: #e3f4ea;
+  --warn-text: #92400e; --warn-bg: #fcefd9;
+  --bad-text: #b91c1c;  --bad-bg: #fbe6e6;
+
+  --score-high: #15803d;
+  --score-mid: #a8530a;
+  --score-low: #b91c1c;
+  --score-none: #5a6479;
+
+  --shadow-card: 0 1px 2px rgba(20, 24, 39, 0.05);
+  --shadow-card-hover: 0 6px 18px rgba(20, 24, 39, 0.10);
+  --focus-ring: 0 0 0 3px rgba(52, 71, 196, 0.45);
+  --scrim: rgba(20, 24, 39, 0.45);
+}
+
+/* ---------- Dark ---------- */
+[data-theme="dark"] {
+  --bg-page: #0e1119;
+  --bg-card: #171b27;
+  --bg-card-hover: #1d2232;
+  --bg-input: #12151f;
+  --bg-elevated: #212636;
+  --border-color: #2c3245;
+  --border-hover: #6a7391;
+
+  --text-primary: #eef0f7;
+  --text-secondary: #b4bbcd;
+  --text-muted: #8d96ab;
+  --text-inverse: #0e1119;
+
+  --accent: #5063e8;
+  --accent-hover: #4253d6;
+  --accent-fg: #ffffff;
+  --accent-text: #9dabff;
+  --accent-soft: #232a52;
+
+  --ok-text: #5fd08a;   --ok-bg: #14301f;
+  --warn-text: #f2b24c; --warn-bg: #34260f;
+  --bad-text: #ff8a8a;  --bad-bg: #3a1717;
+
+  --score-high: #5fd08a;
+  --score-mid: #f2b24c;
+  --score-low: #ff8a8a;
+  --score-none: #8d96ab;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --focus-ring: 0 0 0 3px rgba(157, 171, 255, 0.6);
+  --scrim: rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- Sidebar: ink in both themes ---------- */
+.sidebar,
+.topbar {
+  --sb-bg: #141a33;
+  --sb-text: #eef0fa;
+  --sb-text-secondary: #c3c9e0;
+  --sb-text-muted: #a0a9c8;
+  --sb-border: #2a3154;
+  --sb-hover: #1e2647;
+  --sb-active-bg: #2b3566;
+  --sb-active-text: #ffffff;
+  --sb-accent: #5063e8;
+}
+
+/* Aliases kept for older templates */
+:root,
+[data-theme="light"],
+[data-theme="dark"] {
+  --bg-primary: var(--bg-card);
+  --bg-secondary: var(--bg-elevated);
+  --bg-sidebar: #141a33;
+  --bg-icon: var(--accent-soft);
+  --border-subtle: var(--border-color);
+  --danger: var(--bad-text);
+  --active-bg: var(--accent-soft);
+  --active-border: var(--accent);
+}

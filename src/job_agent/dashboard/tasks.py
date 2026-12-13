@@ -30,6 +30,9 @@ class TaskInfo:
     progress: dict = field(default_factory=dict)
 
 
+_current = threading.local()
+
+
 class TaskRunner:
     """Simple in-memory task tracker that runs functions in background threads."""
 
@@ -39,6 +42,22 @@ class TaskRunner:
 
     def run(self, name: str, fn: Callable, *args: Any, **kwargs: Any) -> str:
         """Start a function in a background thread. Returns a task_id."""
+        return self._start(name, fn, args, kwargs, exclusive=False)[0]
+
+    def run_exclusive(
+        self, name: str, fn: Callable, *args: Any, **kwargs: Any
+    ) -> tuple[str, bool]:
+        """Start ``fn`` unless a task with this name is already running.
+
+        The check and the registration happen under one lock, so concurrent
+        requests cannot both start. Returns (task_id, started); when not
+        started, task_id is the already-running task.
+        """
+        return self._start(name, fn, args, kwargs, exclusive=True)
+
+    def _start(
+        self, name: str, fn: Callable, args: tuple, kwargs: dict, exclusive: bool
+    ) -> tuple[str, bool]:
         task_id = uuid.uuid4().hex[:12]
         info = TaskInfo(
             task_id=task_id,
@@ -47,15 +66,34 @@ class TaskRunner:
             started_at=datetime.now(timezone.utc),
         )
         with self._lock:
+            if exclusive:
+                for t in self._tasks.values():
+                    if t.name == name and t.status == TaskStatus.RUNNING:
+                        return t.task_id, False
             self._tasks[task_id] = info
 
         thread = threading.Thread(
             target=self._execute, args=(task_id, fn, args, kwargs), daemon=True
         )
         thread.start()
-        return task_id
+        return task_id, True
+
+    def is_running(self, name: str) -> bool:
+        """True if a task with this name is still running."""
+        with self._lock:
+            return any(
+                t.name == name and t.status == TaskStatus.RUNNING
+                for t in self._tasks.values()
+            )
+
+    def report(self, data: dict) -> None:
+        """Update progress for the task running on the calling thread (no-op elsewhere)."""
+        task_id = getattr(_current, "task_id", None)
+        if task_id:
+            self.update_progress(task_id, data)
 
     def _execute(self, task_id: str, fn: Callable, args: tuple, kwargs: dict) -> None:
+        _current.task_id = task_id
         try:
             result = fn(*args, **kwargs)
             with self._lock:
@@ -73,6 +111,8 @@ class TaskRunner:
                 task.status = TaskStatus.FAILED
                 task.error = str(exc)
                 task.finished_at = datetime.now(timezone.utc)
+        finally:
+            _current.task_id = None
 
     def cancel(self, task_id: str) -> bool:
         """Signal cancellation for a running task."""

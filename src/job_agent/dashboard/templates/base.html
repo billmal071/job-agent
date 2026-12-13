@@ -5,20 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Job Agent{% endblock %}</title>
 
-    <!-- Fonts: DM Sans (body/display), JetBrains Mono (data) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800;1,9..40,400&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='favicon-32.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
+    <meta name="theme-color" content="#f3f4f8" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0e1119" media="(prefers-color-scheme: dark)">
 
-    <!-- Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/bootstrap-icons.css" rel="stylesheet">
-
-    <!-- HTMX -->
-    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-
-    <!-- Custom Dashboard CSS -->
+    <!-- Everything is self-hosted: fonts, icons and htmx make no third-party requests. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='vendor/fonts/hanken-grotesk-latin-400-normal.woff2') }}">
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='vendor/fonts/newsreader-latin-600-normal.woff2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/feed.css') }}">
+    <script src="{{ url_for('static', filename='vendor/htmx.min.js') }}"></script>
 
     <!-- Restore theme preference before paint -->
     <script>
@@ -43,46 +43,49 @@
         <nav class="sidebar" id="sidebar" aria-label="Main">
             <div class="sidebar-brand">
                 <div class="sidebar-brand-row">
-                    <div class="brand-logo"><i class="bi bi-cpu"></i></div>
+                    <div class="brand-logo" aria-hidden="true"><i class="bi bi-cpu"></i></div>
                     <div class="brand-text">
                         <h1>Job Agent</h1>
-                        <div class="brand-sub">Autonomous Pipeline</div>
+                        <div class="brand-sub">Autonomous job search</div>
                     </div>
                 </div>
             </div>
 
             <div class="sidebar-nav" aria-label="Primary">
-                {% set p = request.path %}
+                {% set ep = request.endpoint or '' %}
+                {% set sec = ep.split('.')[0] %}
+                {% macro cur(active, exact) %}{% if active %} aria-current="{{ 'page' if exact else 'true' }}"{% endif %}{% endmacro %}
+                {% set on_jobs = ep == 'feed.index' or ep == 'jobs.detail' %}
+                {% set on_apps = sec == 'applications' %}
                 <ul>
                     <li class="nav-item">
-                        <a class="nav-link {% if p == '/' or p.startswith('/queue') or p.startswith('/jobs') %}active{% endif %}" href="/" {% if p == '/' %}aria-current="page"{% endif %}>
+                        <a class="nav-link {% if on_jobs %}active{% endif %}" href="/"{{ cur(on_jobs, ep == 'feed.index') }}>
                             <span class="nav-icon"><i class="bi bi-stars"></i></span>
                             Jobs
-                            {% if queue_count is defined and queue_count > 0 %}
-                            <span class="nav-badge">{{ queue_count }}</span>
-                            {% endif %}
+                            {% set nav_count = nav_queue_count() %}
+                            <span class="nav-badge-wrap" hx-get="/feed/nav-badge" hx-trigger="feedstats from:body" hx-swap="innerHTML">{% include "_nav_badge.html" %}</span>
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if p.startswith('/applications') or p.startswith('/outreach') %}active{% endif %}" href="/applications">
+                        <a class="nav-link {% if on_apps %}active{% endif %}" href="/applications"{{ cur(on_apps, on_apps) }}>
                             <span class="nav-icon"><i class="bi bi-send-fill"></i></span>
                             Applications
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if p.startswith('/runs') %}active{% endif %}" href="/runs">
+                        <a class="nav-link {% if sec == 'runs' %}active{% endif %}" href="/runs"{{ cur(sec == 'runs', ep == 'runs.index') }}>
                             <span class="nav-icon"><i class="bi bi-clock-history"></i></span>
                             Runs
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if p.startswith('/analytics') or p.startswith('/overview') %}active{% endif %}" href="/analytics">
+                        <a class="nav-link {% if sec == 'analytics' %}active{% endif %}" href="/analytics"{{ cur(sec == 'analytics', sec == 'analytics') }}>
                             <span class="nav-icon"><i class="bi bi-graph-up"></i></span>
                             Analytics
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if p.startswith('/settings') %}active{% endif %}" href="/settings">
+                        <a class="nav-link {% if sec == 'settings_page' %}active{% endif %}" href="/settings"{{ cur(sec == 'settings_page', sec == 'settings_page') }}>
                             <span class="nav-icon"><i class="bi bi-gear-fill"></i></span>
                             Settings
                         </a>
@@ -91,10 +94,10 @@
 
                 <div class="nav-section-label">More</div>
                 <ul class="nav-more">
-                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/queue') %}active{% endif %}" href="/queue"><span class="nav-icon"><i class="bi bi-inbox"></i></span>Review queue</a></li>
-                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/jobs') %}active{% endif %}" href="/jobs"><span class="nav-icon"><i class="bi bi-table"></i></span>All jobs (table)</a></li>
-                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/outreach') %}active{% endif %}" href="/outreach"><span class="nav-icon"><i class="bi bi-people"></i></span>Outreach</a></li>
-                    <li class="nav-item"><a class="nav-link nav-link-sub {% if p.startswith('/overview') %}active{% endif %}" href="/overview"><span class="nav-icon"><i class="bi bi-grid-1x2"></i></span>Overview</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if sec == 'queue' %}active{% endif %}" href="/queue"{{ cur(sec == 'queue', sec == 'queue') }}><span class="nav-icon"><i class="bi bi-inbox"></i></span>Review queue</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if ep == 'jobs.index' %}active{% endif %}" href="/jobs"{{ cur(ep == 'jobs.index', ep == 'jobs.index') }}><span class="nav-icon"><i class="bi bi-table"></i></span>All jobs (table)</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if sec == 'outreach' %}active{% endif %}" href="/outreach"{{ cur(sec == 'outreach', sec == 'outreach') }}><span class="nav-icon"><i class="bi bi-people"></i></span>Outreach</a></li>
+                    <li class="nav-item"><a class="nav-link nav-link-sub {% if sec == 'overview' %}active{% endif %}" href="/overview"{{ cur(sec == 'overview', sec == 'overview') }}><span class="nav-icon"><i class="bi bi-grid-1x2"></i></span>Overview</a></li>
                 </ul>
             </div>
 

@@ -29,6 +29,7 @@ class OrchestratorEngine:
         *,
         skip_activity_check: bool = False,
         discover_only: bool = False,
+        on_progress=None,
     ) -> dict[str, int]:
         """Run the pipeline once."""
         session = get_session(self.settings)
@@ -68,7 +69,11 @@ class OrchestratorEngine:
                     }
 
             stats = run_pipeline(
-                self.settings, profile_path, platform, discover_only=discover_only
+                self.settings,
+                profile_path,
+                platform,
+                discover_only=discover_only,
+                on_progress=on_progress,
             )
 
             run_repo.finish(

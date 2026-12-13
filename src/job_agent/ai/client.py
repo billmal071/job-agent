@@ -5,13 +5,16 @@ Supports: Anthropic Claude, Google Gemini, Groq, OpenRouter, Ollama (local).
 
 from __future__ import annotations
 
+import random
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 from typing import Any
 
 import httpx
 
 from job_agent.config import Settings
-from job_agent.utils.logging import get_logger
+from job_agent.utils.logging import get_logger, register_secrets, scrub_secrets
 
 log = get_logger(__name__)
 
@@ -25,7 +28,7 @@ PROVIDER_OLLAMA = "ollama"
 # Default models per provider
 DEFAULT_MODELS = {
     PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
-    PROVIDER_GEMINI: "gemini-2.0-flash",
+    PROVIDER_GEMINI: "gemini-flash-latest",  # overridden by settings.gemini_model
     PROVIDER_GROQ: "llama-3.3-70b-versatile",
     PROVIDER_OPENROUTER: "google/gemini-2.0-flash-exp:free",
     PROVIDER_OLLAMA: "llama3.1",
@@ -38,6 +41,10 @@ API_URLS = {
     PROVIDER_OPENROUTER: "https://openrouter.ai/api/v1",
     PROVIDER_OLLAMA: "http://localhost:11434",  # overridden by settings.ollama_url
 }
+
+
+# Upper bound on a single rate-limit sleep; honours a provider's Retry-After.
+MAX_RETRY_AFTER = 300.0
 
 
 class AIClient:
@@ -56,8 +63,17 @@ class AIClient:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.provider = settings.ai_provider
-        self.model = settings.matching.model or DEFAULT_MODELS.get(
-            self.provider, DEFAULT_MODELS[PROVIDER_GEMINI]
+        default_model = (
+            settings.gemini_model
+            if self.provider == PROVIDER_GEMINI
+            else DEFAULT_MODELS.get(self.provider, DEFAULT_MODELS[PROVIDER_GEMINI])
+        )
+        self.model = settings.matching.model or default_model
+        register_secrets(
+            settings.gemini_api_key,
+            settings.groq_api_key,
+            settings.openrouter_api_key,
+            settings.anthropic_api_key,
         )
         self._http = httpx.Client(timeout=60)
         self._last_call_time: float = 0
@@ -69,7 +85,7 @@ class AIClient:
 
         # Guard against model-provider mismatch
         if "claude" in self.model.lower() and self.provider != PROVIDER_ANTHROPIC:
-            default = DEFAULT_MODELS.get(self.provider, DEFAULT_MODELS[PROVIDER_GEMINI])
+            default = default_model
             log.warning(
                 "model_provider_mismatch",
                 model=self.model,
@@ -124,7 +140,7 @@ class AIClient:
         self._fallback_model: str | None = None
         if self.provider == PROVIDER_GROQ and settings.gemini_api_key:
             self._fallback_provider = PROVIDER_GEMINI
-            self._fallback_model = DEFAULT_MODELS[PROVIDER_GEMINI]
+            self._fallback_model = settings.gemini_model
 
         log.info("ai_client_init", provider=self.provider, model=self.model)
 
@@ -192,7 +208,7 @@ class AIClient:
                 err_class = self._classify_error(err_str)
 
                 if err_class == "auth":
-                    log.error("ai_auth_error", error=str(e))
+                    log.error("ai_auth_error", error=scrub_secrets(str(e)))
                     raise
                 elif err_class == "rate_limit":
                     self._consecutive_429s += 1
@@ -201,20 +217,26 @@ class AIClient:
                             15.0,
                             self._base_call_interval + self._consecutive_429s * 2.0,
                         )
-                    wait = 2 ** (attempt + 1)
+                    wait = self._rate_limit_wait(e, attempt)
                     log.warning(
                         "ai_rate_limited",
                         wait=wait,
                         attempt=attempt + 1,
                         interval=self._min_call_interval,
                     )
-                    time.sleep(wait)
+                    if attempt < retries - 1:
+                        time.sleep(wait)
                 elif err_class == "server":
                     wait = 2**attempt
                     log.warning("ai_server_error", wait=wait, attempt=attempt + 1)
-                    time.sleep(wait)
+                    if attempt < retries - 1:
+                        time.sleep(wait)
                 else:
-                    log.error("ai_api_error", error=str(e), attempt=attempt + 1)
+                    log.error(
+                        "ai_api_error",
+                        error=scrub_secrets(str(e)),
+                        attempt=attempt + 1,
+                    )
                     if attempt == retries - 1:
                         raise
                     time.sleep(1)
@@ -233,11 +255,34 @@ class AIClient:
                         prompt, system, max_tokens, temperature
                     )
             except Exception as fallback_err:
-                log.error("ai_fallback_failed", error=str(fallback_err))
+                log.error("ai_fallback_failed", error=scrub_secrets(str(fallback_err)))
             finally:
                 self.model = original_model
 
         raise RuntimeError("AI completion failed after retries")
+
+    @staticmethod
+    def _rate_limit_wait(err: Exception, attempt: int) -> float:
+        """Backoff for a 429: honor Retry-After if present, else exponential + jitter."""
+        retry_after = None
+        response = getattr(err, "response", None)
+        if response is not None:
+            raw = response.headers.get("retry-after", "")
+            try:
+                retry_after = max(0.0, float(raw))
+            except (TypeError, ValueError):
+                try:
+                    when = parsedate_to_datetime(str(raw))
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    retry_after = max(
+                        0.0, (when - datetime.now(timezone.utc)).total_seconds()
+                    )
+                except (TypeError, ValueError, IndexError):
+                    retry_after = None
+        base = 2 ** (attempt + 1)
+        wait = retry_after if retry_after is not None else base
+        return min(MAX_RETRY_AFTER, wait + random.uniform(0, 1))
 
     @staticmethod
     def _classify_error(err_str: str) -> str:
@@ -289,10 +334,11 @@ class AIClient:
         self, prompt: str, system: str, max_tokens: int, temperature: float
     ) -> str:
         """Complete using Google Gemini API."""
-        url = (
-            f"{API_URLS[PROVIDER_GEMINI]}/models/{self.model}:generateContent"
-            f"?key={self.settings.gemini_api_key}"
-        )
+        url = f"{API_URLS[PROVIDER_GEMINI]}/models/{self.model}:generateContent"
+        headers = {
+            "x-goog-api-key": self.settings.gemini_api_key,
+            "Content-Type": "application/json",
+        }
 
         contents = []
         if system:
@@ -315,7 +361,7 @@ class AIClient:
             },
         }
 
-        resp = self._http.post(url, json=payload)
+        resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
 
