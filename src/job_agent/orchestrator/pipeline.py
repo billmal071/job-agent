@@ -778,6 +778,7 @@ def run_pipeline(
                     logged_in = _login_driver(driver, plat, session, ai_client, profile)
                 except Exception as exc:
                     # One platform's login failure must not abort the others.
+                    session.rollback()  # a failed credential query must not poison later platforms
                     reason = str(exc) or type(exc).__name__
                     msg = f"{plat}: login failed ({reason})"
                     log.warning("platform_login_failed", platform=plat, error=reason)
