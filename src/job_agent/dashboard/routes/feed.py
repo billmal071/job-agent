@@ -37,8 +37,11 @@ PER_PAGE = 30
 
 # Friendly status groups shown in the filter bar.
 STATUS_GROUPS: dict[str, list[JobStatus]] = {
-    "review": [JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED],
-    "new": [JobStatus.DISCOVERED, JobStatus.MATCHED],
+    # Decision-ready: scored (or queued) jobs only. Discovered-but-unscored
+    # jobs live under "unscored" so the default feed is not padded with them.
+    "review": [JobStatus.MATCHED, JobStatus.QUEUED],
+    "new": [JobStatus.MATCHED],
+    "unscored": [JobStatus.DISCOVERED],
     "queued": [JobStatus.QUEUED, JobStatus.APPROVED, JobStatus.AUTO_APPROVED],
     "applied": [JobStatus.APPLIED],
     "skipped": [JobStatus.SKIPPED, JobStatus.REJECTED],
@@ -47,6 +50,7 @@ STATUS_GROUPS: dict[str, list[JobStatus]] = {
 STATUS_LABELS = {
     "review": "To review",
     "new": "New",
+    "unscored": "Not scored",
     "queued": "Queued",
     "applied": "Applied",
     "skipped": "Skipped",
@@ -379,6 +383,11 @@ def _show_remote_tag(job) -> bool:
     return "remote" not in (job.location or "").lower()
 
 
+def unscored_count(session) -> int:
+    """Jobs discovered but not scored yet (the "Not scored" view)."""
+    return _count(session, Job.status.in_(STATUS_GROUPS["unscored"]))
+
+
 @bp.record_once
 def _register_helpers(state) -> None:
     state.app.jinja_env.filters["platform_name"] = _platform_name
@@ -413,6 +422,7 @@ def index():
             "visible_statuses": [s.value for s in STATUS_GROUPS[f["status"]]],
             "platform_counts": platform_counts(session, f["status"]),
             "has_any_jobs": _count(session) > 0,
+            "unscored_count": unscored_count(session),
         }
         target = request.headers.get("HX-Target")
         if request.headers.get("HX-Request") and target in (

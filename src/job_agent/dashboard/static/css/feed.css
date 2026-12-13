@@ -206,6 +206,7 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
 .plat-weworkremotely { --dot: #a3a3a3; }
 .tag-money { background: var(--ok-bg); color: var(--ok-text); }
 .tag-remote { background: var(--accent-soft); color: var(--accent-text); }
+.tag-region { background: var(--warn-soft, var(--accent-soft)); color: var(--warn-text, var(--accent-text)); }
 .tag-status { background: var(--accent-soft); color: var(--accent-text); text-transform: capitalize; }
 .tag-manual { background: var(--warn-bg); color: var(--warn-text); text-transform: none; }
 .tag-good { background: var(--ok-bg); color: var(--ok-text); }

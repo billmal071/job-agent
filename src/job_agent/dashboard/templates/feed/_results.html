@@ -1,5 +1,8 @@
 {% from "feed/_macros.html" import chip_count %}
 {% if oob_chips %}{% for p in platforms %}{{ chip_count(p, platform_counts.get(p.value, 0), True) }}{% endfor %}{% endif %}
+{% if jobs and f.status == 'review' and unscored_count %}
+<p class="text-sm text-muted unscored-note"><a href="/?status=unscored">{{ "{:,}".format(unscored_count) }} job{{ '' if unscored_count == 1 else 's' }} not scored yet</a></p>
+{% endif %}
 {% if jobs %}
 <ul class="job-list" id="job-list">
     {% include "feed/_items.html" %}
@@ -19,5 +22,6 @@
 <div class="empty-state feed-empty">
     <div class="empty-icon"><i class="bi bi-check2-circle"></i></div>
     <p><strong>Nothing to review.</strong><br>You are all caught up. Run discovery to find new jobs.</p>
+    {% if unscored_count %}<a class="btn btn-ghost" href="/?status=unscored">{{ "{:,}".format(unscored_count) }} job{{ '' if unscored_count == 1 else 's' }} not scored yet</a>{% endif %}
 </div>
 {% endif %}

@@ -7,8 +7,9 @@ from datetime import datetime
 
 # Statuses that are implied by the list the user is already looking at.
 _IMPLIED_BY_FILTER = {
-    "review": {"discovered", "matched", "queued"},
-    "new": {"discovered", "matched"},
+    "review": {"matched", "queued"},
+    "new": {"matched"},
+    "unscored": {"discovered"},
     "queued": {"queued"},
     "applied": {"applied"},
     "skipped": {"skipped", "rejected"},

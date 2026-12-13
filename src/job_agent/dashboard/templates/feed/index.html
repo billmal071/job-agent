@@ -54,7 +54,7 @@
             <label for="f-status">Status</label>
             <select id="f-status" name="status">
                 {% for key, label in status_labels.items() %}
-                <option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}</option>
+                <option value="{{ key }}" {{ 'selected' if f.status == key }}>{{ label }}{% if key == 'unscored' and unscored_count %} ({{ '{:,}'.format(unscored_count) }}){% endif %}</option>
                 {% endfor %}
             </select>
         </div>
