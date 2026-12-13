@@ -20,6 +20,14 @@
     fToggle.setAttribute('aria-expanded', String(open));
   });
 
+  // ---- "+N more" tag expanders ----
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-more]');
+    if (!b) return;
+    b.parentElement.querySelectorAll('.is-extra').forEach(function (t) { t.hidden = false; });
+    b.remove();
+  });
+
   // ---- Toasts ----
   function toast(message, kind, undo) {
     var box = document.getElementById('toasts');

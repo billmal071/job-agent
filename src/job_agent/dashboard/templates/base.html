@@ -5,20 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Job Agent{% endblock %}</title>
 
-    <!-- Fonts: DM Sans (body/display), JetBrains Mono (data) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800;1,9..40,400&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-
-    <!-- Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/bootstrap-icons.css" rel="stylesheet">
-
-    <!-- HTMX -->
-    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-
-    <!-- Custom Dashboard CSS -->
+    <!-- Everything is self-hosted: fonts, icons and htmx make no third-party requests. -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/feed.css') }}">
+    <script src="{{ url_for('static', filename='vendor/htmx.min.js') }}"></script>
 
     <!-- Restore theme preference before paint -->
     <script>
@@ -43,10 +35,10 @@
         <nav class="sidebar" id="sidebar" aria-label="Main">
             <div class="sidebar-brand">
                 <div class="sidebar-brand-row">
-                    <div class="brand-logo"><i class="bi bi-cpu"></i></div>
+                    <div class="brand-logo" aria-hidden="true">J</div>
                     <div class="brand-text">
                         <h1>Job Agent</h1>
-                        <div class="brand-sub">Autonomous Pipeline</div>
+                        <div class="brand-sub">Autonomous job search</div>
                     </div>
                 </div>
             </div>
