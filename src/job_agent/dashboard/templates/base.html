@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Job Agent{% endblock %}</title>
 
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='favicon-32.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
+    <meta name="theme-color" content="#f3f4f8" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0e1119" media="(prefers-color-scheme: dark)">
+
     <!-- Everything is self-hosted: fonts, icons and htmx make no third-party requests. -->
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
@@ -35,7 +41,7 @@
         <nav class="sidebar" id="sidebar" aria-label="Main">
             <div class="sidebar-brand">
                 <div class="sidebar-brand-row">
-                    <div class="brand-logo" aria-hidden="true">J</div>
+                    <div class="brand-logo" aria-hidden="true"><i class="bi bi-cpu"></i></div>
                     <div class="brand-text">
                         <h1>Job Agent</h1>
                         <div class="brand-sub">Autonomous job search</div>

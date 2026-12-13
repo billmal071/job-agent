@@ -248,3 +248,26 @@ def test_bulk_action_invalid_action():
         assert resp.status_code == 400
 
     reset_engine()
+
+
+@pytest.mark.parametrize(
+    ("path", "ctype"),
+    [
+        ("/favicon.ico", "image/x-icon"),
+        ("/static/favicon.svg", "image/svg+xml"),
+        ("/static/favicon-32.png", "image/png"),
+        ("/static/apple-touch-icon.png", "image/png"),
+    ],
+)
+def test_favicon_assets(test_client, path, ctype):
+    response = test_client.get(path)
+    assert response.status_code == 200
+    assert response.content_type.startswith(ctype)
+
+
+def test_base_has_icon_links_and_chip_mark(test_client):
+    html = test_client.get("/").get_data(as_text=True)
+    assert 'rel="icon" type="image/svg+xml"' in html
+    assert 'rel="apple-touch-icon"' in html
+    assert 'name="theme-color"' in html
+    assert "bi bi-cpu" in html

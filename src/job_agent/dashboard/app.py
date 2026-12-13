@@ -7,7 +7,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, send_from_directory
 
 from job_agent.config import Settings
 from job_agent.utils.logging import get_logger
@@ -77,6 +77,12 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.context_processor
     def inject_settings():
         return {"settings": settings}
+
+    @app.route("/favicon.ico")
+    def favicon_ico():
+        return send_from_directory(
+            app.static_folder, "favicon.ico", mimetype="image/x-icon"
+        )
 
     # Register routes
     from job_agent.dashboard.routes.overview import bp as overview_bp
