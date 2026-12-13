@@ -44,6 +44,10 @@ API_URLS = {
 }
 
 
+# Upper bound on a single rate-limit sleep; honours a provider's Retry-After.
+MAX_RETRY_AFTER = 300.0
+
+
 class AIClient:
     """Multi-provider AI client with retry and error handling.
 
@@ -289,7 +293,7 @@ class AIClient:
                 retry_after = None
         base = 2 ** (attempt + 1)
         wait = retry_after if retry_after is not None else base
-        return min(60.0, wait + random.uniform(0, 1))
+        return min(MAX_RETRY_AFTER, wait + random.uniform(0, 1))
 
     @staticmethod
     def _classify_error(err_str: str) -> str:

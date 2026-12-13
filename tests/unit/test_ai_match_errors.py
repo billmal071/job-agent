@@ -198,3 +198,13 @@ def test_requeue_match_errors_apply_resets_only_target(tmp_path):
     assert jobs.get_by_id(ids["half"]).status == JobStatus.SKIPPED
     assert jobs.get_by_id(ids["queued"]).status == JobStatus.QUEUED
     assert requeue_match_errors(session) == {"found": 0, "requeued": 0}
+
+
+def test_rate_limit_wait_does_not_shorten_long_retry_after():
+    req = httpx.Request("POST", "https://x")
+    resp = httpx.Response(429, headers={"retry-after": "120"}, request=req)
+    err = httpx.HTTPStatusError("429", request=req, response=resp)
+    assert 120 <= AIClient._rate_limit_wait(err, 0) <= 121
+    resp = httpx.Response(429, headers={"retry-after": "99999"}, request=req)
+    err = httpx.HTTPStatusError("429", request=req, response=resp)
+    assert AIClient._rate_limit_wait(err, 0) == 300.0
