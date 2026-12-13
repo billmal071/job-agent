@@ -327,6 +327,14 @@ class TestOpenAIProvider:
         monkeypatch.setenv("JOB_AGENT_OPENAI_API_KEY", "sk-prefixed")
         assert Settings(_env_file=None).openai_api_key == "sk-prefixed"
 
+    def test_empty_prefixed_key_does_not_shadow_standard(self, monkeypatch):
+        monkeypatch.setenv("JOB_AGENT_OPENAI_API_KEY", "")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-std")
+        assert Settings(_env_file=None).openai_api_key == "sk-std"
+        monkeypatch.setenv("JOB_AGENT_OPENAI_API_KEY", "sk-prefixed")
+        monkeypatch.setenv("OPENAI_API_KEY", "")
+        assert Settings(_env_file=None).openai_api_key == "sk-prefixed"
+
     def test_request_uses_bearer_header_and_base_url(self):
         client = self._client(openai_base_url="https://proxy.example/v1/")
         resp = MagicMock()

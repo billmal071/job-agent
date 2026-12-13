@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -161,10 +161,9 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     openrouter_api_key: str = ""
     # OpenAI: JOB_AGENT_OPENAI_API_KEY or the standard OPENAI_API_KEY.
-    openai_api_key: str = Field(
-        default="",
-        validation_alias=AliasChoices("JOB_AGENT_OPENAI_API_KEY", "OPENAI_API_KEY"),
-    )
+    # The prefixed key wins; empty values never shadow a non-empty one.
+    openai_api_key: str = ""
+    openai_api_key_std: str = Field(default="", validation_alias="OPENAI_API_KEY")
     # Default is a current low-cost model; override as OpenAI retires ids.
     openai_model: str = "gpt-6-luna"
     # Override for Azure/proxy/compatible gateways (must expose /chat/completions).
@@ -218,6 +217,12 @@ class Settings(BaseSettings):
         path = Path.home() / ".job-agent"
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @model_validator(mode="after")
+    def _fallback_openai_key(self) -> "Settings":
+        if not self.openai_api_key and self.openai_api_key_std:
+            self.openai_api_key = self.openai_api_key_std
+        return self
 
     @property
     def db_path(self) -> str:
