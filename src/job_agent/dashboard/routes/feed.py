@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, make_response, render_template, request
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 
 from job_agent.db.models import (
     Application,
@@ -102,7 +102,21 @@ def _sort_key(job: Job, sort: str):
     if sort == "newest":
         return 0
     match = job.match_result
-    return match.score if match and match.score is not None else -1.0
+    if match is None or match.score is None or _is_match_error(match):
+        return -1.0
+    return match.score
+
+
+def _is_match_error(match) -> bool:
+    return "match_error" in (match.red_flags or "")
+
+
+def _effective_score():
+    """Score as shown: legacy ``match_error`` rows count as unscored (NULL)."""
+    return case(
+        (MatchResult.red_flags.contains("match_error"), None),
+        else_=MatchResult.score,
+    )
 
 
 def _decode_cursor(raw: str | None):
@@ -139,7 +153,7 @@ def _query_jobs(
     if statuses:
         stmt = stmt.where(Job.status.in_(statuses))
     if f["min_score"]:
-        stmt = stmt.where(MatchResult.score >= f["min_score"] / 100)
+        stmt = stmt.where(_effective_score() >= f["min_score"] / 100)
     if f["bookmarked"]:
         stmt = stmt.where(Job.bookmarked.is_(True))
 
@@ -167,7 +181,7 @@ def _query_jobs(
                 )
             )
     else:
-        key = func.coalesce(MatchResult.score, -1.0)
+        key = func.coalesce(_effective_score(), -1.0)
         stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
         if cur:
             ck, cd, cid = cur

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, nullcontext
+from datetime import datetime, timedelta, timezone
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
@@ -133,6 +134,7 @@ def _discover_postings(
 ) -> list[tuple[JobPosting, bool]]:
     """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail)."""
     results: list[tuple[JobPosting, bool]] = []
+    retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
     consecutive_search_failures = 0
 
@@ -162,14 +164,45 @@ def _discover_postings(
 
             for posting in postings:
                 key = (posting.external_id, posting.platform)
-                if key in seen_ids or job_repo.exists(
+                if key in seen_ids:
+                    continue
+                existing = job_repo.get_by_external_id(
                     posting.external_id, posting.platform
-                ):
+                )
+                # Jobs left unscored (AI error / quota) are retried
+                if existing is not None:
+                    if not (
+                        existing.status == JobStatus.DISCOVERED
+                        and existing.match_result is None
+                    ):
+                        continue
+                    if _in_retry_cooldown(existing):
+                        continue
+                    # Matching uses the posting, so restore the stored text.
+                    if not posting.description and existing.description:
+                        posting.description = existing.description
+                    retries.append((existing.match_attempts or 0, posting))
+                    seen_ids.add(key)
                     continue
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
 
+    # Fresh jobs first; persistently failing retries go last (fewest attempts first)
+    retries.sort(key=lambda r: r[0])
+    results.extend((p, not p.description) for _, p in retries)
     return results
+
+
+def _in_retry_cooldown(job: Job) -> bool:
+    """True if a job's last failed match was too recent (exponential backoff)."""
+    attempts = job.match_attempts or 0
+    last = job.last_match_attempt_at
+    if attempts <= 0 or last is None:
+        return False
+    if last.tzinfo is not None:
+        last = last.astimezone(timezone.utc).replace(tzinfo=None)
+    backoff = timedelta(hours=min(24, 2 ** (attempts - 1)))
+    return datetime.now(timezone.utc).replace(tzinfo=None) - last < backoff
 
 
 def _process_approved_queue(
@@ -381,7 +414,14 @@ def run_pipeline(
     """Run the full discover → match → decide → apply pipeline."""
     profile = load_profile(profile_path)
     search = profile.get("search", {})
-    stats = {"discovered": 0, "matched": 0, "applied": 0, "queued": 0, "skipped": 0}
+    stats = {
+        "discovered": 0,
+        "matched": 0,
+        "applied": 0,
+        "queued": 0,
+        "skipped": 0,
+        "errors": 0,
+    }
 
     platforms_to_run = []
     if platform_name:
@@ -416,7 +456,8 @@ def run_pipeline(
                 postings_with_flags = _discover_postings(driver, search, job_repo)
 
                 match_cap = settings.matching.max_ai_calls_per_run
-                match_calls_at_start = ai_client.call_count
+                match_attempts_run = 0
+                match_failures_run = 0
 
                 for posting, needs_detail in postings_with_flags:
                     if needs_detail:
@@ -430,24 +471,32 @@ def run_pipeline(
                                 error=str(e),
                             )
 
-                    job = job_repo.create(
-                        external_id=posting.external_id,
-                        platform=posting.platform,
-                        title=posting.title,
-                        company=posting.company,
-                        location=posting.location,
-                        description=posting.description,
-                        url=posting.url,
-                        salary=posting.salary,
-                        easy_apply=posting.easy_apply,
-                        remote=posting.remote,
-                        profile_name=profile.get("name", ""),
+                    job = job_repo.get_by_external_id(
+                        posting.external_id, posting.platform
                     )
+                    if job is None:
+                        job = job_repo.create(
+                            external_id=posting.external_id,
+                            platform=posting.platform,
+                            title=posting.title,
+                            company=posting.company,
+                            location=posting.location,
+                            description=posting.description,
+                            url=posting.url,
+                            salary=posting.salary,
+                            easy_apply=posting.easy_apply,
+                            remote=posting.remote,
+                            profile_name=profile.get("name", ""),
+                        )
+                    elif posting.description and not job.description:
+                        job.description = posting.description
+                    elif not posting.description and job.description:
+                        posting.description = job.description
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
                     # Check if AI match budget is exhausted
-                    if ai_client.call_count - match_calls_at_start >= match_cap:
+                    if match_attempts_run >= match_cap:
                         log.info(
                             "match_quota_reached",
                             limit=match_cap,
@@ -458,7 +507,8 @@ def run_pipeline(
                         session.commit()
                         continue
 
-                    # Match
+                    # Match (failed attempts count toward the cap)
+                    match_attempts_run += 1
                     score = match_job(
                         job=job,
                         posting=posting,
@@ -466,6 +516,24 @@ def run_pipeline(
                         match_repo=match_repo,
                         profile=profile,
                     )
+                    if score.error:
+                        # Leave unscored/DISCOVERED; retried later with backoff.
+                        stats["errors"] += 1
+                        match_failures_run += 1
+                        job.match_attempts = (job.match_attempts or 0) + 1
+                        job.last_match_attempt_at = datetime.now(timezone.utc).replace(
+                            tzinfo=None
+                        )
+                        session.commit()
+                        if match_failures_run >= 3 and (
+                            match_failures_run == match_attempts_run
+                        ):
+                            log.error(
+                                "match_circuit_breaker_open",
+                                failures=match_failures_run,
+                            )
+                            break
+                        continue
                     stats["matched"] += 1
 
                     # Decide

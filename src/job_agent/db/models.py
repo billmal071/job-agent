@@ -102,6 +102,10 @@ class Job(Base):
     duplicate_of_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("jobs.id"), nullable=True, default=None
     )
+    match_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=True)
+    last_match_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None
+    )
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow

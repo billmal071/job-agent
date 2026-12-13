@@ -36,8 +36,15 @@ def match_job(
     match_repo: MatchResultRepository,
     profile: dict,
 ) -> object:
-    """Run AI matching on a single job. Updates job status to MATCHED and stores result."""
+    """Run AI matching on a single job. Updates job status to MATCHED and stores result.
+
+    If matching failed (``score.error``), nothing is stored and the job stays
+    DISCOVERED so a later run can retry it.
+    """
     score = matcher.match(posting, profile)
+    if getattr(score, "error", False) is True:
+        log.warning("job_match_error_unscored", job_id=job.id, title=job.title)
+        return score
     match_repo.create(
         job_id=job.id,
         score=score.score,
@@ -210,3 +217,29 @@ def get_matched_skills_for_job(job: Job) -> list[str]:
     if not job.match_result or not job.match_result.matched_skills:
         return []
     return parse_json_list(job.match_result.matched_skills)
+
+
+def requeue_match_errors(session, *, apply: bool = False) -> dict[str, int]:
+    """Reset jobs SKIPPED only due to the legacy match_error result.
+
+    Targets SKIPPED jobs whose MatchResult is score 0.5 with a ``match_error``
+    red flag. When ``apply`` is true the stale result is deleted and the job is
+    reset to DISCOVERED so it gets rescored; otherwise nothing changes.
+    """
+    from sqlalchemy import select
+
+    from job_agent.db.models import MatchResult
+
+    rows = session.execute(
+        select(Job, MatchResult)
+        .join(MatchResult, MatchResult.job_id == Job.id)
+        .where(Job.status == JobStatus.SKIPPED)
+        .where(MatchResult.score == 0.5)
+        .where(MatchResult.red_flags.contains("match_error"))
+    ).all()
+    if apply:
+        for job, result in rows:
+            session.delete(result)
+            job.status = JobStatus.DISCOVERED
+        session.commit()
+    return {"found": len(rows), "requeued": len(rows) if apply else 0}

@@ -352,3 +352,26 @@ def test_settings_lists_api_sources(client):
     assert "API Job Sources" in html
     assert "We Work Remotely" in html
     assert "remote-programming-jobs" in html
+
+
+def test_legacy_match_error_rows_sort_last_and_fail_min_score(client):
+    c, settings = client
+    session = get_session(settings)
+    job = Job(
+        external_id="legacy",
+        platform=Platform.LINKEDIN,
+        title="Legacy Err",
+        company="ZCo",
+        status=JobStatus.MATCHED,
+    )
+    session.add(job)
+    session.flush()
+    session.add(MatchResult(job_id=job.id, score=0.5, red_flags='["match_error"]'))
+    session.commit()
+    session.close()
+
+    html = c.get("/").data.decode()
+    assert html.index("Role 1") < html.index("Legacy Err")
+    assert "Not scored" in html
+    assert "Legacy Err" not in _hx(c, "/?min_score=40")
+    assert "Role 1" in _hx(c, "/?min_score=40")
