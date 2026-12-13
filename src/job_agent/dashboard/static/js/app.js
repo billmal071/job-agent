@@ -11,6 +11,12 @@
   }
   if (navBtn) navBtn.addEventListener('click', function () { setNav(!document.body.classList.contains('nav-open')); });
   if (scrim) scrim.addEventListener('click', function () { setNav(false); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.body.classList.contains('nav-open')) {
+      setNav(false);
+      if (navBtn) navBtn.focus();
+    }
+  });
 
   // ---- Mobile filters toggle ----
   var fToggle = document.getElementById('filters-toggle');
@@ -32,10 +38,26 @@
   });
 
   // ---- Toasts ----
+  var MAX_TOASTS = 3;
   function toast(message, kind, undo) {
     var box = document.getElementById('toasts');
     if (!box) return;
+    var key = (kind || 'success') + '|' + message;
+    var live = Array.prototype.filter.call(box.children, function (t) { return !t.classList.contains('out'); });
+    // Same message already showing: keep that one and extend it (unless it carries Undo).
+    for (var i = 0; i < live.length; i++) {
+      if (live[i].dataset.key === key && !undo && !live[i].querySelector('.toast-undo')) {
+        if (live[i].__bump) live[i].__bump();
+        return;
+      }
+    }
+    // Never more than MAX_TOASTS visible: drop the oldest to make room.
+    while (live.length >= MAX_TOASTS) {
+      var old = live.shift();
+      if (old.__dismiss) old.__dismiss(); else old.remove();
+    }
     var el = document.createElement('div');
+    el.dataset.key = key;
     el.className = 'toast toast-' + (kind || 'success');
     var txt = document.createElement('span');
     txt.textContent = message;
@@ -43,6 +65,8 @@
     var ttl = 3500;
     var timer = null;
     function dismiss() { clearTimeout(timer); el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
+    el.__dismiss = dismiss;
+    el.__bump = function () { clearTimeout(timer); timer = setTimeout(dismiss, ttl); };
     if (undo && undo.url && window.htmx) {
       ttl = 8000;
       var btn = document.createElement('button');
@@ -296,11 +320,30 @@
     if (!btn || !btn.dataset || !btn.dataset.jobAction) return;
     var card = cardFor(btn.dataset.jobId);
     if (card) card.classList.add('leaving');
-    closeDrawer();
+    // Actions taken inside the drawer keep it open (it re-renders with the new state).
+    if (!(btn.closest && btn.closest('#drawer'))) closeDrawer();
   });
+  function refreshDrawer(id) {
+    if (!drawer || !drawer.classList.contains('open')) return;
+    var body = document.getElementById('drawer-body');
+    var gen = drawerGen;
+    fetch('/feed/' + id + '/panel', { headers: { 'HX-Request': 'true' } })
+      .then(function (r) { if (!r.ok) throw new Error('panel ' + r.status); return r.text(); })
+      .then(function (html) {
+        if (gen !== drawerGen || !drawer.classList.contains('open')) return;
+        var cur = body.querySelector('[data-job-id]');
+        if (cur && cur.dataset.jobId !== String(id)) return;  // moved on to another job
+        body.innerHTML = html;
+        if (window.htmx) htmx.process(body);
+        drawer.focus();
+      })
+      .catch(function () {});
+  }
   document.body.addEventListener('htmx:afterRequest', function (e) {
     var btn = e.detail.elt;
     if (!btn || !btn.dataset || !btn.dataset.jobAction) return;
+    var inDrawer = !!(btn.closest && btn.closest('#drawer'));
+    if (inDrawer && e.detail.successful) refreshDrawer(btn.dataset.jobId);
     var card = cardFor(btn.dataset.jobId);
     if (!card) return;
     if (e.detail.successful) {

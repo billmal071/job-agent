@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "feed/_macros.html" import chip_count %}
 {% block title %}Jobs - Job Agent{% endblock %}
 
 {% block content %}
@@ -81,9 +82,9 @@
             <span id="chips-hint" class="sr-only">Use the arrow keys to move between platforms and Space to toggle one.</span>
             {% for p in platforms %}
             {% set n = platform_counts.get(p.value, 0) %}
-            <label class="chip{{ ' chip-empty' if n == 0 }}"{% if n == 0 %} title="No {{ p|platform_name }} jobs yet. Run discovery (or set it up in Settings) to fetch some."{% endif %}>
+            <label class="chip">
                 <input type="checkbox" name="platform" value="{{ p.value }}" {{ 'checked' if p.value in f.platforms }}>
-                <span>{{ p|platform_name }} <span class="chip-count">{{ "{:,}".format(n) }}{% if n == 0 %}<span class="sr-only"> jobs, none yet</span>{% endif %}</span></span>
+                <span>{{ p|platform_name }} {{ chip_count(p, n) }}</span>
             </label>
             {% endfor %}
             <label class="chip chip-saved">

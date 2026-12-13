@@ -348,8 +348,8 @@ kbd {
 /* Platform chips: count + de-emphasised when a platform has no jobs yet */
 .chip-count { font-size: 0.75em; font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: 500; }
 .chip input:checked + span .chip-count { color: inherit; }
-.chip-empty > span { opacity: 0.6; border-style: dashed; }
-.chip-empty input:checked + span { opacity: 1; }
+.chip:has(.chip-count[data-n="0"]) > span { opacity: 0.6; border-style: dashed; }
+.chip:has(.chip-count[data-n="0"]) input:checked + span { opacity: 1; }
 
 /* Touch targets: 44px on coarse pointers and on phone-width screens */
 @media (pointer: coarse), (max-width: 720px) {
@@ -360,4 +360,36 @@ kbd {
   .more-row .btn { min-height: 44px; }
   .job-actions .icon-btn { min-width: 44px; }
   .filter-row select, .filter-row input[type="search"] { min-height: 44px; }
+}
+.queue-buttons { display: contents; }
+
+/* --- Long unbroken text (company/title/location) must wrap, never widen the page --- */
+.job-title, .job-company, .job-meta, .job-reason, .drawer-body, .panel-head h3, .panel-head,
+.data-table td.cell-title, .data-table .cell-title a, .detail-grid h2, .detail-grid p,
+.page-header h2, .stack-sm td, .toast span, .alert { overflow-wrap: anywhere; }
+.job-title { text-align: left; max-width: 100%; }
+.panel-head > div { min-width: 0; }
+.job-where span { overflow-wrap: normal; }
+
+/* --- Toasts: capped width, long messages clamp --- */
+.toast { max-width: min(92vw, 28rem); }
+.toast span {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+
+.back-link { font-size: var(--fs-sm); font-weight: 600; color: var(--text-secondary); text-decoration: none; display: inline-flex; align-items: center; }
+.back-link:hover { color: var(--text-primary); text-decoration: underline; }
+.app-filters { margin: 0 0 var(--sp-3); }
+.check-row { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+.stat-link { color: inherit; text-decoration: none; }
+.stat-link:hover { text-decoration: underline; }
+
+/* Touch targets (44px) for text links, title buttons and checkboxes */
+@media (pointer: coarse), (max-width: 720px) {
+  .job-title { min-height: 44px; display: inline-flex; align-items: center; }
+  .data-table td a:not(.btn), .key-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .check-row { min-height: 44px; }
+  .check-row input[type="checkbox"] { width: 1.5rem; height: 1.5rem; }
+  .back-link, .breadcrumb a, .pager .btn, .app-filters .btn { min-height: 44px; }
+  .stat-link { display: inline-flex; align-items: center; min-height: 44px; }
 }

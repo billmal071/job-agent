@@ -5,12 +5,21 @@
 <div class="page-header">
     <div>
         <h2>Applications</h2>
-        <p class="page-sub">{{ applications|length }} application{{ 's' if applications|length != 1 }} on record.</p>
+        <p class="page-sub">{% if current_status %}{{ "{:,}".format(total) }} {{ current_status }} of {{ "{:,}".format(total_all) }} application{{ 's' if total_all != 1 }}{% else %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} on record{% endif %}{% if total_pages > 1 %} &middot; showing {{ first_shown }}&ndash;{{ last_shown }}{% endif %}.</p>
     </div>
     <a href="/applications/export" class="btn btn-ghost">
         <i class="bi bi-download" aria-hidden="true"></i> Export CSV
     </a>
 </div>
+
+{% if total_all %}
+<nav class="chips-static app-filters" aria-label="Filter by status">
+    <a class="btn btn-sm {{ 'btn-primary' if not current_status else 'btn-ghost' }}" href="/applications"{% if not current_status %} aria-current="true"{% endif %}>All ({{ "{:,}".format(total_all) }})</a>
+    {% for st in statuses if status_counts.get(st.value) %}
+    <a class="btn btn-sm {{ 'btn-primary' if current_status == st.value else 'btn-ghost' }}" href="/applications?status={{ st.value }}"{% if current_status == st.value %} aria-current="true"{% endif %}>{{ st.value|capitalize }} ({{ "{:,}".format(status_counts[st.value]) }})</a>
+    {% endfor %}
+</nav>
+{% endif %}
 
 <div class="card">
     {% if applications %}
@@ -30,7 +39,7 @@
                 {% for app in applications %}
                 <tr id="app-row-{{ app.id }}">
                     {% if app.job %}
-                    <td class="cell-title"><a href="/jobs/{{ app.job.id }}">{{ app.job.title|clean_title }}</a><div class="text-sm text-secondary">{{ app.job.company }}</div></td>
+                    <td class="cell-title" data-label=""><a href="/jobs/{{ app.job.id }}">{{ app.job.title|clean_title }}</a><div class="text-sm text-secondary">{{ app.job.company }}</div></td>
                     <td data-label="Platform"><span class="plat plat-{{ app.job.platform.value }}">{{ app.job.platform|platform_name }}</span></td>
                     {% else %}
                     <td class="cell-title text-muted">(job deleted)</td>
@@ -75,6 +84,12 @@
             </tbody>
         </table>
     </div>
+    {% elif current_status %}
+    <div class="empty-state">
+        <div class="empty-icon"><i class="bi bi-funnel"></i></div>
+        <p><strong>No {{ current_status }} applications.</strong><br>Nothing matches this filter.</p>
+        <a class="btn btn-ghost" href="/applications">Clear filters</a>
+    </div>
     {% else %}
     <div class="empty-state">
         <div class="empty-icon"><i class="bi bi-send"></i></div>
@@ -82,4 +97,11 @@
     </div>
     {% endif %}
 </div>
+{% if total_pages > 1 %}
+<nav class="pager" aria-label="Pagination">
+    {% if page > 1 %}<a class="btn btn-ghost btn-sm" rel="prev" href="{{ url_for('applications.index', page=page - 1, status=current_status or None) }}"><i class="bi bi-chevron-left"></i> Previous</a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Previous</span>{% endif %}
+    <span class="text-sm text-muted mono">Page {{ page }} of {{ "{:,}".format(total_pages) }}</span>
+    {% if page < total_pages %}<a class="btn btn-ghost btn-sm" rel="next" href="{{ url_for('applications.index', page=page + 1, status=current_status or None) }}">Next <i class="bi bi-chevron-right"></i></a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Next</span>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}

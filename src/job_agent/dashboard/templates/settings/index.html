@@ -70,7 +70,7 @@
 
                 <div class="ai-key-group" data-provider="gemini">
                     <label class="form-label" for="s-gemini-api-key">Gemini API Key
-                        <a href="https://aistudio.google.com/apikey" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
+                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="text-sm key-link" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
                     <input type="password" id="s-gemini-api-key" name="gemini_api_key" class="form-control"
                            placeholder="{{ ai_config.gemini_key or 'Not set' }}">
@@ -78,7 +78,7 @@
 
                 <div class="ai-key-group" data-provider="groq">
                     <label class="form-label" for="s-groq-api-key">Groq API Key
-                        <a href="https://console.groq.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
+                        <a href="https://console.groq.com" target="_blank" rel="noopener" class="text-sm key-link" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
                     <input type="password" id="s-groq-api-key" name="groq_api_key" class="form-control"
                            placeholder="{{ ai_config.groq_key or 'Not set' }}">

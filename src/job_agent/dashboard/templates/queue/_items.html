@@ -1,0 +1,7 @@
+{% include "feed/_items.html" %}
+{% if queue_count > shown_count %}
+<li id="queue-more" class="more-row">
+    <a class="btn btn-ghost" href="{{ url_for('queue.index', n=shown_count + 100) }}"
+       hx-get="{{ url_for('queue.index', offset=next_offset) }}" hx-target="#queue-more" hx-swap="outerHTML" hx-push-url="false">Show more ({{ shown_count }} of {{ queue_count }} shown)</a>
+</li>
+{% endif %}

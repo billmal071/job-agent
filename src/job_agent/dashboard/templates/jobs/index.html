@@ -33,7 +33,7 @@
     </div>
     <div class="filter-group">
         <label class="form-label">Bookmarked</label>
-        <label style="display: flex; align-items: center; gap: 0.4rem; cursor: pointer;">
+        <label class="check-row">
             <input type="checkbox" name="bookmarked" value="1" {{ 'checked' if request.args.get('bookmarked') == '1' }}>
             <span class="text-sm"><i class="bi bi-bookmark-fill"></i> Only</span>
         </label>
@@ -127,7 +127,12 @@
         {% else %}
         <div class="empty-state">
             <div class="empty-icon"><i class="bi bi-briefcase"></i></div>
-            <p>No jobs found. Run a search to discover opportunities.</p>
+            {% if filtered %}
+            <p><strong>No jobs match these filters.</strong></p>
+            <a class="btn btn-ghost" href="/jobs">Clear filters</a>
+            {% else %}
+            <p>No jobs yet. Run discovery from the <a href="/">Jobs</a> page to find opportunities.</p>
+            {% endif %}
         </div>
         {% endif %}
     </div>

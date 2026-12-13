@@ -5,22 +5,12 @@
 <div class="feed-head">
     <div>
         <h2 class="feed-title">Queue</h2>
-        <p class="feed-sub">{{ queue_count }} queued or approved &middot; {{ awaiting_count }} awaiting your review{% if manual_count %} &middot; {{ manual_count }} to apply by hand (API sources){% endif %}. Same count as Queued on the Jobs page.</p>
+        <p class="feed-sub" id="queue-sub" hx-get="/queue/summary/sub" hx-trigger="feedstats from:body" hx-swap="innerHTML">{% include "queue/_sub.html" %}</p>
     </div>
     <div class="feed-run queue-actions">
         <div id="action-status" class="run-status" aria-live="polite"></div>
-        {% if awaiting_count %}
-        <button type="button" class="btn btn-ghost"
-                hx-post="/queue/approve-all"
-                hx-target="#action-status"
-                hx-swap="innerHTML"
-                hx-confirm="Approve all {{ awaiting_count }} job{{ '' if awaiting_count == 1 else 's' }} awaiting review? They will be submitted by the next Apply approved."
-                hx-on::after-request="setTimeout(function () { location.reload(); }, 900)">
-            <i class="bi bi-check-all"></i> Approve all ({{ awaiting_count }})
-        </button>
-        {% endif %}
-        <div id="apply-approved-wrap">
-            {% include "feed/_apply_approved.html" %}
+        <div class="queue-buttons" hx-get="/queue/summary/actions" hx-trigger="feedstats from:body" hx-swap="innerHTML">
+            {% include "queue/_actions.html" %}
         </div>
     </div>
 </div>
@@ -28,16 +18,13 @@
 <div id="feed-results" class="feed-results">
 {% if jobs %}
 <ul class="job-list" id="job-list">
-    {% include "feed/_items.html" %}
+    {% include "queue/_items.html" %}
 </ul>
 {% else %}
 <div class="empty-state feed-empty">
     <div class="empty-icon"><i class="bi bi-inbox"></i></div>
     <p><strong>Nothing queued.</strong><br>Jobs scoring between the review and auto-apply thresholds appear here. <a href="/">Back to Jobs</a>.</p>
 </div>
-{% endif %}
-{% if queue_count > shown_count %}
-<p class="more-row queue-more">Showing {{ shown_count }} of {{ queue_count }}. <a class="btn btn-ghost" href="{{ url_for('queue.index', n=next_limit) }}">Show more</a></p>
 {% endif %}
 </div>
 

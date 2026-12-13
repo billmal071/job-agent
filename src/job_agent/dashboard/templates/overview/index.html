@@ -2,6 +2,7 @@
 {% block title %}Overview - Job Agent{% endblock %}
 
 {% block content %}
+{% set no_profile_attrs = '' if profiles else ' disabled title="No profile found"'|safe %}
 <div class="page-header ">
     <h2>Overview</h2>
 </div>
@@ -18,14 +19,14 @@
     <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ total_applications }}</div>
-            <div class="stat-label">Applications</div>
+            <div class="stat-label"><a href="/applications" class="stat-link">Applications</a></div>
         </div>
         <div class="stat-icon blue"><i class="bi bi-send"></i></div>
     </div>
     <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ queue_size }}</div>
-            <div class="stat-label">Review Queue</div>
+            <div class="stat-label"><a href="/queue" class="stat-link">In queue</a></div>
         </div>
         <div class="stat-icon amber"><i class="bi bi-inbox"></i></div>
     </div>
@@ -68,7 +69,7 @@
                     <option value="wellfound">Wellfound</option>
                 </select>
             </div>
-            <button type="submit" class="btn btn-primary"
+            <button type="submit" class="btn btn-primary"{{ no_profile_attrs }}
                     hx-post="/actions/run-pipeline"
                     hx-confirm="Run the full pipeline? Besides discovery it may submit real applications for auto-approved jobs."
                     hx-target="#action-status"
@@ -76,14 +77,14 @@
                     hx-include="closest form">
                 <i class="bi bi-play-fill"></i> Run Pipeline
             </button>
-            <button type="button" class="btn btn-ghost"
+            <button type="button" class="btn btn-ghost"{{ no_profile_attrs }}
                     hx-post="/actions/discover-only"
                     hx-target="#action-status"
                     hx-swap="outerHTML"
                     hx-include="closest form">
                 <i class="bi bi-search"></i> Search Only
             </button>
-            <button type="button" class="btn btn-success"
+            <button type="button" class="btn btn-success"{{ no_profile_attrs }}
                     hx-post="/actions/apply-approved"
                     hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
                     hx-target="#action-status"
@@ -117,13 +118,12 @@
                 <tbody>
                     {% for app in followups if app.job %}
                     <tr class="row-link" onclick="window.location='/jobs/{{ app.job.id }}'">
-                        <td style="font-weight: 600;">{{ app.job.title }}</td>
-                        <td>{{ app.job.company }}</td>
+                        <td class="cell-title" style="font-weight: 600;">{{ app.job.title }}</td>
+                        <td class="cell-title">{{ app.job.company }}</td>
                         <td class="mono" style="font-size: 0.8rem;">{{ app.applied_at|reltime }}</td>
                         <td>
                             {% if app.applied_at %}
-                            {% set days = ((now() - app.applied_at).days) if now is defined else '?' %}
-                            <span class="badge badge-amber">{{ days }}d</span>
+                            <span class="badge badge-amber">{{ followup_days.get(app.id, '?') }}d</span>
                             {% endif %}
                         </td>
                     </tr>

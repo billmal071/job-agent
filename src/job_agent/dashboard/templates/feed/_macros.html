@@ -1,0 +1,4 @@
+{# Platform chip count for the current status view (also refreshed out-of-band). #}
+{% macro chip_count(p, n, oob=False) -%}
+<span class="chip-count" id="chip-count-{{ p.value }}" data-n="{{ n }}"{% if oob %} hx-swap-oob="true"{% endif %}>{{ "{:,}".format(n) }}{% if n == 0 %}<span class="sr-only"> jobs, none in this view</span>{% endif %}</span>
+{%- endmacro %}
