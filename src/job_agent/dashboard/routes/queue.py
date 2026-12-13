@@ -163,8 +163,17 @@ def bulk_action():
         job_repo = JobRepository(session)
         count = 0
         skipped_api = 0
-        for jid in job_ids:
-            job = job_repo.get_by_id(jid) if isinstance(jid, int) else None
+        for raw in job_ids:
+            # Accept ints and digit strings ("42"); ignore anything else.
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, int):
+                jid = raw
+            elif isinstance(raw, str) and raw.strip().isdigit():
+                jid = int(raw.strip())
+            else:
+                continue
+            job = job_repo.get_by_id(jid)
             if job is None:
                 continue
             if action == "approve" and is_api_platform(job.platform.value):

@@ -148,7 +148,10 @@ def test_bulk_approve_selected_jobs():
     with app.test_client() as client:
         resp = client.post(
             "/queue/bulk-action",
-            json={"action": "approve", "job_ids": job_ids[:2]},
+            json={
+                "action": "approve",
+                "job_ids": [job_ids[0], str(job_ids[1]), True, "x"],
+            },
         )
         data = resp.get_json()
         assert resp.status_code == 200
