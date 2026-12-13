@@ -288,8 +288,8 @@ def test_user_agent_is_generic():
 def test_apply_returns_false_and_login_noop(cfg):
     d = LeverSource(cfg, client=_client({}))
     d.login()
-    job = d.search_jobs("x") or None
-    assert job is None
+    with pytest.raises(RuntimeError):  # sole board 404s -> total failure surfaced
+        d.search_jobs("x")
     from job_agent.platforms.base import JobPosting
 
     jp = JobPosting("1", Platform.LEVER, "t", "c", url="https://jobs.lever.co/a/b")
@@ -534,3 +534,42 @@ def test_weworkremotely_enabled_only_keeps_default_category(tmp_path, monkeypatc
     ov.write_text("platforms:\n  weworkremotely:\n    enabled: true\n")
     cfg = load_settings(ov).platforms.weworkremotely
     assert cfg.enabled and cfg.categories == ["remote-programming-jobs"]
+
+
+def test_missing_board_slugs_do_not_open_circuit_breaker(cfg):
+    cfg.platforms.greenhouse.companies = ["bad1", "bad2", "bad3", "acme"]
+    d = GreenhouseSource(cfg, client=_client({"boards/acme": _json(GREENHOUSE)}))
+    jobs = d.search_jobs("python")
+    assert [j.title for j in jobs] == ["Python Backend Engineer"]
+
+
+def test_all_boards_failing_raises(cfg):
+    cfg.platforms.greenhouse.companies = ["bad1", "bad2"]
+    d = GreenhouseSource(cfg, client=_client({}))
+    with pytest.raises(RuntimeError, match="all 2"):
+        d.search_jobs("python")
+
+
+def test_remote_location_is_work_mode_filter(cfg):
+    d = GreenhouseSource(
+        cfg, client=_client({"boards-api.greenhouse.io": _json(GREENHOUSE)})
+    )
+    # "Remote - US" is remote; London (non-remote) must not match "Remote".
+    assert [j.title for j in d.search_jobs("", location="Remote")] == [
+        "Python Backend Engineer"
+    ]
+
+
+def test_location_exclusion_rejects_requested_country():
+    from job_agent.platforms.api.base import ApiJobSource
+    from job_agent.platforms.base import JobPosting
+
+    def mk(loc):
+        return JobPosting(
+            "1", Platform.REMOTIVE, "Python Dev", "c", location=loc, remote=True
+        )
+
+    m = ApiJobSource._matches
+    assert not m(mk("Worldwide except Germany"), "python", "Germany", False)
+    assert m(mk("Germany"), "python", "Germany", False)
+    assert m(mk("Worldwide"), "python", "Germany", False)

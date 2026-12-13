@@ -147,6 +147,10 @@ def _discover_postings(
     retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
     consecutive_search_failures = 0
+    # API sources return a stable list; fetch deeper so already-stored jobs do
+    # not hide new ones beyond the first page. New postings are still capped
+    # at 25 per query below.
+    fetch_limit = 500 if is_api_platform(driver.platform.value) else 25
 
     for kw in search.get("keywords", []):
         if consecutive_search_failures >= 3:
@@ -159,7 +163,7 @@ def _discover_postings(
                     location=loc,
                     remote=search.get("remote_preference", "") == "remote_only",
                     experience_level=search.get("experience_level", ""),
-                    limit=25,
+                    limit=fetch_limit,
                 )
                 consecutive_search_failures = 0
             except Exception as e:
@@ -172,6 +176,7 @@ def _discover_postings(
                 )
                 continue
 
+            new_this_query = 0
             for posting in postings:
                 key = (posting.external_id, posting.platform)
                 if key in seen_ids:
@@ -194,6 +199,9 @@ def _discover_postings(
                     retries.append((existing.match_attempts or 0, posting))
                     seen_ids.add(key)
                     continue
+                if new_this_query >= 25:
+                    continue
+                new_this_query += 1
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
 
@@ -550,6 +558,7 @@ def run_pipeline(
 
                 match_attempts_run = 0
                 match_failures_run = 0
+                ai_calls_start = ai_client.call_count
 
                 for posting, needs_detail in postings_with_flags:
                     if needs_detail:
@@ -597,7 +606,12 @@ def run_pipeline(
                     bind_contextvars(job_id=job.id)
 
                     # Check if AI match budget is exhausted
-                    if match_attempts_run >= match_cap:
+                    # Failed match attempts never bump call_count; other AI calls
+                    # (resume, cover letter) do, so budget on whichever is larger.
+                    ai_used = max(
+                        match_attempts_run, ai_client.call_count - ai_calls_start
+                    )
+                    if ai_used >= match_cap:
                         log.info(
                             "match_quota_reached",
                             limit=match_cap,

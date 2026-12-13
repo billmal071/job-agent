@@ -118,3 +118,30 @@ def test_old_schema_db_migrated_before_first_job_select(tmp_path):
             assert s.scalars(select(Job)).all() == []
     finally:
         dbs.reset_engine()
+
+
+def test_api_discovery_reaches_past_stored_prefix(db_session):
+    from job_agent.db.models import Platform as P
+
+    def p(i):
+        return SimpleNamespace(external_id=f"a{i}", platform=P.REMOTIVE, description="")
+
+    for i in range(30):
+        db_session.add(
+            Job(
+                external_id=f"a{i}",
+                platform=P.REMOTIVE,
+                title="t",
+                company="c",
+                status=JobStatus.MATCHED,
+            )
+        )
+    db_session.commit()
+    driver = MagicMock()
+    driver.platform = P.REMOTIVE
+    driver.search_jobs.return_value = [p(i) for i in range(35)]
+    res = _discover_postings(
+        driver, {"keywords": ["k"], "locations": [""]}, JobRepository(db_session)
+    )
+    assert driver.search_jobs.call_args.kwargs["limit"] > 25
+    assert [r[0].external_id for r in res] == [f"a{i}" for i in range(30, 35)]

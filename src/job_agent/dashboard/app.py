@@ -17,7 +17,11 @@ log = get_logger(__name__)
 
 
 def _cleanup_orphaned_runs(settings: Settings) -> None:
-    """Runs still RUNNING at startup were killed mid-run; mark them failed."""
+    """Runs still RUNNING at startup were killed mid-run; mark them failed.
+
+    There is no heartbeat, so age is only a heuristic: the threshold is long
+    enough that a live CLI run in another process is not mistaken for dead.
+    """
     from job_agent.db.repository import AgentRunRepository
     from job_agent.db.session import get_session
 
@@ -25,7 +29,7 @@ def _cleanup_orphaned_runs(settings: Settings) -> None:
         session = get_session(settings)
         try:
             count = AgentRunRepository(session).mark_orphaned_running(
-                older_than=timedelta(minutes=30)
+                older_than=timedelta(hours=12)
             )
             session.commit()
             if count:

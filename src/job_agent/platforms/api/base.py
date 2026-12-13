@@ -37,6 +37,7 @@ def is_api_platform(name: str) -> bool:
     return name in API_PLATFORMS
 
 
+_REMOTE_LOCATIONS = ("remote", "fully remote", "work from home", "wfh")
 _WORLDWIDE = ("worldwide", "anywhere", "global", "world")
 _RESTRICTED_ANYWHERE_RE = re.compile(
     r"\banywhere\s+(?:in|within|outside(?:\s+of)?|except|excluding|but)\s+(the\s+)?(?!world)"
@@ -178,6 +179,13 @@ class ApiJobSource(PlatformDriver):
         try:
             resp = self._client.get(url, params=params)
             resp.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            # A missing/forbidden resource (e.g. a mistyped board slug) says
+            # nothing about the service being down; do not trip the breaker.
+            code = e.response.status_code
+            if code in (429,) or code >= 500 or code == 408:
+                self.rate_limiter.failure()
+            raise
         except httpx.HTTPError:
             self.rate_limiter.failure()
             raise
@@ -216,6 +224,15 @@ class ApiJobSource(PlatformDriver):
         if location:
             loc = p.location.lower()
             want = location.lower().strip()
+            if want in _REMOTE_LOCATIONS:
+                # "Remote" is a work mode, not a place.
+                return p.remote
+            if want and re.search(
+                rf"(?:except|excluding|outside(?:\s+of)?|not\s+in)\s+(?:the\s+)?"
+                rf"[^.;]*(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])",
+                loc,
+            ):
+                return False
             if want and re.search(rf"(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])", loc):
                 return True
             if p.remote and (

@@ -86,15 +86,13 @@ def apply_approved():
     settings = current_app.config["SETTINGS"]
     profile_path = _resolve_profile_path(request.form.get("profile"), settings)
 
-    if task_runner.is_running("Apply Approved"):
-        return (
-            '<div id="action-status"><div class="alert alert-warning">'
-            "Apply Approved is already running.</div></div>"
-        )
-
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
-    task_id = task_runner.run("Apply Approved", _apply_approved, settings, profile_path)
+    # Atomic check-and-register; if one is already running, keep polling it
+    # (rather than replacing the status element with a dead-end message).
+    task_id, _started = task_runner.run_exclusive(
+        "Apply Approved", _apply_approved, settings, profile_path
+    )
 
     return _status_snippet(task_id)
 
@@ -300,7 +298,7 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-success">'
             f'<i class="bi bi-check-circle"></i> '
             f"{escape(info['name'])} completed &mdash; {escape(details)}"
-            f"</div></div>"
+            f"</div>{_progress_detail(info.get('progress') or {})}</div>"
         )
     elif status == "cancelled":
         return (
@@ -317,5 +315,5 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-danger">'
             f'<i class="bi bi-exclamation-triangle"></i> '
             f"{escape(info['name'])} failed: {escape(str(error))}"
-            f"</div></div>"
+            f"</div>{_progress_detail(info.get('progress') or {})}</div>"
         )

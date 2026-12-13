@@ -167,7 +167,7 @@ def test_orphaned_running_runs_marked_failed(env):
         AgentRun(
             status=RunStatus.RUNNING,
             started_at=datetime.now(timezone.utc).replace(tzinfo=None)
-            - timedelta(hours=2),
+            - timedelta(hours=13),
         )
     )
     s.add(AgentRun(status=RunStatus.RUNNING))  # recent: spared
@@ -323,3 +323,37 @@ def test_score_distribution_buckets_use_percentages(env):
     assert data["distribution"]["0-10"] == 0
     assert data["distribution"]["50-60"] == 1
     assert data["distribution"]["80-90"] == 1
+
+
+def test_run_exclusive_admits_only_one_running_task():
+    import threading
+
+    runner = tasks_mod.TaskRunner()
+    gate = threading.Event()
+    first, started1 = runner.run_exclusive("Apply Approved", gate.wait)
+    second, started2 = runner.run_exclusive("Apply Approved", gate.wait)
+    assert started1 and not started2 and second == first
+    gate.set()
+
+
+def test_apply_approved_rejection_keeps_polling_existing_task(env):
+    c, _ = env
+    with patch("job_agent.dashboard.routes.actions.task_runner") as runner:
+        runner.run_exclusive.return_value = ("existing", False)
+        html = c.post("/actions/apply-approved").data.decode()
+    assert "/actions/status/existing" in html and "every 2s" in html
+
+
+def test_terminal_status_keeps_warnings():
+    for status in ("completed", "failed"):
+        html = actions._render_status(
+            {
+                "task_id": "t",
+                "name": "X",
+                "status": status,
+                "result": {},
+                "error": "boom",
+                "progress": {"warnings": ["heads up"]},
+            }
+        )
+        assert "heads up" in html
