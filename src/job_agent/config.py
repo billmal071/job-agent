@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -182,13 +182,14 @@ class DashboardConfig(BaseModel):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="JOB_AGENT_",
+        populate_by_name=True,
         env_nested_delimiter="__",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # AI provider: anthropic, gemini, groq, openrouter, ollama
+    # AI provider: anthropic, gemini, groq, openrouter, openai, ollama
     ai_provider: str = "gemini"
 
     # API keys from environment (set the one for your chosen provider)
@@ -199,6 +200,14 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-flash-latest"
     groq_api_key: str = ""
     openrouter_api_key: str = ""
+    # OpenAI: JOB_AGENT_OPENAI_API_KEY or the standard OPENAI_API_KEY.
+    # The prefixed key wins; empty values never shadow a non-empty one.
+    openai_api_key: str = ""
+    openai_api_key_std: str = Field(default="", validation_alias="OPENAI_API_KEY")
+    # Default is a current low-cost model; override as OpenAI retires ids.
+    openai_model: str = "gpt-6-luna"
+    # Override for Azure/proxy/compatible gateways (must expose /chat/completions).
+    openai_base_url: str = "https://api.openai.com/v1"
 
     flask_secret_key: str = "change-me"
     database_url: str = ""
@@ -248,6 +257,12 @@ class Settings(BaseSettings):
         path = Path.home() / ".job-agent"
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @model_validator(mode="after")
+    def _fallback_openai_key(self) -> "Settings":
+        if not self.openai_api_key and self.openai_api_key_std:
+            self.openai_api_key = self.openai_api_key_std
+        return self
 
     @property
     def db_path(self) -> str:

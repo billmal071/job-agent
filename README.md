@@ -11,7 +11,7 @@ https://github.com/billmal071/job-agent/releases/download/v0.1.0/demo.mp4
 - **Multi-Platform Discovery** — LinkedIn, Indeed, Glassdoor, ZipRecruiter, Dice, Wellfound
 - **External ATS Support** — Automatically handles Greenhouse, Lever, Workday, Ashby, and generic application forms when job boards redirect to company sites
 - **AI-Powered Matching** — Scores jobs 0.0–1.0 against your profile using configurable AI providers
-- **Multi-AI Provider** — Google Gemini (free), Groq (free), OpenRouter, Ollama (local), Anthropic Claude
+- **Multi-AI Provider** — Google Gemini (free), Groq (free), OpenRouter, OpenAI, Ollama (local), Anthropic Claude
 - **Resume Tailoring** — Auto-generates ATS-optimized resumes per job (PDF)
 - **Cover Letters** — AI-generated, customizable tone (professional, casual, formal)
 - **Screening Question Answering** — AI fills out application screening questions (multiple choice, free text, dropdowns)
@@ -259,11 +259,12 @@ Job Agent supports multiple AI providers. Choose the one that works best for you
 | **Groq** | Free tier | Get key at [console.groq.com](https://console.groq.com) |
 | **Ollama** | Free (local) | Install from [ollama.com](https://ollama.com), then `ollama pull llama3.1` |
 | **OpenRouter** | Some free models | Get key at [openrouter.ai/keys](https://openrouter.ai/keys) |
+| **OpenAI** | Paid | Get key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys); `JOB_AGENT_OPENAI_API_KEY` or `OPENAI_API_KEY`; optional `JOB_AGENT_OPENAI_MODEL`, `JOB_AGENT_OPENAI_BASE_URL` |
 | **Anthropic Claude** | Paid | Get key at [console.anthropic.com](https://console.anthropic.com) |
 
 Set via the **dashboard Settings page** at `http://127.0.0.1:5000/settings`, or in `.env`:
 ```bash
-JOB_AGENT_AI_PROVIDER=gemini          # or groq, ollama, openrouter, anthropic
+JOB_AGENT_AI_PROVIDER=gemini          # or groq, ollama, openrouter, openai, anthropic
 JOB_AGENT_GEMINI_API_KEY=your-key     # set the key for your chosen provider
 ```
 
