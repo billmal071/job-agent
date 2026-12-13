@@ -134,6 +134,20 @@ def mentions_remote(*texts: str) -> bool:
     )
 
 
+_AFRICA_CONTINENT_RE = re.compile(r"\bafrica\b")
+
+
+def _has_region_signal(low: str) -> bool:
+    """True if lowercased text names a region (not just a concrete African country)."""
+    for name, rx in _REGION_PATTERNS.items():
+        if name == "Africa":
+            if _AFRICA_CONTINENT_RE.search(low.replace("south africa", "")):
+                return True
+        elif rx.search(low):
+            return True
+    return False
+
+
 def classify_remote(
     location: str,
     title: str = "",
@@ -164,5 +178,7 @@ def classify_remote(
         loc = (location or "").strip().lower()
         if not loc or normalize_location(loc) == "remote" or _WORLDWIDE_RE.search(loc):
             return True, regions
-        return bool(regions), regions
+        # Region-only text counts as remote even with exclusions ("US (except
+        # Alaska)"), but a concrete country ("Luxor, Egypt") does not.
+        return _has_region_signal(loc), regions
     return False, regions
