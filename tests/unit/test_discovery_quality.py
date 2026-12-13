@@ -310,3 +310,50 @@ def test_partial_ai_failures_complete_with_errors(env):
     assert run.status == RunStatus.COMPLETED
     assert run.error_message == "Completed with 1 error"
     assert not [c for c in sent.call_args_list if c.args[3] == "failed"]
+
+
+def test_unavailable_provider_and_source_notes_reach_run_message():
+    stats = {
+        "errors": 0,
+        "ai_attempts": 3,
+        "notes": ["AI provider groq unavailable for this run (401)"],
+    }
+    outcome, msg = run_outcome(stats)
+    assert outcome == "completed"
+    assert msg.startswith("Completed with 1 warning") and "groq" in msg
+    stats.update(errors=3)
+    outcome, msg = run_outcome(stats)
+    assert outcome == "failed" and "groq" in msg
+
+
+def test_identical_job_is_not_rescored(env):
+    settings, profile, drivers, ai = env
+    gh, lv = Platform.GREENHOUSE, Platform.LEVER
+    # Same text on two different external ids (e.g. re-posted listing).
+    a = _posting(gh, 1, company="Same Co")
+    b = _posting(lv, 1, company="Same Co")
+    b.title, b.description, b.location = a.title, a.description, a.location
+    drivers["greenhouse"] = FakeDriver(gh, [a])
+    drivers["lever"] = FakeDriver(lv, [b])
+    settings.discovery.dedupe = False
+    stats = pipeline.run_pipeline(settings, profile)
+    assert ai.calls == 1
+    assert stats["matched"] == 2 and stats["cache_hits"] == 1
+    s = get_session(settings)
+    try:
+        rows = list(s.scalars(select(MatchResult)))
+    finally:
+        s.close()
+    assert len(rows) == 2 and len({r.content_hash for r in rows}) == 1
+    assert rows[0].score == rows[1].score
+
+
+def test_matching_is_deterministic_settings():
+    from job_agent.ai.job_matcher import MATCH_SEED, JobMatcher
+    from unittest.mock import MagicMock
+
+    ai = MagicMock()
+    ai.complete.return_value = GOOD
+    JobMatcher(ai).match(_posting(Platform.GREENHOUSE, 1), {"skills": {}})
+    kw = ai.complete.call_args.kwargs
+    assert kw["temperature"] == 0.0 and kw["seed"] == MATCH_SEED

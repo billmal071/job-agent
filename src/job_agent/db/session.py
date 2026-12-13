@@ -63,6 +63,7 @@ def _migrate(engine) -> None:
         ("jobs", "region", "VARCHAR(255) DEFAULT ''"),
         ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
         ("jobs", "dedupe_key", "VARCHAR(600)"),
+        ("match_results", "content_hash", "VARCHAR(64)"),
     ]
 
     with engine.connect() as conn:

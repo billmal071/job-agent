@@ -39,6 +39,7 @@ from job_agent.orchestrator.pipeline_steps import (
     generate_cold_email_draft,
     get_matched_skills_for_job,
     match_job,
+    cached_match,
 )
 from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
@@ -861,59 +862,71 @@ def run_pipeline(
                         session.commit()
                         continue
 
-                    # Check if AI match budget is exhausted
-                    # Failed match attempts never bump call_count; other AI calls
-                    # (resume, cover letter) do, so budget on whichever is larger.
-                    ai_used = max(
-                        match_attempts_run, ai_client.call_count - ai_calls_start
-                    )
-                    if ai_used >= match_cap:
-                        log.info(
-                            "match_quota_reached",
-                            limit=match_cap,
-                            remaining_jobs=len(postings_with_flags)
-                            - stats["discovered"],
-                        )
-                        job.status = JobStatus.DISCOVERED
-                        session.commit()
-                        if plat not in quota_hit and not catchup:
-                            quota_hit.append(plat)
-                        continue
-
-                    # Match (failed attempts count toward the cap)
-                    match_attempts_run += 1
-                    stats["ai_attempts"] += 1
-                    score = match_job(
+                    # An identical job (same prompt hash) is never rescored.
+                    score = cached_match(
                         job=job,
                         posting=posting,
                         matcher=matcher,
                         match_repo=match_repo,
                         profile=profile,
                     )
-                    if score.error:
-                        # Leave unscored/DISCOVERED; retried later with backoff.
-                        stats["errors"] += 1
-                        job.match_attempts = (job.match_attempts or 0) + 1
-                        job.last_match_attempt_at = datetime.now(timezone.utc).replace(
-                            tzinfo=None
+                    if score is not None:
+                        stats["matched"] += 1
+                        stats["cache_hits"] = stats.get("cache_hits", 0) + 1
+                    else:
+                        # Check if AI match budget is exhausted
+                        # Failed match attempts never bump call_count; other AI calls
+                        # (resume, cover letter) do, so budget on whichever is larger.
+                        ai_used = max(
+                            match_attempts_run, ai_client.call_count - ai_calls_start
                         )
-                        session.commit()
-                        budget.fail_streak += 1
-                        if budget.fail_streak >= 3:
-                            log.error(
-                                "match_circuit_breaker_open",
-                                failures=budget.fail_streak,
+                        if ai_used >= match_cap:
+                            log.info(
+                                "match_quota_reached",
+                                limit=match_cap,
+                                remaining_jobs=len(postings_with_flags)
+                                - stats["discovered"],
                             )
-                            stats["circuit_breaker_trips"] += 1
-                            budget.tripped = True
-                            warnings.append(
-                                f"{plat}: AI circuit breaker tripped "
-                                f"({budget.fail_streak} consecutive failures)"
-                            )
-                            break
-                        continue
-                    stats["matched"] += 1
-                    budget.fail_streak = 0
+                            job.status = JobStatus.DISCOVERED
+                            session.commit()
+                            if plat not in quota_hit and not catchup:
+                                quota_hit.append(plat)
+                            continue
+
+                        # Match (failed attempts count toward the cap)
+                        match_attempts_run += 1
+                        stats["ai_attempts"] += 1
+                        score = match_job(
+                            job=job,
+                            posting=posting,
+                            matcher=matcher,
+                            match_repo=match_repo,
+                            profile=profile,
+                        )
+                        if score.error:
+                            # Leave unscored/DISCOVERED; retried later with backoff.
+                            stats["errors"] += 1
+                            job.match_attempts = (job.match_attempts or 0) + 1
+                            job.last_match_attempt_at = datetime.now(
+                                timezone.utc
+                            ).replace(tzinfo=None)
+                            session.commit()
+                            budget.fail_streak += 1
+                            if budget.fail_streak >= 3:
+                                log.error(
+                                    "match_circuit_breaker_open",
+                                    failures=budget.fail_streak,
+                                )
+                                stats["circuit_breaker_trips"] += 1
+                                budget.tripped = True
+                                warnings.append(
+                                    f"{plat}: AI circuit breaker tripped "
+                                    f"({budget.fail_streak} consecutive failures)"
+                                )
+                                break
+                            continue
+                        stats["matched"] += 1
+                        budget.fail_streak = 0
 
                     # Decide
                     pending: tuple[str, str] | None = None
@@ -1019,6 +1032,10 @@ def run_pipeline(
                 for plat_name in approved_plats & set(plat_status):
                     emit(plat_name, "done")
 
+        for prov, reason in (getattr(ai_client, "unavailable", None) or {}).items():
+            stats["notes"].append(
+                f"AI provider {prov} unavailable for this run ({reason})"
+            )
         status, message = run_outcome(stats)
         if status == "failed":
             alerts.add_run_failure("AI provider unavailable", message)

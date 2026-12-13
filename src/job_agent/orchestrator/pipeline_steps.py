@@ -7,7 +7,7 @@ import json
 from job_agent.ai.cold_email import ColdEmailGenerator
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
-from job_agent.ai.job_matcher import JobMatcher
+from job_agent.ai.job_matcher import JobMatcher, MatchScore
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.config import Settings
 from job_agent.db.models import (
@@ -35,6 +35,52 @@ def skip_job(job: Job, reason: str) -> None:
     log.info("job_prefilter_skipped", job_id=job.id, reason=job.skip_reason)
 
 
+def cached_match(
+    *,
+    job: Job,
+    posting: JobPosting,
+    matcher: JobMatcher,
+    match_repo: MatchResultRepository,
+    profile: dict,
+) -> MatchScore | None:
+    """Reuse the stored score of an identical job (same prompt hash), if any.
+
+    Costs no AI call. Returns the MatchScore after storing a copy for ``job``,
+    or None when the job has never been scored with this content.
+    """
+    chash = matcher.content_hash(posting, profile)
+    prior = match_repo.get_by_content_hash(chash)
+    if prior is None or prior.job_id == job.id:
+        return None
+    score = MatchScore(
+        score=prior.score,
+        reasoning=prior.reasoning,
+        matched_skills=parse_json_list(prior.matched_skills),
+        missing_skills=parse_json_list(prior.missing_skills),
+        role_fit=prior.role_fit,
+        red_flags=parse_json_list(prior.red_flags),
+    )
+    _store_match(job, score, match_repo, chash)
+    log.info("job_match_cache_hit", job_id=job.id, score=score.score)
+    return score
+
+
+def _store_match(
+    job: Job, score: MatchScore, match_repo: MatchResultRepository, chash: str
+) -> None:
+    match_repo.create(
+        job_id=job.id,
+        score=score.score,
+        reasoning=score.reasoning,
+        matched_skills=score.matched_skills,
+        missing_skills=score.missing_skills,
+        role_fit=score.role_fit,
+        red_flags=score.red_flags,
+        content_hash=chash,
+    )
+    job.status = JobStatus.MATCHED
+
+
 def match_job(
     *,
     job: Job,
@@ -56,16 +102,7 @@ def match_job(
         # Decided by a cheap rule, not the AI: no fake score is stored.
         skip_job(job, score.reasoning)
         return score
-    match_repo.create(
-        job_id=job.id,
-        score=score.score,
-        reasoning=score.reasoning,
-        matched_skills=score.matched_skills,
-        missing_skills=score.missing_skills,
-        role_fit=score.role_fit,
-        red_flags=score.red_flags,
-    )
-    job.status = JobStatus.MATCHED
+    _store_match(job, score, match_repo, matcher.content_hash(posting, profile))
     log.info("job_matched", job_id=job.id, score=score.score, title=job.title)
     return score
 

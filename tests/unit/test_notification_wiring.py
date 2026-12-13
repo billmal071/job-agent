@@ -324,6 +324,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
         monkeypatch.setattr(pipeline, name, MagicMock())
     pipeline.AIClient.return_value.call_count = 0
     pipeline.JobMatcher.return_value.prefilter.return_value = None
+    monkeypatch.setattr(pipeline, "cached_match", lambda **k: None)
     monkeypatch.setattr(pipeline, "build_candidate_summary", lambda p: "")
     monkeypatch.setattr(
         pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())

@@ -204,8 +204,10 @@ class MatchResultRepository:
         missing_skills: list[str] | None = None,
         role_fit: str = "",
         red_flags: list[str] | None = None,
+        content_hash: str | None = None,
     ) -> MatchResult:
         result = MatchResult(
+            content_hash=content_hash,
             job_id=job_id,
             score=score,
             reasoning=reasoning,
@@ -220,6 +222,14 @@ class MatchResultRepository:
 
     def get_by_job_id(self, job_id: int) -> MatchResult | None:
         stmt = select(MatchResult).where(MatchResult.job_id == job_id)
+        return self.session.scalars(stmt).first()
+
+    def get_by_content_hash(self, content_hash: str) -> MatchResult | None:
+        stmt = (
+            select(MatchResult)
+            .where(MatchResult.content_hash == content_hash)
+            .order_by(MatchResult.id)
+        )
         return self.session.scalars(stmt).first()
 
 

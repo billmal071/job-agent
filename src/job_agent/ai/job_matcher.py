@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -14,6 +15,9 @@ from job_agent.platforms.base import JobPosting
 from job_agent.utils.logging import get_logger, scrub_secrets
 
 log = get_logger(__name__)
+
+# Deterministic scoring: same job text -> same score (where providers allow).
+MATCH_SEED = 42
 
 _NOISE_WORDS = frozenset(
     {
@@ -211,14 +215,19 @@ class JobMatcher:
                 )
         return None
 
-    def _score(self, job: JobPosting, profile: dict[str, Any]) -> MatchScore:
-        """Ask the AI to score a job that passed the pre-filters."""
+    def content_hash(self, job: JobPosting, profile: dict[str, Any]) -> str:
+        """Hash of everything the AI sees: same hash -> same score, no new call."""
+        return hashlib.sha256(
+            self._build_prompt(job, profile).encode("utf-8")
+        ).hexdigest()
+
+    def _build_prompt(self, job: JobPosting, profile: dict[str, Any]) -> str:
         exclusions = profile.get("exclusions", {})
         # Build prompt
         skills = profile.get("skills", {})
         search = profile.get("search", {})
 
-        prompt = JOB_MATCH_TEMPLATE.render(
+        return JOB_MATCH_TEMPLATE.render(
             job_title=job.title,
             company=job.company,
             location=job.location,
@@ -233,12 +242,16 @@ class JobMatcher:
             excluded_keywords=exclusions.get("keywords", []),
         )
 
+    def _score(self, job: JobPosting, profile: dict[str, Any]) -> MatchScore:
+        """Ask the AI to score a job that passed the pre-filters."""
+        prompt = self._build_prompt(job, profile)
         try:
             extra = {"effort": self.thinking_effort} if self.thinking_effort else {}
             response = self.ai.complete(
                 prompt=prompt,
                 system="You are a precise job matching AI. Always respond with valid JSON only.",
-                temperature=0.2,
+                temperature=0.0,
+                seed=MATCH_SEED,
                 **extra,
             )
             return self._parse_response(response)

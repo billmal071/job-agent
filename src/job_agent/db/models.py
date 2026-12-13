@@ -141,6 +141,9 @@ class MatchResult(Base):
     missing_skills: Mapped[str] = mapped_column(Text, default="")  # JSON list
     role_fit: Mapped[str] = mapped_column(Text, default="")
     red_flags: Mapped[str] = mapped_column(Text, default="")  # JSON list
+    # sha256 of the match prompt (job text + profile + template); an unchanged
+    # job is never rescored.
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
     job: Mapped[Job] = relationship(back_populates="match_result")
