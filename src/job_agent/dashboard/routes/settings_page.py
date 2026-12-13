@@ -25,12 +25,13 @@ bp = Blueprint("settings_page", __name__)
 _ENV_PATH = Path(".env")
 _ENV_EXAMPLE_PATH = Path(".env.example")
 
-_AI_PROVIDERS = ["gemini", "groq", "openrouter", "ollama", "anthropic"]
+_AI_PROVIDERS = ["gemini", "groq", "openrouter", "openai", "ollama", "anthropic"]
 
 _PROVIDER_KEY_FIELDS = {
     "gemini": "gemini_api_key",
     "groq": "groq_api_key",
     "openrouter": "openrouter_api_key",
+    "openai": "openai_api_key",
     "anthropic": "anthropic_api_key",
 }
 
@@ -104,6 +105,7 @@ def index():
             "gemini_key": _mask_key(settings.gemini_api_key),
             "groq_key": _mask_key(settings.groq_api_key),
             "openrouter_key": _mask_key(settings.openrouter_api_key),
+            "openai_key": _mask_key(settings.openai_api_key),
             "anthropic_key": _mask_key(settings.anthropic_api_key),
             "providers": _AI_PROVIDERS,
         }
@@ -234,6 +236,7 @@ def update_ai_provider():
         "gemini_api_key": request.form.get("gemini_api_key", "").strip(),
         "groq_api_key": request.form.get("groq_api_key", "").strip(),
         "openrouter_api_key": request.form.get("openrouter_api_key", "").strip(),
+        "openai_api_key": request.form.get("openai_api_key", "").strip(),
         "anthropic_api_key": request.form.get("anthropic_api_key", "").strip(),
     }
 

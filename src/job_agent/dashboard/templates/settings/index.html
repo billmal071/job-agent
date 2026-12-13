@@ -94,6 +94,14 @@
                            placeholder="{{ ai_config.openrouter_key or 'Not set' }}">
                 </div>
 
+                <div class="ai-key-group" data-provider="openai">
+                    <label class="form-label">OpenAI API Key
+                        <a href="https://platform.openai.com/api-keys" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key</a>
+                    </label>
+                    <input type="password" name="openai_api_key" class="form-control"
+                           placeholder="{{ ai_config.openai_key or 'Not set' }}">
+                </div>
+
                 <div class="ai-key-group" data-provider="anthropic">
                     <label class="form-label">Anthropic API Key
                         <a href="https://console.anthropic.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key (paid)</a>
