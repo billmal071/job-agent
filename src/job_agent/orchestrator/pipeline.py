@@ -337,8 +337,13 @@ def run_pipeline(
     platform_name: str | None = None,
     *,
     discover_only: bool = False,
+    on_progress=None,
 ) -> dict[str, int]:
-    """Run the full discover → match → decide → apply pipeline."""
+    """Run the full discover → match → decide → apply pipeline.
+
+    ``on_progress`` (optional) receives ``{"phase": str, "platforms": {name: text},
+    "warnings": [str]}`` snapshots so a UI can show per-platform status.
+    """
     profile = load_profile(profile_path)
     search = profile.get("search", {})
     stats = {"discovered": 0, "matched": 0, "applied": 0, "queued": 0, "skipped": 0}
@@ -359,6 +364,27 @@ def run_pipeline(
             if cfg.enabled:
                 platforms_to_run.append(p)
 
+    plat_status: dict[str, str] = {p: "waiting" for p in platforms_to_run}
+    warnings: list[str] = []
+
+    def emit(plat: str | None = None, text: str | None = None) -> None:
+        if plat is not None and text is not None:
+            plat_status[plat] = text
+        if on_progress is None:
+            return
+        try:
+            on_progress(
+                {
+                    "phase": f"{plat}: {text}" if plat else "",
+                    "platforms": dict(plat_status),
+                    "warnings": list(warnings),
+                }
+            )
+        except Exception:  # progress reporting must never break the run
+            log.debug("progress_callback_failed")
+
+    emit()
+
     session = get_session(settings)
     job_repo = JobRepository(session)
     match_repo = MatchResultRepository(session)
@@ -372,15 +398,26 @@ def run_pipeline(
     try:
         for plat in platforms_to_run:
             browser_opts = _resolve_browser_opts(plat, settings)
+            emit(plat, "starting browser")
             with BrowserManager(settings, **browser_opts) as browser:
                 bind_contextvars(platform=plat)
+                notice = getattr(browser, "fallback_notice", "")
+                if notice and notice not in warnings:
+                    warnings.append(notice)
+                    emit(plat, "starting browser")
                 driver = get_platform_driver(plat, settings, browser)
 
+                emit(plat, "logging in")
                 if not _login_driver(driver, plat, session, ai_client, profile):
+                    emit(plat, "skipped (no credentials)")
                     continue
 
                 # Discover postings
+                emit(plat, "searching for jobs")
                 postings_with_flags = _discover_postings(driver, search, job_repo)
+                total_found = len(postings_with_flags)
+                emit(plat, f"found {total_found} new")
+                done_count = 0
 
                 match_cap = settings.matching.max_ai_calls_per_run
                 match_calls_at_start = ai_client.call_count
@@ -488,8 +525,11 @@ def run_pipeline(
                         stats["skipped"] += 1
 
                     session.commit()
+                    done_count += 1
+                    emit(plat, f"matching {done_count}/{total_found}")
 
                 driver.close()
+                emit(plat, f"done ({total_found} new)")
 
         # Process approved jobs from the review queue (skip in discover-only mode)
         if discover_only:

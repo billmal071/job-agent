@@ -37,6 +37,7 @@ class BrowserManager:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._camoufox_ctx = None  # Camoufox context manager
+        self.fallback_notice = ""
         self._contexts: dict[str, BrowserContext] = {}
         self._state_dir = Path(settings.browser.state_dir).expanduser()
         self._state_dir.mkdir(parents=True, exist_ok=True)
@@ -45,7 +46,7 @@ class BrowserManager:
         """Launch or connect to a browser instance."""
         if self._use_cdp:
             self._start_cdp()
-        elif self._use_camoufox:
+        elif self._use_camoufox and self._camoufox_cached():
             self._start_camoufox()
         else:
             self._start_playwright()
@@ -66,6 +67,26 @@ class BrowserManager:
                 "Then retry the job-agent command."
             ) from e
         log.info("cdp_connected", url=cdp_url)
+
+    def _camoufox_cached(self) -> bool:
+        """True if Camoufox is already downloaded.
+
+        Camoufox silently downloads ~1.3GB on first launch; avoid that surprise
+        and fall back to plain Playwright Chromium instead.
+        """
+        try:
+            from camoufox.pkgman import camoufox_path
+
+            camoufox_path(download_if_missing=False)
+            return True
+        except Exception:
+            self._use_camoufox = False
+            self.fallback_notice = (
+                "Camoufox is not downloaded (about 1.3GB); using standard Chromium "
+                "instead. Run `uv run python -m camoufox fetch` to install it."
+            )
+            log.warning("camoufox_missing_fallback", notice=self.fallback_notice)
+            return False
 
     def _start_camoufox(self) -> None:
         """Launch Camoufox anti-detection browser."""

@@ -15,6 +15,24 @@ from job_agent.utils.logging import get_logger
 log = get_logger(__name__)
 
 
+def _cleanup_orphaned_runs(settings: Settings) -> None:
+    """Runs still RUNNING at startup were killed mid-run; mark them failed."""
+    from job_agent.db.repository import AgentRunRepository
+    from job_agent.db.session import get_session
+
+    try:
+        session = get_session(settings)
+        try:
+            count = AgentRunRepository(session).mark_orphaned_running()
+            session.commit()
+            if count:
+                log.warning("orphaned_runs_marked_failed", count=count)
+        finally:
+            session.close()
+    except Exception as e:  # DB may not be initialised yet
+        log.debug("orphaned_run_cleanup_skipped", error=str(e))
+
+
 def create_app(settings: Settings | None = None) -> Flask:
     """Create and configure the Flask application."""
     if settings is None:
@@ -81,6 +99,8 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.register_blueprint(actions_bp, url_prefix="/actions")
     app.register_blueprint(discord_bp, url_prefix="/discord")
     app.register_blueprint(runs_bp, url_prefix="/runs")
+
+    _cleanup_orphaned_runs(settings)
 
     # Health check
     @app.route("/health")

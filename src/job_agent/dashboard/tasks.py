@@ -30,6 +30,9 @@ class TaskInfo:
     progress: dict = field(default_factory=dict)
 
 
+_current = threading.local()
+
+
 class TaskRunner:
     """Simple in-memory task tracker that runs functions in background threads."""
 
@@ -55,7 +58,14 @@ class TaskRunner:
         thread.start()
         return task_id
 
+    def report(self, data: dict) -> None:
+        """Update progress for the task running on the calling thread (no-op elsewhere)."""
+        task_id = getattr(_current, "task_id", None)
+        if task_id:
+            self.update_progress(task_id, data)
+
     def _execute(self, task_id: str, fn: Callable, args: tuple, kwargs: dict) -> None:
+        _current.task_id = task_id
         try:
             result = fn(*args, **kwargs)
             with self._lock:
@@ -73,6 +83,8 @@ class TaskRunner:
                 task.status = TaskStatus.FAILED
                 task.error = str(exc)
                 task.finished_at = datetime.now(timezone.utc)
+        finally:
+            _current.task_id = None
 
     def cancel(self, task_id: str) -> bool:
         """Signal cancellation for a running task."""

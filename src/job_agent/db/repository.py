@@ -379,6 +379,21 @@ class AgentRunRepository:
             self.session.flush()
         return run
 
+    def mark_orphaned_running(self) -> int:
+        """Mark RUNNING runs left behind by a killed process as FAILED."""
+        result = self.session.execute(
+            update(AgentRun)
+            .where(AgentRun.status == RunStatus.RUNNING)
+            .values(
+                status=RunStatus.FAILED,
+                finished_at=datetime.now(timezone.utc),
+                error_message="Interrupted: process stopped before the run finished",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.flush()
+        return result.rowcount or 0
+
     def get_latest(self, limit: int = 10) -> list[AgentRun]:
         stmt = select(AgentRun).order_by(AgentRun.started_at.desc()).limit(limit)
         return list(self.session.scalars(stmt).all())
