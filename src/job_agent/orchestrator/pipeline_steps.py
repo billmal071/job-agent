@@ -308,6 +308,7 @@ def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
     from job_agent.utils.job_text import dedupe_key
 
     repaired = 0
+    dirty = False
     for job in session.execute(select(Job)).scalars():
         changed = False
         for attr in ("title", "company", "location"):
@@ -323,7 +324,14 @@ def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
             repaired += 1
             if apply:
                 job.dedupe_key = dedupe_key(job.title, job.company, job.location)
-    if apply and repaired:
+        elif apply:
+            # Legacy keys may predate text cleanup: keep them in sync so a
+            # repost matches the stored row (column is not unique).
+            key = dedupe_key(job.title or "", job.company or "", job.location or "")
+            if job.dedupe_key is not None and job.dedupe_key != key:
+                job.dedupe_key = key
+                dirty = True
+    if apply and (repaired or dirty):
         session.commit()
     return {"repaired": repaired}
 

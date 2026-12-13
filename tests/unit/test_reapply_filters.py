@@ -133,3 +133,28 @@ def test_other_profiles_jobs_untouched(env):
     assert reapply_filters(s, prof, DiscoveryConfig(), apply=True)["skipped"] == 1
     assert mine.status == JobStatus.SKIPPED
     assert other.status == JobStatus.MATCHED
+
+
+def test_startup_backfill_recomputes_stale_legacy_keys(env):
+    from job_agent.db.session import _backfill_dedupe_keys, get_engine
+    from job_agent.utils.job_text import dedupe_key
+
+    s, settings, _ = env
+    j = _job(1, title="Backend Dev\nBackend Dev", company="Acme", location="Austin")
+    j.dedupe_key = "acme|backend dev backend dev|austin"
+    s.add(j)
+    s.commit()
+    _backfill_dedupe_keys(get_engine(settings))
+    s.expire_all()
+    assert s.get(Job, j.id).dedupe_key == dedupe_key("Backend Dev", "Acme", "Austin")
+
+
+def test_repair_resyncs_stale_keys_on_clean_rows(env):
+    s, _, _ = env
+    j = _job(2, title="Backend Dev", company="Acme", location="Austin")
+    j.dedupe_key = "stale"
+    s.add(j)
+    s.commit()
+    repair_duplicated_text(s, apply=True)
+    s.expire_all()
+    assert s.get(Job, j.id).dedupe_key == "acme|backend dev|austin"

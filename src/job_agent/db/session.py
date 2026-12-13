@@ -81,24 +81,42 @@ def _migrate(engine) -> None:
 
 
 def _backfill_dedupe_keys(engine) -> None:
-    """Compute dedupe_key for jobs stored before the column existed."""
+    """Compute dedupe_key for jobs stored before the column existed.
+
+    Also recomputes keys of rows whose text holds line breaks (duplicated
+    "X\\nX" text from older scrapes): the key is derived from the cleaned text,
+    as for newly discovered postings, so reposts still match. The column is
+    not unique, so recomputing can never violate a constraint.
+    """
     import sqlalchemy
 
+    from job_agent.platforms.base import clean_text
     from job_agent.utils.job_text import dedupe_key
 
     with engine.begin() as conn:
         rows = conn.execute(
             sqlalchemy.text(
-                "SELECT id, title, company, location FROM jobs WHERE dedupe_key IS NULL"
+                "SELECT id, title, company, location, dedupe_key FROM jobs "
+                "WHERE dedupe_key IS NULL "
+                "OR title LIKE '%' || char(10) || '%' "
+                "OR company LIKE '%' || char(10) || '%' "
+                "OR location LIKE '%' || char(10) || '%' "
+                "OR title LIKE '%' || char(13) || '%' "
+                "OR company LIKE '%' || char(13) || '%' "
+                "OR location LIKE '%' || char(13) || '%'"
             )
         ).all()
-        for job_id, title, company, location in rows:
+        for job_id, title, company, location, old in rows:
+            key = dedupe_key(
+                clean_text(title or ""),
+                clean_text(company or ""),
+                clean_text(location or ""),
+            )
+            if key == old:
+                continue
             conn.execute(
                 sqlalchemy.text("UPDATE jobs SET dedupe_key = :k WHERE id = :i"),
-                {
-                    "k": dedupe_key(title or "", company or "", location or ""),
-                    "i": job_id,
-                },
+                {"k": key, "i": job_id},
             )
 
 

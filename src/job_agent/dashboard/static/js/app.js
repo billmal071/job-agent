@@ -437,6 +437,11 @@
     reset();
     // Counts refresh out-of-band, which can show or hide chips.
     document.body.addEventListener('htmx:afterSwap', reset);
+    // The row can be collapsed (<=768px) until Filters opens: restore the tab
+    // stop when it opens or the viewport crosses the breakpoint.
+    var ft = document.getElementById('filters-toggle');
+    if (ft) ft.addEventListener('click', reset);
+    window.addEventListener('resize', reset);
     group.addEventListener('focusin', function (e) { if (all.indexOf(e.target) >= 0) setTab(e.target); });
     group.addEventListener('keydown', function (e) {
       var items = vis(), i = items.indexOf(e.target);
