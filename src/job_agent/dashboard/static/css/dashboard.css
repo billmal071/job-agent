@@ -368,3 +368,15 @@ input[type="file"]::file-selector-button:hover { background: var(--bg-elevated);
 
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); margin-bottom: var(--sp-4); }
 @media (max-width: 768px) { .form-grid { grid-template-columns: 1fr; } }
+
+/* Job detail: two columns on wide screens, stacked below 900px. */
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 1.25rem; }
+.detail-grid > * { min-width: 0; }
+.detail-grid .description-text { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Credential rows wrap instead of overflowing on very narrow screens. */
+.credential-item { flex-wrap: wrap; }
+.credential-item > div:first-child { min-width: 8rem; }

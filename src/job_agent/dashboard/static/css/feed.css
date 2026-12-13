@@ -306,7 +306,7 @@ kbd {
   .score::before { inset: 3px; }
   .score-num { font-size: 0.95rem; }
   .job-where { max-width: 100%; }
-  .job-actions { grid-column: 1 / -1; }
+  .job-actions { grid-column: 1 / -1; flex-wrap: wrap; }
   .job-actions .act-apply { flex: 1 1 auto; }
   .job-actions .act-skip { flex: 0 0 auto; }
   .job-reason { -webkit-line-clamp: 4; }

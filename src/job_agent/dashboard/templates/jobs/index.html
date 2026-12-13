@@ -8,14 +8,14 @@
             All jobs
         </h2>
     </div>
-    <span class="text-sm text-muted mono">{{ jobs|length }} results</span>
+    <span class="text-sm text-muted mono">{% if total %}{{ "{:,}".format(first_shown) }}&ndash;{{ "{:,}".format(last_shown) }} of {{ "{:,}".format(total) }}{% else %}0 results{% endif %}</span>
 </div>
 
 <!-- Filters -->
 <form method="get" class="filter-bar ">
     <div class="filter-group">
-        <label class="form-label">Platform</label>
-        <select name="platform" class="form-select">
+        <label class="form-label" for="jf-platform">Platform</label>
+        <select id="jf-platform" name="platform" class="form-select">
             <option value="">All Platforms</option>
             {% for p in platforms %}
             <option value="{{ p.value }}" {{ 'selected' if current_platform == p.value }}>{{ p|platform_name }}</option>
@@ -23,14 +23,12 @@
         </select>
     </div>
     <div class="filter-group">
-        <label class="form-label">Status</label>
-        <select name="status" class="form-select">
+        <label class="form-label" for="jf-status">Status</label>
+        <select id="jf-status" name="status" class="form-select">
             <option value="">All Statuses</option>
-            <option value="discovered" {{ 'selected' if request.args.get('status') == 'discovered' }}>Discovered</option>
-            <option value="matched" {{ 'selected' if request.args.get('status') == 'matched' }}>Matched</option>
-            <option value="queued" {{ 'selected' if request.args.get('status') == 'queued' }}>Queued</option>
-            <option value="applied" {{ 'selected' if request.args.get('status') == 'applied' }}>Applied</option>
-            <option value="skipped" {{ 'selected' if request.args.get('status') == 'skipped' }}>Skipped</option>
+            {% for st in statuses %}
+            <option value="{{ st.value }}" {{ 'selected' if current_status == st.value }}>{{ st.value|replace('_', ' ')|capitalize }}</option>
+            {% endfor %}
         </select>
     </div>
     <div class="filter-group">
@@ -134,4 +132,12 @@
         {% endif %}
     </div>
 </div>
+
+{% if total_pages > 1 %}
+<nav class="pager" aria-label="Pagination">
+    {% if page > 1 %}<a class="btn btn-ghost btn-sm" rel="prev" href="{{ url_for('jobs.index', page=page - 1, **page_args) }}"><i class="bi bi-chevron-left"></i> Previous</a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Previous</span>{% endif %}
+    <span class="text-sm text-muted mono">Page {{ page }} of {{ "{:,}".format(total_pages) }}</span>
+    {% if page < total_pages %}<a class="btn btn-ghost btn-sm" rel="next" href="{{ url_for('jobs.index', page=page + 1, **page_args) }}">Next <i class="bi bi-chevron-right"></i></a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Next</span>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from flask import Blueprint, render_template, request, current_app, send_file
@@ -15,6 +16,8 @@ from job_agent.utils.logging import get_logger
 log = get_logger(__name__)
 
 bp = Blueprint("jobs", __name__)
+
+PER_PAGE = 50
 
 
 @bp.route("/")
@@ -30,9 +33,7 @@ def index():
         bookmark_filter = request.args.get("bookmarked")
         score_min = request.args.get("score_min", type=float)
         score_max = request.args.get("score_max", type=float)
-        page = request.args.get("page", 1, type=int)
-        per_page = 50
-        offset = (page - 1) * per_page
+        page = max(1, request.args.get("page", 1, type=int) or 1)
 
         platform = None
         if platform_filter:
@@ -48,31 +49,20 @@ def index():
             except ValueError:
                 pass
 
-        bookmarked = None
-        if bookmark_filter == "1":
-            bookmarked = True
-
-        jobs = job_repo.list_all(
+        bookmarked = True if bookmark_filter == "1" else None
+        filters = dict(
             platform=platform,
             status=status,
             bookmarked=bookmarked,
-            limit=per_page,
-            offset=offset,
+            score_min=score_min,
+            score_max=score_max,
         )
-
-        # Apply score filtering in Python (requires match_result join)
-        if score_min is not None or score_max is not None:
-            filtered = []
-            for job in jobs:
-                if job.match_result is None:
-                    continue
-                score = job.match_result.score
-                if score_min is not None and score < score_min:
-                    continue
-                if score_max is not None and score > score_max:
-                    continue
-                filtered.append(job)
-            jobs = filtered
+        total = job_repo.count_all(**filters)
+        total_pages = max(1, math.ceil(total / PER_PAGE))
+        page = min(page, total_pages)
+        jobs = job_repo.list_all(
+            limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters
+        )
 
         return render_template(
             "jobs/index.html",
@@ -85,6 +75,15 @@ def index():
             current_score_max=score_max,
             current_bookmarked=bookmark_filter or "",
             page=page,
+            total=total,
+            total_pages=total_pages,
+            first_shown=(page - 1) * PER_PAGE + 1 if total else 0,
+            last_shown=(page - 1) * PER_PAGE + len(jobs),
+            page_args={
+                k: v
+                for k, v in request.args.items(multi=True)
+                if k != "page" and v != ""
+            },
         )
     finally:
         session.close()
@@ -128,7 +127,11 @@ def detail(job_id: int):
         job = job_repo.get_by_id(job_id)
 
         if job is None:
-            return render_template("errors/404.html", message="Job not found"), 404
+            return render_template(
+                "errors/404.html",
+                title="Job not found",
+                message="This job does not exist (it may have been removed).",
+            ), 404
 
         match_result = job.match_result
         matched_skills = []

@@ -73,6 +73,105 @@
     if (d.message) toast(d.message, d.kind, d.undo);
   });
 
+  // ---- Global request error handling ----
+  // htmx 1.x never swaps 4xx/5xx and is silent about them, so report failures here.
+  var lastToast = { msg: '', at: 0 };
+  function toastOnce(msg, kind) {
+    var now = Date.now();
+    if (lastToast.msg === msg && now - lastToast.at < 6000) return;  // polling must not spam
+    lastToast = { msg: msg, at: now };
+    toast(msg, kind || 'danger');
+  }
+  function serverMessage(xhr) {
+    var text = '';
+    try {
+      var doc = new DOMParser().parseFromString(xhr.responseText || '', 'text/html');
+      text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (_) {}
+    if (text.length > 240) text = text.slice(0, 240) + '\u2026';
+    return text;
+  }
+  function pathOf(detail) { return (detail.pathInfo && detail.pathInfo.requestPath) || ''; }
+  function isStatusPoll(detail) { return /\/actions\/status\//.test(pathOf(detail)); }
+  var pollFails = 0;
+
+  document.body.addEventListener('htmx:beforeSwap', function (e) {
+    var d = e.detail, xhr = d.xhr;
+    if (!xhr || xhr.status < 400) return;
+    var tgt = d.target;
+    // A lost task id (404/410) or a refused action: swap the server's message into the
+    // status area (which also ends polling, since the replacement has no hx-trigger).
+    if (isStatusPoll(d) && (xhr.status === 404 || xhr.status === 410)) {
+      d.shouldSwap = true; d.isError = false;
+      toastOnce('That run was lost (the dashboard restarted or the task expired). Check Runs for the outcome.', 'warning');
+    } else if (tgt && tgt.id === 'action-status' && xhr.status < 500 && /id="action-status"/.test(xhr.responseText || '')) {
+      d.shouldSwap = true; d.isError = false;
+      toastOnce(serverMessage(xhr) || ('Request failed (' + xhr.status + ')'), 'danger');
+    }
+  });
+  document.body.addEventListener('htmx:responseError', function (e) {
+    var xhr = e.detail.xhr;
+    if (!xhr) return;
+    // Routes that already sent a toast via HX-Trigger have said what went wrong.
+    if ((xhr.getResponseHeader('HX-Trigger') || '').indexOf('"toast"') >= 0) return;
+    toastOnce(serverMessage(xhr) || ('Request failed (' + xhr.status + ')'), 'danger');
+  });
+  document.body.addEventListener('htmx:sendError', function (e) {
+    if (isStatusPoll(e.detail)) {
+      // Dashboard unreachable while polling a run: stop after a few misses.
+      if (++pollFails >= 5) {
+        var el = e.detail.elt;
+        if (el && el.isConnected) {
+          el.outerHTML = '<div id="action-status" class="run-status"><div class="alert alert-warning">Lost contact with the dashboard. Reload the page to check on the run.</div></div>';
+        }
+        pollFails = 0;
+      }
+    }
+    toastOnce('Cannot reach the dashboard. Is it still running?', 'danger');
+  });
+  document.body.addEventListener('htmx:afterRequest', function (e) {
+    if (e.detail.successful && isStatusPoll(e.detail)) pollFails = 0;
+  });
+
+  // ---- Filter controls <-> URL ----
+  var FILTER_DEFAULTS = { q: '', status: 'review', sort: 'score', min_score: '0' };
+  // Keep the pushed URL clean: leave out parameters that are just the defaults.
+  document.body.addEventListener('htmx:configRequest', function (e) {
+    var el = e.detail.elt;
+    if (!el || el.id !== 'filters') return;
+    Object.keys(FILTER_DEFAULTS).forEach(function (k) {
+      if (e.detail.parameters[k] === FILTER_DEFAULTS[k]) delete e.detail.parameters[k];
+    });
+  });
+  function setSelect(id, value, label) {
+    var sel = document.getElementById(id);
+    if (!sel) return;
+    if (!Array.prototype.some.call(sel.options, function (o) { return o.value === value; })) {
+      var o = document.createElement('option');
+      o.value = value; o.textContent = label || value;
+      sel.appendChild(o);
+    }
+    sel.value = value;
+  }
+  // Back/forward restores the page body but not control state: re-sync from the URL.
+  function syncFiltersFromUrl() {
+    var form = document.getElementById('filters');
+    if (!form) return;
+    var sp = new URLSearchParams(location.search);
+    var q = document.getElementById('f-q');
+    if (q) q.value = sp.get('q') || '';
+    setSelect('f-status', sp.get('status') || FILTER_DEFAULTS.status);
+    setSelect('f-sort', sp.get('sort') || FILTER_DEFAULTS.sort);
+    var ms = sp.get('min_score') || FILTER_DEFAULTS.min_score;
+    setSelect('f-score', ms, ms + '% and up');
+    var plats = sp.getAll('platform');
+    form.querySelectorAll('input[name="platform"]').forEach(function (cb) { cb.checked = plats.indexOf(cb.value) >= 0; });
+    var bm = form.querySelector('input[name="bookmarked"]');
+    if (bm) bm.checked = sp.get('bookmarked') === '1';
+  }
+  window.addEventListener('popstate', syncFiltersFromUrl);
+  document.body.addEventListener('htmx:historyRestore', syncFiltersFromUrl);
+
   // ---- Drawer ----
   var drawer = document.getElementById('drawer');
   var dScrim = document.getElementById('drawer-scrim');
@@ -208,9 +307,8 @@
         var f409 = document.getElementById('filters');
         if (f409) htmx.trigger(f409, 'feedrefresh');
         htmx.trigger(document.body, 'feedstats');
-      } else {
-        toast('Action failed. Try again.', 'danger');
       }
+      // Other failures (4xx/5xx/network) are reported by the global error handlers below.
     }
   });
 

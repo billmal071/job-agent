@@ -14,7 +14,7 @@
     </div>
 </div>
 
-<div style="display: grid; grid-template-columns: 1fr 380px; gap: 1.25rem;" class="animate-in delay-2">
+<div class="detail-grid animate-in delay-2">
     <!-- Left: Job Details -->
     <div>
         <h2 style="margin-bottom: 0.25rem;">{{ job.title }}</h2>
@@ -127,7 +127,19 @@
             </div>
         </div>
 
-        {% if job.status.value == 'queued' %}
+        {% if job is manual_job %}
+        <div style="display: grid; gap: 0.5rem;">
+            <p class="text-sm text-secondary" style="margin: 0;">API-source job: apply on the original posting, then record it here.</p>
+            <button class="btn btn-success" hx-post="/feed/{{ job.id }}/mark-applied" hx-swap="none"
+                    hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
+                <i class="bi bi-check2-all"></i> Mark applied
+            </button>
+            <button class="btn btn-ghost" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"
+                    hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
+                <i class="bi bi-x-circle"></i> Not applying
+            </button>
+        </div>
+        {% elif job.status.value == 'queued' %}
         <div style="display: grid; gap: 0.5rem;">
             <button class="btn btn-success"
                     hx-post="/queue/approve/{{ job.id }}"

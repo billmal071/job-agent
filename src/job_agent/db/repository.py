@@ -62,6 +62,29 @@ class JobRepository:
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)
 
+    def _filtered(
+        self,
+        stmt,
+        platform: Platform | None,
+        status: JobStatus | None,
+        bookmarked: bool | None,
+        score_min: float | None,
+        score_max: float | None,
+    ):
+        if platform:
+            stmt = stmt.where(Job.platform == platform)
+        if status:
+            stmt = stmt.where(Job.status == status)
+        if bookmarked is not None:
+            stmt = stmt.where(Job.bookmarked == bookmarked)
+        if score_min is not None or score_max is not None:
+            stmt = stmt.join(MatchResult, MatchResult.job_id == Job.id)
+            if score_min is not None:
+                stmt = stmt.where(MatchResult.score >= score_min)
+            if score_max is not None:
+                stmt = stmt.where(MatchResult.score <= score_max)
+        return stmt
+
     def list_all(
         self,
         platform: Platform | None = None,
@@ -69,16 +92,36 @@ class JobRepository:
         bookmarked: bool | None = None,
         limit: int = 100,
         offset: int = 0,
+        score_min: float | None = None,
+        score_max: float | None = None,
     ) -> list[Job]:
-        stmt = select(Job)
-        if platform:
-            stmt = stmt.where(Job.platform == platform)
-        if status:
-            stmt = stmt.where(Job.status == status)
-        if bookmarked is not None:
-            stmt = stmt.where(Job.bookmarked == bookmarked)
-        stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
+        stmt = self._filtered(
+            select(Job), platform, status, bookmarked, score_min, score_max
+        )
+        stmt = (
+            stmt.order_by(Job.discovered_at.desc(), Job.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         return list(self.session.scalars(stmt).all())
+
+    def count_all(
+        self,
+        platform: Platform | None = None,
+        status: JobStatus | None = None,
+        bookmarked: bool | None = None,
+        score_min: float | None = None,
+        score_max: float | None = None,
+    ) -> int:
+        stmt = self._filtered(
+            select(func.count(Job.id)),
+            platform,
+            status,
+            bookmarked,
+            score_min,
+            score_max,
+        )
+        return self.session.scalar(stmt) or 0
 
     def update_status(self, job_id: int, status: JobStatus) -> Job | None:
         job = self.get_by_id(job_id)

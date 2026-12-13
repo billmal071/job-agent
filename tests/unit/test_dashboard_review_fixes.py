@@ -236,3 +236,144 @@ def test_queue_awaiting_count_excludes_api_jobs(env):
     html = c.get("/queue/").data.decode()
     assert "Approve all (1)" in html
     assert "1 to apply by hand" in html
+
+
+# ---- P1-7: profiles + run errors -------------------------------------------
+
+
+def test_profiles_dir_is_project_root_not_cwd(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes import actions
+
+    assert actions.PROFILES_DIR.is_absolute()
+    monkeypatch.chdir(tmp_path)
+    assert actions.profiles_dir() == actions.PROFILES_DIR
+    assert "example.yaml" not in actions._get_profiles()
+
+
+def test_no_profile_discovery_returns_clear_message(env, tmp_path, monkeypatch):
+    from job_agent.dashboard.routes import actions
+
+    c, _ = env
+    empty = tmp_path / "profiles"
+    empty.mkdir()
+    monkeypatch.setattr(actions, "PROFILES_DIR", empty)
+    monkeypatch.chdir(tmp_path)
+    resp = c.post("/actions/discover-only")
+    body = resp.data.decode()
+    assert resp.status_code == 400
+    assert 'id="action-status"' in body  # swappable, keeps later runs working
+    assert str(empty) in body and "No profile found" in body
+    page = c.get("/").data.decode()
+    assert "No profile found in" in page and str(empty) in page
+    assert 'id="run-discovery"' in page
+    seg = page[page.index('id="run-discovery"') :][:400]
+    assert "disabled" in seg
+
+
+def test_lost_task_status_is_404_and_stops_polling(env):
+    c, _ = env
+    resp = c.get("/actions/status/nope")
+    body = resp.data.decode()
+    assert resp.status_code == 404
+    assert 'id="action-status"' in body and "hx-trigger" not in body
+    assert "lost" in body
+
+
+# ---- P1-8/9: jobs table pagination, bad params, 404s -----------------------
+
+
+def test_jobs_table_paginates_with_real_total(env):
+    from job_agent.dashboard.routes.jobs import PER_PAGE
+
+    c, settings = env
+    session = get_session(settings)
+    for i in range(PER_PAGE + 5):
+        session.add(
+            Job(
+                external_id=f"p{i}",
+                platform=Platform.LINKEDIN,
+                title=f"T{i}",
+                company="C",
+                status=JobStatus.DISCOVERED,
+            )
+        )
+    session.commit()
+    session.close()
+    html = c.get("/jobs/").data.decode()
+    assert f"1&ndash;{PER_PAGE} of {PER_PAGE + 5}" in html
+    assert "Page 1 of 2" in html and "page=2" in html
+    page2 = c.get("/jobs/?page=2&status=discovered").data.decode()
+    assert f"{PER_PAGE + 1}&ndash;{PER_PAGE + 5} of {PER_PAGE + 5}" in page2
+    assert "status=discovered" in page2 and "page=1" in page2
+    # out-of-range / garbage pages clamp instead of erroring
+    assert c.get("/jobs/?page=999").status_code == 200
+    assert c.get("/jobs/?page=abc").status_code == 200
+    assert c.get("/jobs/?page=-3").status_code == 200
+
+
+def test_jobs_table_status_filter_lists_every_status(env):
+    c, settings = env
+    add_job(settings, status=JobStatus.APPROVED, ext="ap")
+    add_job(settings, status=JobStatus.APPLY_FAILED, ext="af")
+    add_job(settings, status=JobStatus.REJECTED, ext="rj")
+    html = c.get("/jobs/").data.decode()
+    for st in JobStatus:
+        assert f'<option value="{st.value}"' in html
+    only = c.get("/jobs/?status=apply_failed").data.decode()
+    assert "Role af" in only and "Role ap" not in only
+    assert "1&ndash;1 of 1" in only
+
+
+def test_jobs_table_score_filter_counts_in_sql(env):
+    c, settings = env
+    add_job(settings, ext="hi")
+    html = c.get("/jobs/?score_min=0.9").data.decode()
+    assert "0 results" in html
+    html = c.get("/jobs/?score_min=0.5").data.decode()
+    assert "1&ndash;1 of 1" in html
+
+
+def test_bad_query_params_never_500(env):
+    c, settings = env
+    jid = add_job(settings)
+    urls = [
+        "/runs/?page=abc",
+        "/runs/?page=-1&status=zzz",
+        "/runs/?page=99999999999999999999",
+        "/jobs/?page=abc&score_min=x&score_max=y&status=zzz&platform=nope",
+        "/?min_score=abc&status=zzz&sort=zzz&platform=nope&after=garbage",
+        "/queue/?n=abc",
+        "/queue/?n=-5",
+        "/applications/?status=zzz&page=abc",
+        "/outreach/?tab=zzz&page=abc",
+        "/analytics/?days=abc",
+        "/settings/?x=1",
+        f"/feed/{jid}/card?status=zzz",
+    ]
+    for url in urls:
+        assert c.get(url).status_code < 500, url
+
+
+def test_missing_job_and_run_are_404_not_500(env):
+    c, _ = env
+    for url in ("/jobs/999999", "/runs/999999", "/feed/999999/panel", "/nope"):
+        resp = c.get(url)
+        assert resp.status_code == 404, url
+    html = c.get("/jobs/999999").data.decode()
+    assert "Job not found" in html and "Back to Jobs" in html
+    hx = c.get("/nope", headers={"HX-Request": "true"})
+    assert hx.status_code == 404 and "alert" in hx.data.decode()
+
+
+def test_job_detail_uses_responsive_grid(env):
+    c, settings = env
+    jid = add_job(settings)
+    html = c.get(f"/jobs/{jid}").data.decode()
+    assert 'class="detail-grid' in html and "380px" not in html
+
+
+def test_detail_page_manual_actions_for_api_job(env):
+    c, settings = env
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    html = c.get(f"/jobs/{jid}").data.decode()
+    assert "Mark applied" in html and "/queue/approve/" not in html

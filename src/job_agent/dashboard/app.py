@@ -7,7 +7,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version
 
-from flask import Flask, jsonify, send_from_directory
+from markupsafe import escape
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from job_agent.config import Settings
 from job_agent.utils.logging import get_logger
@@ -113,6 +114,25 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.register_blueprint(runs_bp, url_prefix="/runs")
 
     _cleanup_orphaned_runs(settings)
+
+    def _wants_fragment() -> bool:
+        return bool(request.headers.get("HX-Request"))
+
+    @app.errorhandler(404)
+    def not_found(error):
+        if _wants_fragment():
+            return '<div class="alert alert-danger">Not found</div>', 404
+        return render_template("errors/404.html"), 404
+
+    @app.errorhandler(400)
+    def bad_request(error):
+        message = getattr(error, "description", None) or "Bad request"
+        if _wants_fragment():
+            return f'<div class="alert alert-danger">{escape(message)}</div>', 400
+        return (
+            render_template("errors/404.html", title="Bad request", message=message),
+            400,
+        )
 
     # Health check
     @app.route("/health")
