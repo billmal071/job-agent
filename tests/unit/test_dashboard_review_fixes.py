@@ -8,7 +8,15 @@ import pytest
 
 from job_agent.config import Settings
 from job_agent.dashboard.app import create_app
-from job_agent.db.models import Base, Job, JobStatus, MatchResult, Platform
+from job_agent.db.models import (
+    Application,
+    ApplicationStatus,
+    Base,
+    Job,
+    JobStatus,
+    MatchResult,
+    Platform,
+)
 from job_agent.db.session import get_engine, get_session, reset_engine
 
 
@@ -467,3 +475,32 @@ def test_queue_shows_total_and_pages(env):
     assert f"Showing {QUEUE_PAGE} of {QUEUE_PAGE + 7}" in html
     more = c.get(f"/queue/?n={QUEUE_PAGE * 2}").data.decode()
     assert "Showing" not in more
+
+
+def _app_for(settings, jid):
+    session = get_session(settings)
+    try:
+        return session.query(Application).filter_by(job_id=jid).all()
+    finally:
+        session.close()
+
+
+def test_mark_applied_creates_application_idempotently_and_undo_removes_it(env):
+    c, settings = env
+    jid = add_job(settings, Platform.LEVER, JobStatus.QUEUED)
+    resp = c.post(f"/feed/{jid}/mark-applied")
+    apps = _app_for(settings, jid)
+    assert len(apps) == 1
+    assert apps[0].status == ApplicationStatus.SUBMITTED
+    assert apps[0].applied_at is not None
+    # repeat is rejected (already applied) and creates no duplicate
+    c.post(f"/feed/{jid}/mark-applied")
+    assert len(_app_for(settings, jid)) == 1
+    t = toast(resp)
+    c.post(t["undo"]["url"], data={"status": "queued", "from": "applied"})
+    assert _app_for(settings, jid) == []
+    assert status_of(settings, jid) == JobStatus.QUEUED
+    # re-mark after undo works again
+    c.post(f"/feed/{jid}/mark-applied")
+    assert len(_app_for(settings, jid)) == 1
+    assert "Role x1" in c.get("/applications/").data.decode()

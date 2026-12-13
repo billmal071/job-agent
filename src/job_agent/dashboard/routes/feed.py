@@ -23,7 +23,7 @@ from job_agent.db.models import (
     MatchResult,
     Platform,
 )
-from job_agent.db.repository import JobRepository
+from job_agent.db.repository import ApplicationRepository, JobRepository
 from job_agent.db.session import get_session
 from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.json_helpers import parse_json_list
@@ -445,6 +445,7 @@ def _set_status(
     status: JobStatus,
     verb: str,
     allowed_from: frozenset[JobStatus] | None = None,
+    on_success=None,
 ):
     session = get_session(current_app.config["SETTINGS"])
     try:
@@ -470,6 +471,8 @@ def _set_status(
                 f"No longer actionable ({job.status.value})",
                 "warning",
             )
+        if on_success is not None:
+            on_success(session, job)
         session.commit()
         undo = None
         if allowed_from is not None and previous != status:
@@ -533,7 +536,35 @@ def mark_applied(job_id: int):
     finally:
         session.close()
     return _set_status(
-        job_id, JobStatus.APPLIED, "Marked applied", MARK_APPLIED_FROM_STATUSES
+        job_id,
+        JobStatus.APPLIED,
+        "Marked applied",
+        MARK_APPLIED_FROM_STATUSES,
+        on_success=_record_manual_application,
+    )
+
+
+def _record_manual_application(session, job: Job) -> None:
+    """Create the Application row a real apply would, so the job shows up on
+    the Applications page. Idempotent: an existing record is left untouched."""
+    app_repo = ApplicationRepository(session)
+    if app_repo.get_by_job_id(job.id) is None:
+        app_repo.create(
+            job_id=job.id,
+            status=ApplicationStatus.SUBMITTED,
+            applied_at=datetime.now(timezone.utc),
+        )
+
+
+def _is_manual_application(app) -> bool:
+    # Manual records carry no generated artefacts or errors (API-source jobs
+    # have no automated applicator, so a real apply never produces this shape).
+    return (
+        app.status == ApplicationStatus.SUBMITTED
+        and not app.resume_path
+        and not app.cover_letter_path
+        and not app.screenshot_path
+        and not app.error_message
     )
 
 
@@ -595,6 +626,11 @@ def undo(job_id: int):
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        if current == JobStatus.APPLIED:
+            app_repo = ApplicationRepository(session)
+            app = app_repo.get_by_job_id(job_id)
+            if app is not None and _is_manual_application(app):
+                session.delete(app)
         session.commit()
         return _toast(make_response("", 200), "Undone")
     except Exception as e:  # pragma: no cover - defensive
