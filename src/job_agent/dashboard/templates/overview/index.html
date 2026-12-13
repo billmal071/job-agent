@@ -2,34 +2,34 @@
 {% block title %}Overview - Job Agent{% endblock %}
 
 {% block content %}
-<div class="page-header animate-in delay-1">
+<div class="page-header ">
     <h2>Dashboard</h2>
 </div>
 
 <!-- Stat Cards with icon circles -->
 <div class="stat-grid">
-    <div class="stat-card animate-in delay-1">
+    <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ total_jobs }}</div>
             <div class="stat-label">Total Jobs</div>
         </div>
         <div class="stat-icon green"><i class="bi bi-briefcase"></i></div>
     </div>
-    <div class="stat-card animate-in delay-2">
+    <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ total_applications }}</div>
             <div class="stat-label">Applications</div>
         </div>
         <div class="stat-icon blue"><i class="bi bi-send"></i></div>
     </div>
-    <div class="stat-card animate-in delay-3">
+    <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ queue_size }}</div>
             <div class="stat-label">Review Queue</div>
         </div>
         <div class="stat-icon amber"><i class="bi bi-inbox"></i></div>
     </div>
-    <div class="stat-card animate-in delay-4">
+    <div class="stat-card ">
         <div class="stat-info">
             <div class="stat-value">{{ "%.0f"|format(success_rate) }}%</div>
             <div class="stat-label">Success Rate</div>
@@ -39,7 +39,7 @@
 </div>
 
 <!-- Pipeline Actions -->
-<div class="card animate-in delay-5">
+<div class="card  delay-5">
     <div class="card-header">
         <h5><i class="bi bi-play-circle" style="margin-right: 0.3rem; opacity: 0.5;"></i> Actions</h5>
     </div>
@@ -93,7 +93,7 @@
 
 <!-- Follow-up Reminders -->
 {% if followups %}
-<div class="card animate-in delay-5">
+<div class="card  delay-5">
     <div class="card-header">
         <h5><i class="bi bi-bell" style="margin-right: 0.3rem; opacity: 0.5;"></i> Follow-up Reminders</h5>
         <span class="text-sm text-muted">{{ followups|length }} application{{ 's' if followups|length != 1 }} pending 7+ days</span>
@@ -114,7 +114,7 @@
                     <tr class="row-link" onclick="window.location='/jobs/{{ app.job.id }}'">
                         <td style="font-weight: 600;">{{ app.job.title }}</td>
                         <td>{{ app.job.company }}</td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ app.applied_at|reltime }}</td>
+                        <td class="mono" style="font-size: 0.8rem;">{{ app.applied_at|reltime }}</td>
                         <td>
                             {% if app.applied_at %}
                             {% set days = ((now() - app.applied_at).days) if now is defined else '?' %}
@@ -131,7 +131,7 @@
 {% endif %}
 
 <!-- Recent Activity -->
-<div class="card animate-in delay-5">
+<div class="card  delay-5">
     <div class="card-header">
         <h5><i class="bi bi-terminal" style="margin-right: 0.3rem; opacity: 0.5;"></i> Recent Agent Runs</h5>
         <a href="/runs/" class="btn btn-ghost btn-sm">View All</a>
@@ -154,7 +154,7 @@
                 <tbody>
                     {% for run in recent_runs %}
                     <tr>
-                        <td class="mono" style="font-size: 0.78rem;">{{ run.started_at|reltime }}</td>
+                        <td class="mono" style="font-size: 0.8rem;">{{ run.started_at|reltime }}</td>
                         <td>
                             {% if run.status.value == 'completed' %}
                             <span class="badge badge-green">{{ run.status.value }}</span>

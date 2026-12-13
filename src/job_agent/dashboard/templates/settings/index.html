@@ -2,27 +2,25 @@
 {% block title %}Settings - Job Agent{% endblock %}
 
 {% block content %}
-<div class="page-header animate-in delay-1">
+<div class="page-header ">
     <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/" class="btn btn-ghost btn-sm" title="Back to Jobs"><i class="bi bi-arrow-left"></i></a>
         <h2>
-            <span class="page-icon"><i class="bi bi-gear-fill"></i></span>
             Settings
         </h2>
     </div>
 </div>
 
 <!-- Generate Profile from CV -->
-<div class="card animate-in delay-2" style="margin-bottom: 1.5rem;">
+<div class="card " style="margin-bottom: 1.5rem;">
     <div class="card-header">
-        <h5><i class="bi bi-file-earmark-person" style="margin-right: 0.5rem;"></i>Generate Profile from CV</h5>
+        <h5>Generate a profile from your CV</h5>
     </div>
     <div class="card-body">
         <p class="text-sm text-muted" style="margin-bottom: 1rem;">
             Upload your CV or resume and AI will automatically create a job search profile with your skills, experience level, and preferred roles.
         </p>
         <form method="post" action="/settings/generate-profile" enctype="multipart/form-data">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem;">
+            <div class="form-grid">
                 <div>
                     <label class="form-label">CV / Resume File</label>
                     <input type="file" name="cv_file" class="form-control" accept=".pdf,.docx" required>
@@ -53,7 +51,7 @@
 
 <div class="settings-grid">
     <!-- AI Provider -->
-    <div class="card animate-in delay-2">
+    <div class="card ">
         <div class="card-header">
             <h5>AI Provider</h5>
         </div>
@@ -117,7 +115,7 @@
     </div>
 
     <!-- Credentials -->
-    <div class="card animate-in delay-3">
+    <div class="card ">
         <div class="card-header">
             <h5>Platform Credentials</h5>
         </div>
@@ -125,7 +123,7 @@
             {% for plat in credentials %}
             <div class="credential-item" style="display: flex; align-items: center; gap: 0.5rem;">
                 <div style="flex: 1;">
-                    <div style="font-weight: 600; color: var(--text-primary); text-transform: capitalize;">{{ plat.platform }}</div>
+                    <div style="font-weight: 600; color: var(--text-primary); ">{{ plat.platform|platform_name }}</div>
                     {% if plat.configured %}
                     <div class="text-sm text-muted">{{ plat.username }}{% if plat.updated_at %} &middot; updated {{ plat.updated_at.strftime('%b %d') }}{% endif %}</div>
                     {% endif %}
@@ -143,11 +141,11 @@
                     <input type="hidden" name="platform" value="{{ plat.platform }}">
                     <button type="submit" class="btn btn-ghost btn-sm" style="color: var(--danger);"
                             onclick="return confirm('Delete {{ plat.platform }} credentials?')">
-                        <i class="bi bi-trash"></i>
+                        <i class="bi bi-trash" aria-hidden="true"></i><span class="sr-only">Delete {{ plat.platform|platform_name }} credentials</span>
                     </button>
                 </form>
                 {% else %}
-                <span class="badge badge-neutral">Not Set</span>
+                <span class="badge badge-neutral">Not set</span>
                 {% endif %}
                 <span id="login-status-{{ plat.platform }}"></span>
             </div>
@@ -169,7 +167,7 @@
                     <input type="text" name="username" class="form-control" placeholder="Username or email" required>
                     <input type="password" name="password" class="form-control" placeholder="Password" required>
                     <button type="submit" class="btn btn-primary btn-sm">
-                        <i class="bi bi-lock"></i> Save Encrypted
+                        <i class="bi bi-lock"></i> Save credentials
                     </button>
                 </div>
             </form>
@@ -178,7 +176,7 @@
 </div>
 
 <!-- Thresholds -->
-<div class="card animate-in delay-4">
+<div class="card ">
     <div class="card-header">
         <h5>Matching Thresholds</h5>
     </div>
@@ -204,7 +202,7 @@
 </div>
 
 <!-- Email / SMTP -->
-<div class="card animate-in delay-5">
+<div class="card  delay-5">
     <div class="card-header">
         <h5>Email / SMTP</h5>
     </div>
@@ -242,7 +240,7 @@
 </div>
 
 <!-- Agent Config -->
-<div class="card animate-in delay-6">
+<div class="card">
     <div class="card-header">
         <h5>Agent Configuration</h5>
     </div>

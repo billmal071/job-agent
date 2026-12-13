@@ -2,157 +2,131 @@
 {% block title %}Analytics - Job Agent{% endblock %}
 
 {% block head %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
 {% endblock %}
 
 {% block content %}
-<div class="page-header animate-in delay-1">
-    <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/" class="btn btn-ghost btn-sm" title="Back to Jobs"><i class="bi bi-arrow-left"></i></a>
-        <h2>
-            <span class="page-icon"><i class="bi bi-graph-up"></i></span>
-            Analytics
-        </h2>
+<div class="page-header">
+    <div>
+        <h2>Analytics</h2>
+        <p class="page-sub" id="an-summary" aria-live="polite">Loading&hellip;</p>
     </div>
 </div>
 
 <div class="chart-grid">
-    <div class="card animate-in delay-2">
-        <div class="card-header">
-            <h5>Score Distribution</h5>
-        </div>
+    <section class="card" aria-labelledby="h-scores">
+        <div class="card-header"><h5 id="h-scores">How well jobs match</h5></div>
         <div class="card-body">
-            <canvas id="scoreChart" height="260"></canvas>
+            <div class="chart-box"><canvas id="scoreChart" role="img" aria-label="Number of jobs in each match score band"></canvas></div>
         </div>
-    </div>
-    <div class="card animate-in delay-3">
-        <div class="card-header">
-            <h5>Activity Timeline</h5>
-        </div>
+    </section>
+    <section class="card" aria-labelledby="h-found">
+        <div class="card-header"><h5 id="h-found">Jobs found</h5><span class="text-sm text-secondary" id="an-grain"></span></div>
         <div class="card-body">
-            <canvas id="timelineChart" height="260"></canvas>
+            <div class="chart-box chart-short"><canvas id="foundChart" role="img" aria-label="Jobs found over time"></canvas></div>
         </div>
-    </div>
+    </section>
+    <section class="card" aria-labelledby="h-applied">
+        <div class="card-header"><h5 id="h-applied">Applications</h5></div>
+        <div class="card-body">
+            <div class="chart-box chart-short"><canvas id="appliedChart" role="img" aria-label="Applications over time"></canvas></div>
+        </div>
+    </section>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-// Detect theme for chart colors
-function getThemeColors() {
-    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    return {
-        textColor: isDark ? '#636b80' : '#9ca3af',
-        gridColor: isDark ? 'rgba(42,46,63,0.5)' : 'rgba(229,231,235,0.8)',
-        green: isDark ? '#4ade80' : '#22c55e',
-        greenBg: isDark ? 'rgba(74,222,128,0.08)' : 'rgba(34,197,94,0.08)',
-        blue: isDark ? '#60a5fa' : '#3b82f6',
-        blueBg: isDark ? 'rgba(96,165,250,0.08)' : 'rgba(59,130,246,0.08)',
-        amber: isDark ? '#fbbf24' : '#f59e0b',
-        red: isDark ? '#f87171' : '#ef4444',
-    };
-}
+(function () {
+    var charts = [], payload = null;
 
-async function loadCharts() {
-    var C = getThemeColors();
+    function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
-    Chart.defaults.color = C.textColor;
-    Chart.defaults.borderColor = C.gridColor;
-    Chart.defaults.font.family = "'JetBrains Mono', monospace";
-    Chart.defaults.font.size = 11;
+    function fmtDay(iso) {
+        var d = new Date(iso + 'T00:00:00');
+        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+    // Monday of the week containing iso (YYYY-MM-DD)
+    function weekStart(iso) {
+        var d = new Date(iso + 'T00:00:00');
+        var back = (d.getDay() + 6) % 7;
+        d.setDate(d.getDate() - back);
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function bucket(rows, weekly) {
+        var m = {};
+        rows.forEach(function (r) {
+            var k = weekly ? weekStart(r.date) : r.date;
+            m[k] = (m[k] || 0) + r.count;
+        });
+        return Object.keys(m).sort().map(function (k) { return { key: k, count: m[k] }; });
+    }
 
-    var scoreResp = await fetch('/analytics/data/scores');
-    var scoreData = await scoreResp.json();
-
-    new Chart(document.getElementById('scoreChart'), {
-        type: 'bar',
-        data: {
-            labels: Object.keys(scoreData.distribution),
-            datasets: [{
-                label: 'Jobs',
-                data: Object.values(scoreData.distribution),
-                backgroundColor: Object.keys(scoreData.distribution).map(function(k) {
-                    var val = parseFloat(k);
-                    if (val >= 0.9) return 'rgba(34, 197, 94, 0.55)';
-                    if (val >= 0.7) return 'rgba(245, 158, 11, 0.55)';
-                    return 'rgba(239, 68, 68, 0.45)';
-                }),
-                borderColor: Object.keys(scoreData.distribution).map(function(k) {
-                    var val = parseFloat(k);
-                    if (val >= 0.9) return C.green;
-                    if (val >= 0.7) return C.amber;
-                    return C.red;
-                }),
-                borderWidth: 1,
-                borderRadius: 6,
-            }]
-        },
-        options: {
-            responsive: true,
+    function baseOptions(C) {
+        return {
+            responsive: true, maintainAspectRatio: false,
+            animation: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? false : { duration: 300 },
             plugins: { legend: { display: false } },
             scales: {
-                y: { beginAtZero: true, ticks: { stepSize: 1 }, grid: { color: C.gridColor } },
-                x: { grid: { display: false } }
+                y: { beginAtZero: true, ticks: { precision: 0, maxTicksLimit: 5, color: C.muted }, grid: { color: C.grid }, border: { display: false } },
+                x: { grid: { display: false }, ticks: { color: C.muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 7 } }
             }
+        };
+    }
+
+    function draw() {
+        if (!payload) return;
+        charts.forEach(function (c) { c.destroy(); });
+        charts = [];
+        var C = { muted: css('--text-muted'), grid: css('--border-color'), accent: css('--accent'),
+                  high: css('--score-high'), mid: css('--score-mid'), low: css('--score-none') };
+        Chart.defaults.font.family = css('--font-body');
+        Chart.defaults.font.size = 12;
+
+        // Score bands
+        var dist = payload.scores.distribution, keys = Object.keys(dist);
+        function band(k) { var lo = parseInt(k, 10); return lo >= 80 ? C.high : (lo >= 60 ? C.mid : C.low); }
+        var so = baseOptions(C);
+        so.plugins.tooltip = { callbacks: { title: function (i) { return 'Match ' + i[0].label + '%'; }, label: function (i) { return i.parsed.y + ' jobs'; } } };
+        so.scales.x.ticks.maxTicksLimit = 10;
+        charts.push(new Chart(document.getElementById('scoreChart'), {
+            type: 'bar',
+            data: { labels: keys, datasets: [{ data: keys.map(function (k) { return dist[k]; }), backgroundColor: keys.map(band), borderRadius: 4, maxBarThickness: 36 }] },
+            options: so
+        }));
+
+        // Timelines: weekly when the history is long, daily otherwise
+        var all = payload.timeline.discoveries.concat(payload.timeline.applications).map(function (r) { return r.date; }).sort();
+        var span = all.length ? (new Date(all[all.length - 1]) - new Date(all[0])) / 86400000 : 0;
+        var weekly = span > 45;
+        document.getElementById('an-grain').textContent = weekly ? 'per week' : 'per day';
+        function line(id, rows, color, label) {
+            var b = bucket(rows, weekly), o = baseOptions(C);
+            o.plugins.tooltip = { callbacks: { title: function (i) { return (weekly ? 'Week of ' : '') + fmtDay(b[i[0].dataIndex].key); }, label: function (i) { return i.parsed.y + ' ' + label; } } };
+            o.scales.x.ticks.callback = function (v) { return b[v] ? fmtDay(b[v].key) : ''; };
+            charts.push(new Chart(document.getElementById(id), {
+                type: 'bar',
+                data: { labels: b.map(function (r) { return r.key; }), datasets: [{ data: b.map(function (r) { return r.count; }), backgroundColor: color, borderRadius: 3, maxBarThickness: 18 }] },
+                options: o
+            }));
         }
-    });
+        line('foundChart', payload.timeline.discoveries, C.accent, 'found');
+        line('appliedChart', payload.timeline.applications, C.high, 'applied');
+    }
 
-    var timeResp = await fetch('/analytics/data/timeline');
-    var timeData = await timeResp.json();
+    Promise.all([fetch('/analytics/data/scores').then(function (r) { return r.json(); }),
+                 fetch('/analytics/data/timeline').then(function (r) { return r.json(); })]).then(function (res) {
+        payload = { scores: res[0], timeline: res[1] };
+        var s = res[0], strong = 0, k;
+        for (k in s.distribution) { if (parseInt(k, 10) >= 80) strong += s.distribution[k]; }
+        var sum = document.getElementById('an-summary');
+        sum.textContent = s.total
+            ? s.total.toLocaleString() + ' jobs scored, average match ' + Math.round(s.average * 100) + '%, ' + strong.toLocaleString() + ' at 80% or more.'
+            : 'No scored jobs yet.';
+        draw();
+    }).catch(function () { document.getElementById('an-summary').textContent = 'Could not load analytics data.'; });
 
-    var labels = [].concat(
-        timeData.applications.map(function(d) { return d.date; }),
-        timeData.discoveries.map(function(d) { return d.date; })
-    ).filter(function(v, i, a) { return a.indexOf(v) === i; }).sort();
-
-    var appMap = {};
-    timeData.applications.forEach(function(d) { appMap[d.date] = d.count; });
-    var discMap = {};
-    timeData.discoveries.forEach(function(d) { discMap[d.date] = d.count; });
-
-    new Chart(document.getElementById('timelineChart'), {
-        type: 'line',
-        data: {
-            labels: labels,
-            datasets: [
-                {
-                    label: 'Discovered',
-                    data: labels.map(function(l) { return discMap[l] || 0; }),
-                    borderColor: C.blue,
-                    backgroundColor: C.blueBg,
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 3,
-                    pointBackgroundColor: C.blue,
-                    borderWidth: 2,
-                },
-                {
-                    label: 'Applied',
-                    data: labels.map(function(l) { return appMap[l] || 0; }),
-                    borderColor: C.green,
-                    backgroundColor: C.greenBg,
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 3,
-                    pointBackgroundColor: C.green,
-                    borderWidth: 2,
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            interaction: { mode: 'index', intersect: false },
-            plugins: {
-                legend: { labels: { usePointStyle: true, pointStyle: 'circle', padding: 16 } }
-            },
-            scales: {
-                y: { beginAtZero: true, ticks: { stepSize: 1 }, grid: { color: C.gridColor } },
-                x: { grid: { display: false } }
-            }
-        }
-    });
-}
-
-loadCharts();
+    new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+})();
 </script>
 {% endblock %}

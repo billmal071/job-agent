@@ -1,20 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Jobs - Job Agent{% endblock %}
+{% block title %}All jobs - Job Agent{% endblock %}
 
 {% block content %}
-<div class="page-header animate-in delay-1">
+<div class="page-header ">
     <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/" class="btn btn-ghost btn-sm" title="Back to Jobs"><i class="bi bi-arrow-left"></i></a>
         <h2>
-            <span class="page-icon"><i class="bi bi-briefcase-fill"></i></span>
-            Jobs
+            All jobs
         </h2>
     </div>
     <span class="text-sm text-muted mono">{{ jobs|length }} results</span>
 </div>
 
 <!-- Filters -->
-<form method="get" class="filter-bar animate-in delay-2">
+<form method="get" class="filter-bar ">
     <div class="filter-group">
         <label class="form-label">Platform</label>
         <select name="platform" class="form-select">
@@ -51,7 +49,7 @@
 </form>
 
 <!-- Jobs Table -->
-<div class="card animate-in delay-3">
+<div class="card ">
     <div class="card-body" style="padding: 0;">
         {% if jobs %}
         <div class="table-scroll">
@@ -59,102 +57,70 @@
                 <thead>
                     <tr>
                         <th style="width: 2rem;"></th>
-                        <th>Title</th>
-                        <th>Company</th>
-                        <th>Platform</th>
-                        <th>Score</th>
-                        <th>Insights</th>
-                        <th>Status</th>
-                        <th>Discovered</th>
+                        <th scope="col">Job</th>
+                                                <th scope="col">Platform</th>
+                        <th scope="col">Match</th>
+                        <th scope="col">Why</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Found</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for job in jobs %}
+                    {% set m = job.match_result %}
+                    {% set reason = (m.reasoning if m else '')|reason_parts %}
                     <tr class="row-link" onclick="window.location='/jobs/{{ job.id }}'">
                         <td onclick="event.stopPropagation()">
-                            {% set bk_icon = "bi-bookmark-fill" if job.bookmarked else "bi-bookmark" %}
-                            {% set bk_cls = "btn-warning" if job.bookmarked else "btn-ghost" %}
-                            <button class="btn {{ bk_cls }} btn-sm"
+                            <button type="button" class="icon-btn {{ 'is-on' if job.bookmarked }}"
                                     hx-post="/jobs/{{ job.id }}/bookmark"
                                     hx-swap="outerHTML"
-                                    title="Toggle bookmark">
-                                <i class="bi {{ bk_icon }}"></i>
+                                    aria-label="Toggle bookmark for {{ job.title|clean_title }}">
+                                <i class="bi {{ 'bi-bookmark-fill' if job.bookmarked else 'bi-bookmark' }}" aria-hidden="true"></i>
                             </button>
                         </td>
-                        <td style="color: var(--text-primary); font-weight: 600;">{{ job.title }}</td>
-                        <td>{{ job.company }}</td>
+                        <td class="cell-title"><a href="/jobs/{{ job.id }}">{{ job.title|clean_title }}</a><div class="text-sm text-secondary">{{ job.company }}</div></td>
                         <td>
-                            <span class="badge badge-neutral">{{ job.platform.value }}</span>
-                            {% if job.duplicate_of_id %}
-                            <span class="badge badge-amber" title="Duplicate of job #{{ job.duplicate_of_id }}">Dup</span>
-                            {% endif %}
+                            <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
+                            {% if job.duplicate_of_id %}<span class="badge badge-amber" title="Duplicate of job #{{ job.duplicate_of_id }}">Duplicate</span>{% endif %}
                         </td>
                         <td>
-                            {% if job.match_result %}
-                                {% set score = job.match_result.score %}
-                                {% if score >= 0.9 %}
-                                <span class="badge badge-green score-badge">{{ "%.2f"|format(score) }}</span>
-                                {% elif score >= 0.7 %}
-                                <span class="badge badge-amber score-badge">{{ "%.2f"|format(score) }}</span>
-                                {% else %}
-                                <span class="badge badge-red score-badge">{{ "%.2f"|format(score) }}</span>
-                                {% endif %}
-                            {% else %}
-                            <span class="text-muted mono" style="font-size: 0.78rem;">--</span>
-                            {% endif %}
+                            {% if m %}
+                            {% set cls = 'badge-green' if m.score >= 0.8 else ('badge-amber' if m.score >= 0.6 else 'badge-neutral') %}
+                            <span class="badge {{ cls }} score-badge">{{ (m.score * 100)|round|int }}%</span>
+                            {% else %}<span class="dim">Not scored</span>{% endif %}
                         </td>
-                        <td>
-                            {% if job.match_result %}
-                            <div class="d-flex gap-1 flex-wrap" style="max-width: 280px;">
-                                {% set matched = job.match_result.matched_skills|default('')|string %}
-                                {% set missing = job.match_result.missing_skills|default('')|string %}
-                                {% set flags = job.match_result.red_flags|default('')|string %}
-                                {% if matched and matched != '[]' and matched != '' %}
-                                    {% for skill in matched|from_json|default([])|list %}
-                                        {% if loop.index <= 3 %}
-                                        <span class="badge badge-green" style="font-size: 0.7rem;">{{ skill }}</span>
-                                        {% endif %}
-                                    {% endfor %}
-                                {% endif %}
-                                {% if missing and missing != '[]' and missing != '' %}
-                                    {% for skill in missing|from_json|default([])|list %}
-                                        {% if loop.index <= 2 %}
-                                        <span class="badge badge-amber" style="font-size: 0.7rem;" title="Missing">{{ skill }}</span>
-                                        {% endif %}
-                                    {% endfor %}
-                                {% endif %}
-                                {% if flags and flags != '[]' and flags != '' %}
-                                    {% for flag in flags|from_json|default([])|list %}
-                                        {% if loop.index <= 2 %}
-                                        <span class="badge badge-red" style="font-size: 0.7rem;">{{ flag }}</span>
-                                        {% endif %}
-                                    {% endfor %}
-                                {% endif %}
-                            </div>
-                            {% if job.match_result.reasoning %}
-                            <div class="text-sm text-muted" style="max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.72rem;"
-                                 title="{{ job.match_result.reasoning }}">
-                                {{ job.match_result.reasoning }}
+                        <td class="cell-title">
+                            {% if m %}
+                            {% set matched = m.matched_skills|default('')|string|from_json|list %}
+                            {% set missing = m.missing_skills|default('')|string|from_json|list %}
+                            {% set flags = m.red_flags|default('')|string|from_json|list %}
+                            {% if matched or missing or flags %}
+                            <div class="cell-tags">
+                                {% for skill in matched[:3] %}<span class="tag tag-good">{{ skill }}</span>{% endfor %}
+                                {% if matched|length > 3 %}<span class="tag">+{{ matched|length - 3 }}</span>{% endif %}
+                                {% for skill in missing[:2] %}<span class="tag tag-warn" title="Missing">{{ skill }}</span>{% endfor %}
+                                {% for flag in flags[:1] %}<span class="tag tag-bad tag-clip" title="{{ flag }}">{{ flag }}</span>{% endfor %}
+                                {% if flags|length > 1 %}<span class="tag tag-bad">+{{ flags|length - 1 }} more</span>{% endif %}
                             </div>
                             {% endif %}
-                            {% else %}
-                            <span class="text-muted mono" style="font-size: 0.72rem;">--</span>
-                            {% endif %}
+                            {% if reason.lead %}<div class="text-sm text-secondary cell-clip" title="{{ m.reasoning }}">{{ reason.lead }}</div>{% endif %}
+                            {% else %}<span class="dim">&ndash;</span>{% endif %}
                         </td>
                         <td>
                             {% set status_map = {
                                 'discovered': 'badge-neutral',
                                 'matched': 'badge-blue',
                                 'queued': 'badge-amber',
+                                'approved': 'badge-blue',
                                 'applied': 'badge-green',
                                 'auto_approved': 'badge-green',
                                 'skipped': 'badge-neutral',
                                 'rejected': 'badge-red',
                                 'apply_failed': 'badge-red'
                             } %}
-                            <span class="badge {{ status_map.get(job.status.value, 'badge-neutral') }}">{{ job.status.value }}</span>
+                            <span class="badge {{ status_map.get(job.status.value, 'badge-neutral') }}">{{ job.status.value|replace('_', ' ')|capitalize }}</span>
                         </td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ job.discovered_at|reltime }}</td>
+                        <td>{{ job.discovered_at|reltime }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
