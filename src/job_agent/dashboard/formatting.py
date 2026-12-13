@@ -139,9 +139,37 @@ def humanize_seconds(secs: int) -> str:
     return f"{days}d {hours}h" if hours else f"{days}d"
 
 
+RUN_REASON_MAX = 90
+
+
+def run_reason(run) -> str:
+    """Failure reason for a FAILED / "completed with errors" run, else "".
+
+    Interrupted runs say so in their badge already. For "Completed with N
+    errors; detail" only the detail is returned (the badge shows the count).
+    """
+    status = getattr(run.status, "value", str(run.status))
+    msg = (run.error_message or "").strip()
+    if not msg:
+        return ""
+    if status == "failed" and not msg.startswith("Interrupted"):
+        return msg
+    if status == "completed" and msg.startswith("Completed with"):
+        _, _, detail = msg.partition(";")
+        return detail.strip()
+    return ""
+
+
+def truncate_reason(text: str, limit: int = RUN_REASON_MAX) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+
+
 def register(app) -> None:
     env = app.jinja_env
     env.filters["clean_title"] = clean_title
     env.filters["reason_parts"] = reason_parts
     env.filters["duration"] = duration_label
+    env.filters["run_reason"] = run_reason
+    env.filters["truncate_reason"] = truncate_reason
     env.globals["status_tag"] = status_tag

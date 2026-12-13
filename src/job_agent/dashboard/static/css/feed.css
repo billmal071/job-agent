@@ -284,6 +284,7 @@ kbd {
 .pager { display: flex; justify-content: center; align-items: center; gap: var(--sp-3); padding: var(--sp-4); font-size: var(--fs-sm); color: var(--text-secondary); }
 .run-dur { font-variant-numeric: tabular-nums; }
 .dim { color: var(--text-muted); }
+.run-reason { font-size: var(--fs-sm); max-width: 24rem; margin-top: 0.2rem; overflow-wrap: anywhere; }
 .cell-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); max-width: 22rem; }
 
 /* --- Responsive --- */

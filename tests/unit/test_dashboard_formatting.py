@@ -10,6 +10,8 @@ from job_agent.dashboard.formatting import (
     duration_label,
     humanize_seconds,
     reason_parts,
+    run_reason,
+    truncate_reason,
     status_tag,
 )
 
@@ -75,3 +77,52 @@ def test_status_tag_hides_what_the_filter_already_says():
     assert status_tag(approved, "queued") == "approved"
     auto = SimpleNamespace(status=SimpleNamespace(value="auto_approved"))
     assert status_tag(auto, "all") == "auto approved"
+
+
+def test_run_reason_for_failed_and_completed_with_errors():
+    t = datetime(2026, 7, 1)
+    assert run_reason(_run("failed", t, t, "AI provider unavailable: 3/3")) == (
+        "AI provider unavailable: 3/3"
+    )
+    assert run_reason(_run("failed", t, t, "Interrupted: stopped")) == ""
+    assert (
+        run_reason(_run("completed", t, t, "Completed with 2 errors; groq 401"))
+        == "groq 401"
+    )
+    assert run_reason(_run("completed", t, t, "Completed with 2 errors")) == ""
+    assert run_reason(_run("completed", t, t, "")) == ""
+    assert len(truncate_reason("x" * 300)) == 90
+    assert truncate_reason("short  text") == "short text"
+
+
+def test_runs_list_shows_reason_inline_with_tooltip(tmp_path):
+    from job_agent.config import Settings
+    from job_agent.dashboard.app import create_app
+    from job_agent.db.models import AgentRun, Base, RunStatus
+    from job_agent.db.session import get_engine, get_session, reset_engine
+
+    reset_engine()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 'r.db'}",
+        flask_secret_key="t",
+    )
+    Base.metadata.create_all(get_engine(settings))
+    s = get_session(settings)
+    long_msg = "AI provider unavailable: 5/5 calls failed; " + "detail " * 30
+    s.add(AgentRun(status=RunStatus.FAILED, error_message=long_msg))
+    s.add(
+        AgentRun(
+            status=RunStatus.COMPLETED,
+            error_message="Completed with 1 error; AI provider groq unavailable (401)",
+        )
+    )
+    s.commit()
+    s.close()
+    app = create_app(settings)
+    app.config["TESTING"] = True
+    body = app.test_client().get("/runs/").get_data(as_text=True)
+    reset_engine()
+    assert 'class="run-reason dim" title="AI provider unavailable: 5/5' in body
+    assert "\u2026</div>" in body or "…</div>" in body  # truncated inline
+    assert "AI provider groq unavailable (401)</div>" in body

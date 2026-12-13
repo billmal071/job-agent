@@ -67,6 +67,7 @@
                         {% elif run.status.value == 'failed' %}{% if (run.error_message or '').startswith('Interrupted') %}<span class="badge badge-amber" title="{{ run.error_message }}">Interrupted</span>{% else %}<span class="badge badge-red" title="{{ run.error_message }}">Failed</span>{% endif %}
                         {% elif run.status.value == 'cancelled' %}<span class="badge badge-amber">Cancelled</span>
                         {% else %}<span class="badge badge-neutral">{{ run.status.value|capitalize }}</span>{% endif %}
+                        {% set reason = run|run_reason %}{% if reason %}<div class="run-reason dim" title="{{ reason }}">{{ reason|truncate_reason }}</div>{% endif %}
                     </td>
                     <td class="num{{ ' dim' if not run.jobs_discovered }}">{{ run.jobs_discovered }}</td>
                     <td class="num{{ ' dim' if not run.jobs_matched }}">{{ run.jobs_matched }}</td>
