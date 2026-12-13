@@ -76,8 +76,9 @@ class MatchScore:
 class JobMatcher:
     """Scores jobs against candidate profiles using AI."""
 
-    def __init__(self, ai_client: AIClient):
+    def __init__(self, ai_client: AIClient, thinking_effort: str | None = None):
         self.ai = ai_client
+        self.thinking_effort = thinking_effort
 
     @staticmethod
     def _tokenize(text: str) -> set[str]:
@@ -189,10 +190,12 @@ class JobMatcher:
         )
 
         try:
+            extra = {"effort": self.thinking_effort} if self.thinking_effort else {}
             response = self.ai.complete(
                 prompt=prompt,
                 system="You are a precise job matching AI. Always respond with valid JSON only.",
                 temperature=0.2,
+                **extra,
             )
             return self._parse_response(response)
         except Exception as e:

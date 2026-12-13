@@ -23,7 +23,12 @@ class MatchingConfig(BaseModel):
     auto_apply_threshold: float = 0.80
     review_threshold: float = 0.70
     model: str = ""
+    # Global AI budget per run, shared across all platforms (see default.yaml)
     max_ai_calls_per_run: int = 20
+    # Gemini thinking effort for matching: off | low | medium | high | default
+    # ("default" leaves the model's dynamic thinking untouched). Ignored by
+    # other providers.
+    thinking_effort: str = "low"
 
 
 class ResumeConfig(BaseModel):
@@ -204,7 +209,8 @@ class Settings(BaseSettings):
     # The prefixed key wins; empty values never shadow a non-empty one.
     openai_api_key: str = ""
     openai_api_key_std: str = Field(default="", validation_alias="OPENAI_API_KEY")
-    # Default is a current low-cost model; override as OpenAI retires ids.
+    # NOT validated against a real OpenAI key: confirm this id exists for your
+    # account (GET /v1/models) and override with JOB_AGENT_OPENAI_MODEL.
     openai_model: str = "gpt-6-luna"
     # Override for Azure/proxy/compatible gateways (must expose /chat/completions).
     openai_base_url: str = "https://api.openai.com/v1"

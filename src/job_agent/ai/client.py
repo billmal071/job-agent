@@ -50,6 +50,16 @@ API_URLS = {
 MAX_RETRY_AFTER = 300.0
 
 
+# Gemini "thinking" token budgets per effort level. "off" disables thinking;
+# "default" (or any unknown value) leaves the model's dynamic budget alone.
+GEMINI_THINKING_BUDGETS: dict[str, int] = {
+    "off": 0,
+    "low": 256,
+    "medium": 1024,
+    "high": 4096,
+}
+
+
 class AIClient:
     """Multi-provider AI client with retry and error handling.
 
@@ -165,8 +175,13 @@ class AIClient:
         max_tokens: int = 4096,
         temperature: float = 0.3,
         retries: int = 3,
+        effort: str | None = None,
     ) -> str:
-        """Send a completion request with retry logic."""
+        """Send a completion request with retry logic.
+
+        ``effort`` (off/low/medium/high) caps Gemini's thinking budget for
+        latency-sensitive calls such as matching; other providers ignore it.
+        """
         # Throttle requests to avoid rate limits on free tiers
         if self._min_call_interval > 0:
             elapsed = time.time() - self._last_call_time
@@ -182,7 +197,7 @@ class AIClient:
                     )
                 elif self.provider == PROVIDER_GEMINI:
                     result = self._complete_gemini(
-                        prompt, system, max_tokens, temperature
+                        prompt, system, max_tokens, temperature, effort
                     )
                 elif self.provider == PROVIDER_GROQ:
                     result = self._complete_openai_compat(
@@ -276,7 +291,7 @@ class AIClient:
                 self.model = self._fallback_model
                 if self._fallback_provider == PROVIDER_GEMINI:
                     return self._complete_gemini(
-                        prompt, system, max_tokens, temperature
+                        prompt, system, max_tokens, temperature, effort
                     )
             except Exception as fallback_err:
                 log.error("ai_fallback_failed", error=scrub_secrets(str(fallback_err)))
@@ -355,7 +370,12 @@ class AIClient:
         return text
 
     def _complete_gemini(
-        self, prompt: str, system: str, max_tokens: int, temperature: float
+        self,
+        prompt: str,
+        system: str,
+        max_tokens: int,
+        temperature: float,
+        effort: str | None = None,
     ) -> str:
         """Complete using Google Gemini API."""
         url = f"{API_URLS[PROVIDER_GEMINI]}/models/{self.model}:generateContent"
@@ -384,6 +404,10 @@ class AIClient:
                 "temperature": temperature,
             },
         }
+
+        budget = GEMINI_THINKING_BUDGETS.get((effort or "").lower())
+        if budget is not None:
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": budget}
 
         resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()

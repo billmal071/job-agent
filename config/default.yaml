@@ -16,6 +16,10 @@ matching:
   review_threshold: 0.70
   # Model for AI operations (empty = use provider default)
   model: ""
+  # Gemini thinking effort for matching: off | low | medium | high | default.
+  # gemini-flash-latest can take 20-45s per call with dynamic thinking; "low"
+  # caps it. Ignored by other providers.
+  thinking_effort: "low"
 
 resume:
   # Path to master resume (PDF or Markdown)

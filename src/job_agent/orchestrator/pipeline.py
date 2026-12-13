@@ -527,7 +527,7 @@ def run_pipeline(
     match_repo = MatchResultRepository(session)
     app_repo = ApplicationRepository(session)
     ai_client = AIClient(settings)
-    matcher = JobMatcher(ai_client)
+    matcher = JobMatcher(ai_client, settings.matching.thinking_effort)
     resume_tailor = ResumeTailor(ai_client, settings)
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     candidate_summary = build_candidate_summary(profile)
