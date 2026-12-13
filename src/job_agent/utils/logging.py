@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import sys
@@ -43,14 +44,32 @@ def scrub_secrets(text: str) -> str:
     return text
 
 
+def _scrub_value(v):
+    """Recursively redact secrets, preserving dict/list/tuple structure."""
+    if isinstance(v, str):
+        return scrub_secrets(v)
+    if isinstance(v, dict):
+        return {_scrub_value(k): _scrub_value(val) for k, val in v.items()}
+    if isinstance(v, (list, tuple, set, frozenset)):
+        items = [_scrub_value(i) for i in v]
+        return items if isinstance(v, (set, frozenset)) else type(v)(items)
+    if v is None or isinstance(v, (int, float, bool)):
+        return v
+    return scrub_secrets(str(v))
+
+
 def scrub_event_dict(_logger, _method, event_dict):
-    """structlog processor: redact secrets in every string value."""
-    for k, v in event_dict.items():
-        if isinstance(v, str):
-            event_dict[k] = scrub_secrets(v)
-        elif v is not None and not isinstance(v, (int, float, bool, list, dict)):
-            event_dict[k] = scrub_secrets(str(v))
+    """structlog processor: redact secrets in every value (recursively)."""
+    for k, v in list(event_dict.items()):
+        event_dict[k] = _scrub_value(v)
     return event_dict
+
+
+def _scrubbing_exception_formatter(sio, exc_info) -> None:
+    """Render the traceback, then redact secrets from the rendered text."""
+    buf = io.StringIO()
+    structlog.dev.default_exception_formatter(buf, exc_info)
+    sio.write(scrub_secrets(buf.getvalue()))
 
 
 class SecretScrubFilter(logging.Filter):
@@ -82,7 +101,10 @@ def setup_logging(log_level: str = "INFO", json_output: bool = False) -> None:
     if json_output:
         renderer: structlog.types.Processor = structlog.processors.JSONRenderer()
     else:
-        renderer = structlog.dev.ConsoleRenderer(colors=sys.stderr.isatty())
+        renderer = structlog.dev.ConsoleRenderer(
+            colors=sys.stderr.isatty(),
+            exception_formatter=_scrubbing_exception_formatter,
+        )
 
     structlog.configure(
         processors=[
@@ -97,6 +119,7 @@ def setup_logging(log_level: str = "INFO", json_output: bool = False) -> None:
     formatter = structlog.stdlib.ProcessorFormatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            *([structlog.processors.format_exc_info] if json_output else []),
             scrub_event_dict,
             renderer,
         ],

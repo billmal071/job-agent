@@ -106,16 +106,25 @@ def _sort_key(job: Job, sort: str):
     return match.score
 
 
+_UNSCORED_FLAGS = ("match_error", "parse_error")
+
+
 def _is_match_error(match) -> bool:
-    return "match_error" in (match.red_flags or "")
+    flags = match.red_flags or ""
+    return any(f in flags for f in _UNSCORED_FLAGS)
 
 
 def _effective_score():
-    """Score as shown: legacy ``match_error`` rows count as unscored (NULL)."""
-    return case(
-        (MatchResult.red_flags.contains("match_error"), None),
-        else_=MatchResult.score,
+    """Score as shown: legacy ``match_error``/``parse_error`` rows count as unscored (NULL)."""
+    # instr() is a case-sensitive literal substring test (no LIKE wildcards),
+    # matching ``_is_match_error``.
+    flagged = or_(
+        *(
+            func.instr(func.coalesce(MatchResult.red_flags, ""), f) > 0
+            for f in _UNSCORED_FLAGS
+        )
     )
+    return case((flagged, None), else_=MatchResult.score)
 
 
 def _decode_cursor(raw: str | None):
