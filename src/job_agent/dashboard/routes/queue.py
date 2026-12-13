@@ -6,8 +6,10 @@ from flask import Blueprint, render_template, current_app, request, jsonify
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import JobRepository
-from job_agent.db.models import JobStatus
-from job_agent.utils.json_helpers import parse_json_list
+from sqlalchemy import func, select
+
+from job_agent.db.models import Job, JobStatus
+from job_agent.dashboard.routes.feed import STATUS_GROUPS
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -17,35 +19,28 @@ bp = Blueprint("queue", __name__)
 
 @bp.route("/")
 def index():
-    """Review queue showing queued jobs with match reasoning."""
+    """Queue: the same jobs the feed counts as "Queued" (shared STATUS_GROUPS)."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        job_repo = JobRepository(session)
-        queued_jobs = job_repo.list_queued(limit=100)
-
-        # Enrich with parsed match data
-        queue_items = []
-        for job in queued_jobs:
-            item = {
-                "job": job,
-                "matched_skills": [],
-                "missing_skills": [],
-                "red_flags": [],
-            }
-            if job.match_result:
-                item["matched_skills"] = parse_json_list(
-                    job.match_result.matched_skills
-                )
-                item["missing_skills"] = parse_json_list(
-                    job.match_result.missing_skills
-                )
-                item["red_flags"] = parse_json_list(job.match_result.red_flags)
-            queue_items.append(item)
-
+        statuses = STATUS_GROUPS["queued"]
+        stmt = (
+            select(Job)
+            .where(Job.status.in_(statuses))
+            .order_by(Job.discovered_at.desc(), Job.id.desc())
+            .limit(200)
+        )
+        jobs = list(session.scalars(stmt).all())
+        awaiting = sum(1 for j in jobs if j.status == JobStatus.QUEUED)
+        total = session.scalar(
+            select(func.count(Job.id)).where(Job.status.in_(statuses))
+        )
         return render_template(
             "queue/index.html",
-            queue=queue_items,
-            queue_count=len(queue_items),
+            jobs=jobs,
+            f={"bookmarked": False},
+            visible_statuses=[s.value for s in statuses],
+            queue_count=total or 0,
+            awaiting_count=awaiting,
         )
     finally:
         session.close()

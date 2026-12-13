@@ -357,6 +357,7 @@ code, pre, .mono {
 .main-content {
   margin-left: var(--sidebar-width);
   flex: 1;
+  min-width: 0; /* let wide tables scroll inside their wrapper instead of widening the page */
   min-height: 100vh;
   padding: 1.75rem 2.25rem;
   transition: background var(--transition-base);

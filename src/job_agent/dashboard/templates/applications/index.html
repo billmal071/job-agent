@@ -18,7 +18,7 @@
 <div class="card animate-in delay-2">
     <div class="card-body" style="padding: 0;">
         {% if applications %}
-        <div style="overflow-x: auto;">
+        <div class="table-scroll">
             <table class="data-table">
                 <thead>
                     <tr>
@@ -53,7 +53,7 @@
                             } %}
                             <span class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value }}</span>
                         </td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ app.applied_at.strftime('%m/%d %H:%M') if app.applied_at else app.created_at.strftime('%m/%d %H:%M') }}</td>
+                        <td class="mono" style="font-size: 0.78rem;">{{ (app.applied_at or app.created_at)|reltime }}</td>
                         <td>
                             <div style="display: flex; gap: 0.25rem;">
                                 {% if app.resume_path %}

@@ -49,7 +49,7 @@
 <div class="card animate-in delay-3">
     <div class="card-body" style="padding: 0;">
         {% if runs %}
-        <div style="overflow-x: auto;">
+        <div class="table-scroll">
             <table class="data-table">
                 <thead>
                     <tr>
@@ -69,7 +69,7 @@
                     {% for run in runs %}
                     <tr class="row-link" onclick="window.location='/runs/{{ run.id }}'">
                         <td class="mono" style="font-size: 0.78rem;">#{{ run.id }}</td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ run.started_at.strftime('%Y-%m-%d %H:%M') if run.started_at else '-' }}</td>
+                        <td class="mono" style="font-size: 0.78rem;">{{ run.started_at|reltime }}</td>
                         <td class="mono" style="font-size: 0.78rem;">
                             {% if run.finished_at and run.started_at %}
                             {% set delta = (run.finished_at - run.started_at).total_seconds() | int %}

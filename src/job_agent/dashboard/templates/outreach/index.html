@@ -129,7 +129,7 @@
                 {% set table_messages = messages %}
             {% endif %}
             {% if table_messages %}
-            <div style="overflow-x: auto;">
+            <div class="table-scroll">
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -167,7 +167,7 @@
                                 } %}
                                 <span class="badge {{ status_map.get(msg.status.value, 'badge-neutral') }}">{{ msg.status.value }}</span>
                             </td>
-                            <td class="mono" style="font-size: 0.78rem;">{{ msg.sent_at.strftime('%m/%d %H:%M') if msg.sent_at else '-' }}</td>
+                            <td class="mono" style="font-size: 0.78rem;">{{ msg.sent_at|reltime }}</td>
                         </tr>
                         {% endif %}
                         {% endfor %}

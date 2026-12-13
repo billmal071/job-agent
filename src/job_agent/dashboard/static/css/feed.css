@@ -238,6 +238,13 @@ kbd {
   box-shadow: var(--shadow-card-hover); font-size: 0.85rem; animation: toast-in 200ms ease;
   max-width: 90vw;
 }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 0.75rem; }
+.toast-warning { border-left-color: var(--amber-500); }
+.toast-undo {
+  background: transparent; border: 1px solid var(--border-color); color: var(--blue-400);
+  border-radius: var(--radius-sm); padding: 0.15rem 0.6rem; font: inherit; font-weight: 600; cursor: pointer;
+}
+.toast-undo:hover { background: var(--bg-card); }
 .toast-danger { border-left-color: var(--red-500); }
 .toast.out { opacity: 0; transition: opacity 250ms; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -249,4 +256,33 @@ kbd {
   .job-actions { grid-column: 1 / -1; justify-content: flex-end; }
   .shortcuts { display: none; }
   .feed-run { width: 100%; }
+}
+
+/* --- Run controls, progress --- */
+.run-profile {
+  background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm); padding: 0.4rem 0.6rem; font: inherit; font-size: 0.85rem; min-height: 2.3rem; max-width: 12rem;
+}
+.run-status { flex-basis: 100%; }
+.run-platforms { list-style: none; margin: 0.35rem 0 0; padding: 0; font-size: 0.8rem; color: var(--text-secondary); }
+.run-platforms li { padding: 0.1rem 0; }
+.run-warning { margin-top: 0.35rem !important; }
+
+/* --- Filters toggle (mobile only) --- */
+.filters-toggle { display: none; }
+.filter-extra { display: contents; }
+
+/* --- Responsive tables / queue --- */
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.queue-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+
+@media (max-width: 768px) {
+  .filters-toggle { display: inline-flex; }
+  .search-box { flex: 1 1 0; min-width: 0; }
+  .filters:not(.open) .filter-extra,
+  .filters:not(.open) .filter-extra-row { display: none; }
+  .filters.open .filter-extra { display: flex; flex-direction: column; gap: 0.6rem; flex-basis: 100%; }
+  .filter-row { flex-wrap: wrap; }
+  .feed-head { flex-direction: column; align-items: stretch; }
+  .run-profile { max-width: none; flex: 1 1 8rem; }
 }

@@ -1,0 +1,12 @@
+{% if approved_count is defined and approved_count > 0 %}
+<button type="button" class="btn btn-success" id="apply-approved"
+        hx-post="/actions/apply-approved"
+        hx-include="#run-profile"
+        hx-target="#action-status"
+        hx-swap="outerHTML"
+        hx-disabled-elt="this"
+        hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
+        title="Submit applications for jobs you approved">
+    <i class="bi bi-send-check"></i> Apply approved ({{ approved_count }})
+</button>
+{% endif %}

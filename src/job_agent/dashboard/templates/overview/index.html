@@ -99,7 +99,7 @@
         <span class="text-sm text-muted">{{ followups|length }} application{{ 's' if followups|length != 1 }} pending 7+ days</span>
     </div>
     <div class="card-body" style="padding: 0;">
-        <div style="overflow-x: auto;">
+        <div class="table-scroll">
             <table class="data-table">
                 <thead>
                     <tr>
@@ -114,7 +114,7 @@
                     <tr class="row-link" onclick="window.location='/jobs/{{ app.job.id }}'">
                         <td style="font-weight: 600;">{{ app.job.title }}</td>
                         <td>{{ app.job.company }}</td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ app.applied_at.strftime('%m/%d') if app.applied_at else '-' }}</td>
+                        <td class="mono" style="font-size: 0.78rem;">{{ app.applied_at|reltime }}</td>
                         <td>
                             {% if app.applied_at %}
                             {% set days = ((now() - app.applied_at).days) if now is defined else '?' %}
@@ -138,7 +138,7 @@
     </div>
     <div class="card-body" style="padding: 0;">
         {% if recent_runs %}
-        <div style="overflow-x: auto;">
+        <div class="table-scroll">
             <table class="data-table">
                 <thead>
                     <tr>
@@ -154,7 +154,7 @@
                 <tbody>
                     {% for run in recent_runs %}
                     <tr>
-                        <td class="mono" style="font-size: 0.78rem;">{{ run.started_at.strftime('%Y-%m-%d %H:%M') if run.started_at else '-' }}</td>
+                        <td class="mono" style="font-size: 0.78rem;">{{ run.started_at|reltime }}</td>
                         <td>
                             {% if run.status.value == 'completed' %}
                             <span class="badge badge-green">{{ run.status.value }}</span>

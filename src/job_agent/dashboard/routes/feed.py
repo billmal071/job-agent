@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Blueprint, current_app, make_response, render_template, request
+from markupsafe import Markup
 from sqlalchemy import and_, func, or_, select
 
+from job_agent.dashboard.routes.actions import _get_profiles, default_profile_name
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -236,7 +238,19 @@ def _timeago(dt: datetime | None) -> str:
         return f"{secs // 3600}h ago"
     if delta < timedelta(days=30):
         return f"{delta.days}d ago"
-    return dt.strftime("%b %d")
+    if delta < timedelta(days=365):
+        return f"{delta.days // 30}mo ago"
+    return f"{delta.days // 365}y ago"
+
+
+def _reltime(dt: datetime | None) -> Markup:
+    """Relative time in a <time> element; the absolute date shows on hover."""
+    if not dt:
+        return Markup('<span class="muted">-</span>')
+    absolute = dt.strftime("%b %d, %Y %H:%M") + " UTC"
+    return Markup('<time datetime="{}" title="{}">{}</time>').format(
+        dt.isoformat(), absolute, _timeago(dt)
+    )
 
 
 def _score_class(score: float | None) -> str:
@@ -277,6 +291,7 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.filters["platform_name"] = _platform_name
     state.app.jinja_env.tests["show_remote_tag"] = _show_remote_tag
     state.app.jinja_env.filters["timeago"] = _timeago
+    state.app.jinja_env.filters["reltime"] = _reltime
     state.app.jinja_env.filters["score_class"] = _score_class
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
@@ -307,6 +322,9 @@ def index():
             tpl = "feed/_items.html" if after else "feed/_results.html"
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
+        ctx["approved_count"] = _count(session, Job.status == JobStatus.APPROVED)
+        ctx["profiles"] = _get_profiles()
+        ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
         return render_template("feed/index.html", **ctx)
     finally:
         session.close()
@@ -321,8 +339,27 @@ def stats():
         session.close()
 
 
-def _toast(resp, message: str, kind: str = "success", refresh_stats: bool = True):
+@bp.route("/feed/approved-action")
+def approved_action():
+    """Header 'Apply approved (N)' button; refreshed when stats change."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        count = _count(session, Job.status == JobStatus.APPROVED)
+        return render_template("feed/_apply_approved.html", approved_count=count)
+    finally:
+        session.close()
+
+
+def _toast(
+    resp,
+    message: str,
+    kind: str = "success",
+    refresh_stats: bool = True,
+    undo: dict | None = None,
+):
     payload: dict = {"toast": {"message": message, "kind": kind}}
+    if undo:
+        payload["toast"]["undo"] = undo
     if refresh_stats:
         payload["feedstats"] = True
     resp.headers["HX-Trigger"] = json.dumps(payload)
@@ -341,6 +378,7 @@ def _set_status(
         job = repo.get_by_id(job_id)
         if job is None:
             return _toast(make_response("", 404), "Job not found", "danger", False)
+        previous = job.status
         if allowed_from is None:
             repo.update_status(job_id, status)
             ok = True
@@ -356,7 +394,18 @@ def _set_status(
                 "warning",
             )
         session.commit()
-        return _toast(make_response("", 200), f"{verb}: {job.title} at {job.company}")
+        undo = None
+        if allowed_from is not None:
+            undo = {
+                "url": f"/feed/{job_id}/undo",
+                "status": previous.value,
+                "from": status.value,
+            }
+        return _toast(
+            make_response("", 200),
+            f"{verb}: {job.title} at {job.company}",
+            undo=undo,
+        )
     except Exception as e:  # pragma: no cover - defensive
         session.rollback()
         log.warning("feed_action_failed", job_id=job_id, error=str(e))
@@ -376,6 +425,42 @@ def apply(job_id: int):
 @bp.route("/feed/<int:job_id>/skip", methods=["POST"])
 def skip(job_id: int):
     return _set_status(job_id, JobStatus.SKIPPED, "Skipped", SKIP_FROM_STATUSES)
+
+
+# States an undo may restore to / from (the two feed actions and their sources).
+UNDO_FROM_STATUSES = frozenset({JobStatus.APPROVED, JobStatus.SKIPPED})
+
+
+@bp.route("/feed/<int:job_id>/undo", methods=["POST"])
+def undo(job_id: int):
+    """Restore the status a job had before Apply/Skip.
+
+    Uses the atomic compare-and-set helper so it only succeeds while the job is
+    still in the state the action put it in (never clobbers a later change).
+    """
+    try:
+        previous = JobStatus(request.form.get("status", ""))
+        current = JobStatus(request.form.get("from", ""))
+    except ValueError:
+        return _toast(make_response("", 400), "Cannot undo", "danger", False)
+    if current not in UNDO_FROM_STATUSES or previous not in SKIP_FROM_STATUSES:
+        return _toast(make_response("", 400), "Cannot undo", "danger", False)
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        ok = JobRepository(session).transition_status(
+            job_id, previous, frozenset({current})
+        )
+        if not ok:
+            session.rollback()
+            return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        session.commit()
+        return _toast(make_response("", 200), "Undone")
+    except Exception as e:  # pragma: no cover - defensive
+        session.rollback()
+        log.warning("feed_undo_failed", job_id=job_id, error=str(e))
+        return _toast(make_response("", 500), "Undo failed", "danger", False)
+    finally:
+        session.close()
 
 
 @bp.route("/feed/<int:job_id>/save", methods=["POST"])

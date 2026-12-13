@@ -5,12 +5,24 @@
 <div class="feed-head">
     <div>
         <h2 class="feed-title">Jobs</h2>
-        <p class="feed-sub">Ranked by match. Review, then apply or skip.</p>
+        <p class="feed-sub">Ranked by match. Review, approve or skip, then apply the approved jobs.</p>
     </div>
     <div class="feed-run">
         <div id="action-status" class="run-status" aria-live="polite"></div>
+        {% if profiles %}
+        <label class="sr-only" for="run-profile">Profile</label>
+        <select id="run-profile" name="profile" class="run-profile" title="Profile used for discovery">
+            {% for name in profiles %}
+            <option value="{{ name }}" {{ 'selected' if name == default_profile }}>{{ name[:-5] if name.endswith('.yaml') else name }}</option>
+            {% endfor %}
+        </select>
+        {% endif %}
+        <div id="apply-approved-wrap" hx-get="/feed/approved-action" hx-trigger="feedstats from:body" hx-swap="innerHTML">
+            {% include "feed/_apply_approved.html" %}
+        </div>
         <button type="button" class="btn btn-primary" id="run-discovery"
                 hx-post="/actions/discover-only"
+                hx-include="#run-profile"
                 hx-target="#action-status"
                 hx-swap="outerHTML"
                 hx-disabled-elt="this">
@@ -33,6 +45,10 @@
             <i class="bi bi-search" aria-hidden="true"></i>
             <input id="f-q" type="search" name="q" value="{{ f.q }}" placeholder="Search title, company, location  ( / )" autocomplete="off">
         </div>
+        <button type="button" class="btn btn-ghost btn-sm filters-toggle" id="filters-toggle" aria-expanded="false" aria-controls="filters">
+            <i class="bi bi-sliders" aria-hidden="true"></i> Filters
+        </button>
+        <div class="filter-extra">
         <div class="field">
             <label for="f-status">Status</label>
             <select id="f-status" name="status">
@@ -54,8 +70,9 @@
             <input id="f-score" type="range" name="min_score" min="0" max="100" step="5" value="{{ f.min_score }}"
                    oninput="document.getElementById('f-score-out').textContent=this.value+'%'">
         </div>
+        </div>
     </div>
-    <div class="filter-row">
+    <div class="filter-row filter-extra-row">
         <fieldset class="chips">
             <legend class="sr-only">Platforms</legend>
             {% for p in platforms %}
@@ -77,13 +94,9 @@
     {% include "feed/_results.html" %}
 </div>
 
-<aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-label="Job details" aria-hidden="true" tabindex="-1">
-    <button class="icon-btn drawer-close" id="drawer-close" aria-label="Close details"><i class="bi bi-x-lg"></i></button>
-    <div id="drawer-body" class="drawer-body"></div>
-</aside>
-<div class="drawer-scrim" id="drawer-scrim"></div>
+{% include "feed/_drawer.html" %}
 
 <div class="shortcuts" aria-label="Keyboard shortcuts">
-    <kbd>j</kbd><kbd>k</kbd> move <kbd>a</kbd> apply <kbd>s</kbd> skip <kbd>o</kbd> open <kbd>Enter</kbd> details <kbd>/</kbd> search
+    <kbd>j</kbd><kbd>k</kbd> move <kbd>a</kbd> approve <kbd>s</kbd> skip <kbd>b</kbd> save <kbd>o</kbd> open <kbd>Enter</kbd> details <kbd>/</kbd> search
 </div>
 {% endblock %}

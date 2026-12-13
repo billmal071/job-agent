@@ -12,19 +12,48 @@
   if (navBtn) navBtn.addEventListener('click', function () { setNav(!document.body.classList.contains('nav-open')); });
   if (scrim) scrim.addEventListener('click', function () { setNav(false); });
 
+  // ---- Mobile filters toggle ----
+  var fToggle = document.getElementById('filters-toggle');
+  if (fToggle) fToggle.addEventListener('click', function () {
+    var f = document.getElementById('filters');
+    var open = f.classList.toggle('open');
+    fToggle.setAttribute('aria-expanded', String(open));
+  });
+
   // ---- Toasts ----
-  function toast(message, kind) {
+  function toast(message, kind, undo) {
     var box = document.getElementById('toasts');
     if (!box) return;
     var el = document.createElement('div');
     el.className = 'toast toast-' + (kind || 'success');
-    el.textContent = message;
+    var txt = document.createElement('span');
+    txt.textContent = message;
+    el.appendChild(txt);
+    var ttl = 3500;
+    function dismiss() { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
+    if (undo && undo.url && window.htmx) {
+      ttl = 8000;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = 'Undo';
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
+          .then(function () {
+            var f = document.getElementById('filters');
+            if (f) htmx.trigger(f, 'feedrefresh');
+          });
+        dismiss();
+      });
+      el.appendChild(btn);
+    }
     box.appendChild(el);
-    setTimeout(function () { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }, 3500);
+    setTimeout(dismiss, ttl);
   }
   document.body.addEventListener('toast', function (e) {
     var d = e.detail || {};
-    if (d.message) toast(d.message, d.kind);
+    if (d.message) toast(d.message, d.kind, d.undo);
   });
 
   // ---- Drawer ----
@@ -105,7 +134,7 @@
           tag = document.createElement('span');
           tag.className = 'tag tag-status';
           var meta = card.querySelector('.job-meta');
-          if (meta) meta.insertBefore(tag, meta.querySelector('time'));
+          if (meta) meta.insertBefore(tag, meta.querySelector('.job-found'));
         }
         tag.textContent = newStatus;
         card.dataset.canApply = '0';
@@ -228,6 +257,7 @@
       case 'k': e.preventDefault(); moveActive(list[Math.max(idx - 1, 0)]); break;
       case 'a': if (active && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
       case 's': if (active && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
+      case 'b': if (active && active.querySelector('.save-btn')) { e.preventDefault(); active.querySelector('.save-btn').click(); } break;
       case 'o': if (active && active.dataset.url) { e.preventDefault(); window.open(active.dataset.url, '_blank', 'noopener'); } break;
       case 'Enter':
         if (active && tag !== 'button' && tag !== 'a') { e.preventDefault(); active.querySelector('.job-title').click(); }

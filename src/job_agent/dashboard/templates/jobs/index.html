@@ -54,7 +54,7 @@
 <div class="card animate-in delay-3">
     <div class="card-body" style="padding: 0;">
         {% if jobs %}
-        <div style="overflow-x: auto;">
+        <div class="table-scroll">
             <table class="data-table">
                 <thead>
                     <tr>
@@ -154,7 +154,7 @@
                             } %}
                             <span class="badge {{ status_map.get(job.status.value, 'badge-neutral') }}">{{ job.status.value }}</span>
                         </td>
-                        <td class="mono" style="font-size: 0.78rem;">{{ job.discovered_at.strftime('%m/%d %H:%M') if job.discovered_at else '-' }}</td>
+                        <td class="mono" style="font-size: 0.78rem;">{{ job.discovered_at|reltime }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

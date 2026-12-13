@@ -12,7 +12,7 @@
 </header>
 
 <div class="panel-actions">
-    <button type="button" class="btn btn-success" data-job-action="apply" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if job.status not in apply_from %} disabled{% endif %}><i class="bi bi-check2"></i> Apply</button>
+    <button type="button" class="btn btn-success" data-job-action="apply" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/apply" hx-swap="none" title="Approve for apply (a)"{% if job.status not in apply_from %} disabled{% endif %}><i class="bi bi-check2"></i> Approve</button>
     <button type="button" class="btn btn-ghost" data-job-action="skip" data-job-id="{{ job.id }}" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if job.status not in skip_from %} disabled{% endif %}><i class="bi bi-x-lg"></i> Skip</button>
     {% if job.url %}<a class="btn btn-ghost" href="{{ job.url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right"></i> Original</a>{% endif %}
     <a class="btn btn-ghost" href="/jobs/{{ job.id }}">Full page</a>
