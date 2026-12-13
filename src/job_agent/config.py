@@ -231,6 +231,12 @@ class Settings(BaseSettings):
     # Gemini model id (also used for the Groq fallback). Google retires model
     # ids regularly; override with JOB_AGENT_GEMINI_MODEL when needed.
     gemini_model: str = "gemini-flash-latest"
+    # Providers tried, in order, when the primary fails or rejects its key
+    # (401/403). Only those with credentials are used; add "ollama" to include
+    # a local model (no key needed) or "anthropic".
+    ai_fallback_providers: list[str] = Field(
+        default_factory=lambda: ["gemini", "openai", "openrouter"]
+    )
     groq_api_key: str = ""
     openrouter_api_key: str = ""
     # OpenAI: JOB_AGENT_OPENAI_API_KEY or the standard OPENAI_API_KEY.

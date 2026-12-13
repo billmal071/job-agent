@@ -21,6 +21,7 @@ def _settings(**overrides) -> Settings:
         groq_api_key="test-groq",
         database_url="sqlite:///:memory:",
         flask_secret_key="test-secret",
+        ai_fallback_providers=[],
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -378,3 +379,109 @@ class TestOpenAIProvider:
         for key in ("sk-test1234567890abcdef", "sk-proj-AbC123_xyz-0987654321QWERT"):
             out = scrub_secrets(f"401 Incorrect API key provided: {key}.")
             assert key not in out
+
+
+class TestProviderChain:
+    """401/403 marks a provider unavailable and falls through the chain."""
+
+    @staticmethod
+    def _chain_settings(**kw):
+        opts = dict(
+            ai_provider="groq",
+            groq_api_key="bad",
+            gemini_api_key="g",
+            openai_api_key="o",
+            openrouter_api_key="r",
+            ai_fallback_providers=["gemini", "openai", "openrouter", "ollama"],
+        )
+        opts.update(kw)
+        return _settings(**opts)
+
+    def test_chain_order_skips_unconfigured_and_dedupes(self):
+        s = self._chain_settings(openrouter_api_key="")
+        client = AIClient(s)
+        assert client._provider_chain() == ["groq", "gemini", "openai", "ollama"]
+
+    def test_groq_401_falls_through_to_gemini_and_is_skipped_afterwards(self):
+        client = AIClient(self._chain_settings())
+        groq = MagicMock(side_effect=Exception("401 Unauthorized"))
+        gemini = MagicMock(return_value="from-gemini")
+        with (
+            patch.object(client, "_complete_openai_compat", groq),
+            patch.object(client, "_complete_gemini", gemini),
+        ):
+            assert client.complete("a", retries=3) == "from-gemini"
+            assert client.complete("b", retries=3) == "from-gemini"
+        assert groq.call_count == 1  # no retry, never asked again
+        assert list(client.unavailable) == ["groq"]
+        assert client.provider == "groq"  # state restored
+
+    def test_403_also_counts_and_next_provider_uses_its_own_model(self):
+        s = self._chain_settings(gemini_model="gem-x")
+        client = AIClient(s)
+        seen = []
+
+        def gem(prompt, system, mt, temp, effort=None, seed=None):
+            seen.append((client.provider, client.model))
+            raise Exception("403 Forbidden")
+
+        def compat(base, key, *a, **k):
+            seen.append((client.provider, client.model, base))
+            if "openai.com" in base:
+                return "from-openai"
+            raise Exception("401 Unauthorized")
+
+        with (
+            patch.object(client, "_complete_gemini", side_effect=gem),
+            patch.object(client, "_complete_openai_compat", side_effect=compat),
+        ):
+            assert client.complete("a") == "from-openai"
+        assert set(client.unavailable) == {"groq", "gemini"}
+        assert seen[1] == ("gemini", "gem-x")
+        assert seen[2][0] == "openai"
+        assert client.model == DEFAULT_MODELS["groq"]
+
+    def test_all_providers_unavailable_raises_last_error(self):
+        client = AIClient(self._chain_settings(openrouter_api_key=""))
+        with (
+            patch.object(
+                client,
+                "_complete_openai_compat",
+                side_effect=Exception("401 Unauthorized"),
+            ),
+            patch.object(
+                client, "_complete_gemini", side_effect=Exception("403 Forbidden")
+            ),
+            patch.object(client, "_complete_ollama", side_effect=Exception("401 nope")),
+        ):
+            with pytest.raises(Exception, match="nope"):
+                client.complete("a")
+            # later calls skip everything without touching a provider
+            with pytest.raises(RuntimeError, match="no provider available.*nope"):
+                client.complete("b")
+        assert set(client.unavailable) == {"groq", "gemini", "openai", "ollama"}
+
+    def test_transient_failure_falls_back_without_marking_unavailable(self):
+        client = AIClient(self._chain_settings())
+        with (
+            patch("job_agent.ai.client.time") as mock_time,
+            patch.object(
+                client,
+                "_complete_openai_compat",
+                side_effect=Exception("boom"),
+            ) as compat,
+            patch.object(client, "_complete_gemini", return_value="ok"),
+        ):
+            mock_time.time.return_value = 100.0
+            assert client.complete("a", retries=2) == "ok"
+        assert compat.call_count == 2
+        assert client.unavailable == {}
+
+    def test_seed_reaches_provider_payloads(self):
+        client = AIClient(self._chain_settings())
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "x"}}]}
+        with patch.object(client._http, "post", return_value=resp) as post:
+            client._complete_openai_compat("http://b", "k", "p", "", 10, 0.0, seed=42)
+        payload = post.call_args.kwargs["json"]
+        assert payload["seed"] == 42 and payload["temperature"] == 0.0

@@ -97,7 +97,7 @@ def test_gemini_model_configurable_and_used_for_fallback():
     s = _settings(
         ai_provider="groq", groq_api_key="gsk_x" * 5, gemini_model="gemini-custom"
     )
-    assert AIClient(s)._fallback_model == "gemini-custom"
+    assert AIClient(s)._model_for_fallback("gemini") == "gemini-custom"
     assert "2.0" not in AIClient(_settings()).model
     assert AIClient(_settings(gemini_model="m-1")).model == "m-1"
 
