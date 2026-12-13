@@ -16,6 +16,21 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 
+def clean_text(text: str) -> str:
+    """Collapse the repeated lines a visually-hidden duplicate leaves behind.
+
+    LinkedIn renders a title twice (visible span plus a screen-reader copy), so
+    ``inner_text()`` yields "Title\nTitle". Consecutive identical lines are
+    merged and the rest joined with single spaces.
+    """
+    lines: list[str] = []
+    for line in (text or "").splitlines():
+        line = " ".join(line.split())
+        if line and (not lines or lines[-1] != line):
+            lines.append(line)
+    return " ".join(lines)
+
+
 def safe_text(page: Page, selector: str) -> str:
     """Safely extract text from the first element matching *selector*."""
     try:
