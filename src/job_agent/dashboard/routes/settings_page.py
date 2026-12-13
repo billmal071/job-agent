@@ -77,13 +77,9 @@ def _write_env_var(key: str, value: str) -> None:
     _ENV_PATH.write_text("".join(new_lines))
 
 
-def _mask_key(key: str) -> str:
-    """Mask an API key, showing only the last 4 characters."""
-    if not key:
-        return ""
-    if len(key) <= 4:
-        return key
-    return "\u2022" * 6 + key[-4:]
+def _secret_status(value: str) -> str:
+    """Report only whether a secret is configured; never any part of its value."""
+    return "configured" if value else ""
 
 
 @bp.route("/")
@@ -129,21 +125,18 @@ def index():
 
         ai_config = {
             "provider": settings.ai_provider,
-            "gemini_key": _mask_key(settings.gemini_api_key),
-            "groq_key": _mask_key(settings.groq_api_key),
-            "openrouter_key": _mask_key(settings.openrouter_api_key),
-            "openai_key": _mask_key(settings.openai_api_key),
-            "anthropic_key": _mask_key(settings.anthropic_api_key),
+            "gemini_key": _secret_status(settings.gemini_api_key),
+            "groq_key": _secret_status(settings.groq_api_key),
+            "openrouter_key": _secret_status(settings.openrouter_api_key),
+            "openai_key": _secret_status(settings.openai_api_key),
+            "anthropic_key": _secret_status(settings.anthropic_api_key),
             "providers": _AI_PROVIDERS,
         }
 
         email_config = {
-            "smtp_user": settings.smtp_user,
-            "smtp_user_masked": _mask_key(settings.smtp_user)
-            if settings.smtp_user
-            else "",
+            "smtp_user_set": bool(settings.smtp_user),
             "smtp_password_set": bool(settings.smtp_password),
-            "notification_email": settings.notification_email,
+            "notification_email_set": bool(settings.notification_email),
         }
 
         # List existing profiles

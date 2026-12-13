@@ -267,15 +267,15 @@
             <div style="margin-bottom: 1rem;">
                 <label class="form-label" for="s-smtp-user">Gmail Address</label>
                 <input type="email" id="s-smtp-user" name="smtp_user" class="form-control"
-                       placeholder="{{ email_config.smtp_user_masked or 'your-email@gmail.com' }}">
-                {% if email_config.smtp_user %}
-                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.smtp_user_masked }}</div>
+                       placeholder="{{ 'configured' if email_config.smtp_user_set else 'your-email@gmail.com' }}">
+                {% if email_config.smtp_user_set %}
+                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: configured</div>
                 {% endif %}
             </div>
             <div style="margin-bottom: 1rem;">
                 <label class="form-label" for="s-smtp-password">App Password</label>
                 <input type="password" id="s-smtp-password" name="smtp_password" class="form-control"
-                       placeholder="{{ '••••••••' if email_config.smtp_password_set else 'Not set' }}">
+                       placeholder="{{ 'configured' if email_config.smtp_password_set else 'Not set' }}">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">
                     Use a Gmail App Password (Google Account &gt; Security &gt; 2-Step Verification &gt; App Passwords)
                 </div>
@@ -283,9 +283,9 @@
             <div style="margin-bottom: 1rem;">
                 <label class="form-label" for="s-notification-email">Notification Email</label>
                 <input type="email" id="s-notification-email" name="notification_email" class="form-control"
-                       placeholder="{{ email_config.notification_email or 'notifications@example.com' }}">
-                {% if email_config.notification_email %}
-                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.notification_email }}</div>
+                       placeholder="{{ 'configured' if email_config.notification_email_set else 'notifications@example.com' }}">
+                {% if email_config.notification_email_set %}
+                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: configured</div>
                 {% endif %}
             </div>
             <button type="submit" class="btn btn-primary btn-sm">
