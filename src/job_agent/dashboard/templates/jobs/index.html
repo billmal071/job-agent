@@ -17,9 +17,9 @@
         <label class="form-label">Platform</label>
         <select name="platform" class="form-select">
             <option value="">All Platforms</option>
-            <option value="linkedin" {{ 'selected' if request.args.get('platform') == 'linkedin' }}>LinkedIn</option>
-            <option value="indeed" {{ 'selected' if request.args.get('platform') == 'indeed' }}>Indeed</option>
-            <option value="glassdoor" {{ 'selected' if request.args.get('platform') == 'glassdoor' }}>Glassdoor</option>
+            {% for p in platforms %}
+            <option value="{{ p.value }}" {{ 'selected' if current_platform == p.value }}>{{ p|platform_name }}</option>
+            {% endfor %}
         </select>
     </div>
     <div class="filter-group">

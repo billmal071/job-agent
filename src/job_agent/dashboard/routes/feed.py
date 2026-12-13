@@ -8,7 +8,7 @@ from pathlib import Path
 
 from flask import Blueprint, current_app, make_response, render_template, request
 from markupsafe import Markup
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 
 from job_agent.dashboard.routes.actions import _get_profiles, default_profile_name
 from job_agent.db.models import (
@@ -21,6 +21,7 @@ from job_agent.db.models import (
 )
 from job_agent.db.repository import JobRepository
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.json_helpers import parse_json_list
 from job_agent.utils.logging import get_logger
 
@@ -103,7 +104,21 @@ def _sort_key(job: Job, sort: str):
     if sort == "newest":
         return 0
     match = job.match_result
-    return match.score if match and match.score is not None else -1.0
+    if match is None or match.score is None or _is_match_error(match):
+        return -1.0
+    return match.score
+
+
+def _is_match_error(match) -> bool:
+    return "match_error" in (match.red_flags or "")
+
+
+def _effective_score():
+    """Score as shown: legacy ``match_error`` rows count as unscored (NULL)."""
+    return case(
+        (MatchResult.red_flags.contains("match_error"), None),
+        else_=MatchResult.score,
+    )
 
 
 def _decode_cursor(raw: str | None):
@@ -140,7 +155,7 @@ def _query_jobs(
     if statuses:
         stmt = stmt.where(Job.status.in_(statuses))
     if f["min_score"]:
-        stmt = stmt.where(MatchResult.score >= f["min_score"] / 100)
+        stmt = stmt.where(_effective_score() >= f["min_score"] / 100)
     if f["bookmarked"]:
         stmt = stmt.where(Job.bookmarked.is_(True))
 
@@ -168,7 +183,7 @@ def _query_jobs(
                 )
             )
     else:
-        key = func.coalesce(MatchResult.score, -1.0)
+        key = func.coalesce(_effective_score(), -1.0)
         stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
         if cur:
             ck, cd, cid = cur
@@ -270,6 +285,13 @@ PLATFORM_NAMES = {
     "ziprecruiter": "ZipRecruiter",
     "dice": "Dice",
     "wellfound": "Wellfound",
+    "greenhouse": "Greenhouse",
+    "lever": "Lever",
+    "ashby": "Ashby",
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "remoteok": "RemoteOK",
+    "weworkremotely": "We Work Remotely",
 }
 
 
@@ -293,6 +315,9 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.filters["timeago"] = _timeago
     state.app.jinja_env.filters["reltime"] = _reltime
     state.app.jinja_env.filters["score_class"] = _score_class
+    state.app.jinja_env.tests["api_job"] = lambda job: is_api_platform(
+        job.platform.value
+    )
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
@@ -385,7 +410,10 @@ def _set_status(
             ok = True
         else:
             # Atomic compare-and-set so we never race the apply worker.
-            ok = repo.transition_status(job_id, status, allowed_from)
+            # Only from the status we just read, so the undo data stays accurate.
+            ok = repo.transition_status(
+                job_id, status, allowed_from & frozenset({previous})
+            )
         if not ok:
             session.rollback()
             session.refresh(job)
@@ -417,7 +445,25 @@ def _set_status(
 
 @bp.route("/feed/<int:job_id>/apply", methods=["POST"])
 def apply(job_id: int):
-    """Approve a job; the apply step picks up approved jobs."""
+    """Approve a job; the apply step picks up approved jobs.
+
+    API-source jobs have no automated applicator, so the UI opens the original
+    posting for a manual apply and the job is kept as QUEUED (never APPROVED,
+    which would strand it).
+    """
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        is_api = job is not None and is_api_platform(job.platform.value)
+    finally:
+        session.close()
+    if is_api:
+        return _set_status(
+            job_id,
+            JobStatus.QUEUED,
+            "Opened for manual apply",
+            APPLY_FROM_STATUSES,
+        )
     return _set_status(
         job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
     )

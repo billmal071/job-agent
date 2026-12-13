@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version
 
 from flask import Flask, jsonify
@@ -23,7 +23,9 @@ def _cleanup_orphaned_runs(settings: Settings) -> None:
     try:
         session = get_session(settings)
         try:
-            count = AgentRunRepository(session).mark_orphaned_running()
+            count = AgentRunRepository(session).mark_orphaned_running(
+                older_than=timedelta(minutes=30)
+            )
             session.commit()
             if count:
                 log.warning("orphaned_runs_marked_failed", count=count)

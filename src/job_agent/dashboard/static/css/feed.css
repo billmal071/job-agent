@@ -182,6 +182,7 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
 .score-high .score-num { font-weight: 800; }
 .score-lg { width: 4.4rem; height: 4.4rem; }
 .score-lg .score-num { font-size: 1.3rem; }
+.score-num.score-none { font-size: var(--fs-xs); line-height: 1.1; text-align: center; font-weight: 500; letter-spacing: 0; }
 
 /* --- Tags & platform --- */
 .plat, .tag {
@@ -196,6 +197,13 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
 .plat-ziprecruiter { --dot: #7c5cd6; }
 .plat-dice { --dot: #d6342b; }
 .plat-wellfound { --dot: #e08a00; }
+.plat-greenhouse { --dot: #22c55e; }
+.plat-lever { --dot: #14b8a6; }
+.plat-ashby { --dot: #818cf8; }
+.plat-remotive { --dot: #ec4899; }
+.plat-arbeitnow { --dot: #06b6d4; }
+.plat-remoteok { --dot: #f97316; }
+.plat-weworkremotely { --dot: #a3a3a3; }
 .tag-money { background: var(--ok-bg); color: var(--ok-text); }
 .tag-remote { background: var(--accent-soft); color: var(--accent-text); }
 .tag-status { background: var(--accent-soft); color: var(--accent-text); text-transform: capitalize; }

@@ -18,6 +18,7 @@ from flask import (
 from job_agent.db.session import get_session
 from job_agent.db.repository import CredentialRepository
 from job_agent.db.models import Platform
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.crypto import encrypt
 
 bp = Blueprint("settings_page", __name__)
@@ -84,6 +85,8 @@ def index():
 
         credentials = []
         for platform in Platform:
+            if is_api_platform(platform.value):
+                continue  # API sources need no credentials
             cred = cred_repo.get(platform)
             credentials.append(
                 {
@@ -91,6 +94,20 @@ def index():
                     "configured": cred is not None,
                     "username": cred.username if cred else "",
                     "updated_at": cred.updated_at if cred else None,
+                }
+            )
+
+        api_sources = []
+        for platform in Platform:
+            if not is_api_platform(platform.value):
+                continue
+            cfg = getattr(settings.platforms, platform.value)
+            api_sources.append(
+                {
+                    "platform": platform.value,
+                    "enabled": cfg.enabled,
+                    "companies": list(cfg.companies),
+                    "categories": list(cfg.categories),
                 }
             )
 
@@ -127,6 +144,7 @@ def index():
         return render_template(
             "settings/index.html",
             credentials=credentials,
+            api_sources=api_sources,
             thresholds=thresholds,
             ai_config=ai_config,
             email_config=email_config,

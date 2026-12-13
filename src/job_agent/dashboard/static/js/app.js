@@ -41,7 +41,8 @@
     txt.textContent = message;
     el.appendChild(txt);
     var ttl = 3500;
-    function dismiss() { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
+    var timer = null;
+    function dismiss() { clearTimeout(timer); el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
     if (undo && undo.url && window.htmx) {
       ttl = 8000;
       var btn = document.createElement('button');
@@ -50,17 +51,21 @@
       btn.textContent = 'Undo';
       btn.addEventListener('click', function () {
         btn.disabled = true;
+        clearTimeout(timer);
         htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
           .then(function () {
             var f = document.getElementById('filters');
             if (f) htmx.trigger(f, 'feedrefresh');
+            dismiss();
+          }, function () {
+            btn.disabled = false;
+            timer = setTimeout(dismiss, ttl);
           });
-        dismiss();
       });
       el.appendChild(btn);
     }
     box.appendChild(el);
-    setTimeout(dismiss, ttl);
+    timer = setTimeout(dismiss, ttl);
   }
   document.body.addEventListener('toast', function (e) {
     var d = e.detail || {};
@@ -95,7 +100,15 @@
   if (drawer) {
     document.getElementById('drawer-close').addEventListener('click', closeDrawer);
     dScrim.addEventListener('click', closeDrawer);
-    document.body.addEventListener('htmx:beforeRequest', function (e) {
+    // API-source jobs have no auto-applicator: open the posting for a manual apply.
+  // Must happen synchronously in the click handler to avoid popup blockers.
+  document.body.addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('[data-open-url]');
+    if (!btn || btn.disabled || !btn.dataset.openUrl) return;
+    window.open(btn.dataset.openUrl, '_blank', 'noopener,noreferrer');
+  });
+
+  document.body.addEventListener('htmx:beforeRequest', function (e) {
       if (e.detail.target && e.detail.target.id === 'drawer-body') {
         drawerReq = e.detail.elt;
         drawerSeq++;
@@ -138,7 +151,7 @@
       var keep = action === 'apply' ? card.dataset.keepApply === '1' : card.dataset.keepSkip === '1';
       if (keep) {
         // New status still matches the active filter: update in place.
-        var newStatus = action === 'apply' ? 'approved' : 'skipped';
+        var newStatus = action === 'apply' ? (btn.dataset.newStatus || 'approved') : 'skipped';
         card.classList.remove('leaving');
         var tag = card.querySelector('.tag-status');
         if (!tag) {

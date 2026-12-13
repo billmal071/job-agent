@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -46,15 +47,16 @@ class JobRepository:
         return self.get_by_external_id(external_id, platform) is not None
 
     def list_by_status(
-        self, status: JobStatus, limit: int = 100, offset: int = 0
+        self,
+        status: JobStatus,
+        limit: int = 100,
+        offset: int = 0,
+        exclude_platforms: Iterable[Platform] | None = None,
     ) -> list[Job]:
-        stmt = (
-            select(Job)
-            .where(Job.status == status)
-            .order_by(Job.discovered_at.desc())
-            .limit(limit)
-            .offset(offset)
-        )
+        stmt = select(Job).where(Job.status == status)
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 
     def list_queued(self, limit: int = 50) -> list[Job]:
@@ -379,19 +381,23 @@ class AgentRunRepository:
             self.session.flush()
         return run
 
-    def mark_orphaned_running(self) -> int:
-        """Mark RUNNING runs left behind by a killed process as FAILED."""
+    def mark_orphaned_running(self, older_than: timedelta | None = None) -> int:
+        """Mark RUNNING runs left behind by a killed process as FAILED.
+
+        ``older_than`` spares recent runs that another live process may own.
+        """
+        stmt = update(AgentRun).where(AgentRun.status == RunStatus.RUNNING)
+        if older_than is not None:
+            cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - older_than
+            stmt = stmt.where(AgentRun.started_at < cutoff)
         result = self.session.execute(
-            update(AgentRun)
-            .where(AgentRun.status == RunStatus.RUNNING)
-            .values(
+            stmt.values(
                 status=RunStatus.FAILED,
                 # The real end time is unknown. Using "now" would stretch the run
                 # over however long the process stayed down (months, in practice).
                 finished_at=AgentRun.started_at,
                 error_message="Interrupted: process stopped before the run finished",
-            )
-            .execution_options(synchronize_session=False)
+            ).execution_options(synchronize_session=False)
         )
         self.session.flush()
         return result.rowcount or 0

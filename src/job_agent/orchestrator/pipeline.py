@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
+from datetime import datetime, timedelta, timezone
+
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
@@ -21,6 +24,7 @@ from job_agent.db.repository import (
     MatchResultRepository,
 )
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.orchestrator.pipeline_steps import (
     apply_to_job,
     build_candidate_summary,
@@ -37,6 +41,16 @@ from job_agent.utils.logging import bind_contextvars, get_logger
 log = get_logger(__name__)
 
 
+_API_PLATFORM_ENUMS = [p for p in Platform if is_api_platform(p.value)]
+
+
+def _open_browser(platform_name: str, settings: Settings):
+    """Browser context for a platform; API-only sources need no browser."""
+    if is_api_platform(platform_name):
+        return nullcontext(None)
+    return BrowserManager(settings, **_resolve_browser_opts(platform_name, settings))
+
+
 def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
     """Resolve per-platform browser options (use_camoufox, use_cdp)."""
     plat_cfg = getattr(settings.platforms, platform_name, None)
@@ -50,7 +64,7 @@ def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
 
 
 def get_platform_driver(
-    platform_name: str, settings: Settings, browser_manager: BrowserManager
+    platform_name: str, settings: Settings, browser_manager: BrowserManager | None
 ) -> PlatformDriver:
     """Factory for platform drivers."""
     from job_agent.platforms.indeed.driver import IndeedDriver
@@ -59,7 +73,26 @@ def get_platform_driver(
     from job_agent.platforms.dice.driver import DiceDriver
     from job_agent.platforms.wellfound.driver import WellfoundDriver
 
+    from job_agent.platforms.api.aggregators import (
+        ArbeitnowSource,
+        RemoteOKSource,
+        RemotiveSource,
+        WeWorkRemotelySource,
+    )
+    from job_agent.platforms.api.boards import (
+        AshbySource,
+        GreenhouseSource,
+        LeverSource,
+    )
+
     drivers = {
+        "greenhouse": lambda: GreenhouseSource(settings),
+        "lever": lambda: LeverSource(settings),
+        "ashby": lambda: AshbySource(settings),
+        "remotive": lambda: RemotiveSource(settings),
+        "arbeitnow": lambda: ArbeitnowSource(settings),
+        "remoteok": lambda: RemoteOKSource(settings),
+        "weworkremotely": lambda: WeWorkRemotelySource(settings),
         "linkedin": lambda: LinkedInDriver(settings, browser_manager),
         "indeed": lambda: IndeedDriver(settings, browser_manager),
         "glassdoor": lambda: GlassdoorDriver(settings, browser_manager),
@@ -81,6 +114,9 @@ def _login_driver(
     profile: dict,
 ) -> bool:
     """Login the driver using stored credentials. Returns False if no credentials found."""
+    if is_api_platform(platform_name):
+        driver.login("", "")
+        return True
     cred = CredentialRepository(session).get(Platform(platform_name))
     if not cred:
         log.warning("no_credentials", platform=platform_name)
@@ -98,6 +134,7 @@ def _discover_postings(
 ) -> list[tuple[JobPosting, bool]]:
     """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail)."""
     results: list[tuple[JobPosting, bool]] = []
+    retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
     consecutive_search_failures = 0
 
@@ -127,14 +164,45 @@ def _discover_postings(
 
             for posting in postings:
                 key = (posting.external_id, posting.platform)
-                if key in seen_ids or job_repo.exists(
+                if key in seen_ids:
+                    continue
+                existing = job_repo.get_by_external_id(
                     posting.external_id, posting.platform
-                ):
+                )
+                # Jobs left unscored (AI error / quota) are retried
+                if existing is not None:
+                    if not (
+                        existing.status == JobStatus.DISCOVERED
+                        and existing.match_result is None
+                    ):
+                        continue
+                    if _in_retry_cooldown(existing):
+                        continue
+                    # Matching uses the posting, so restore the stored text.
+                    if not posting.description and existing.description:
+                        posting.description = existing.description
+                    retries.append((existing.match_attempts or 0, posting))
+                    seen_ids.add(key)
                     continue
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
 
+    # Fresh jobs first; persistently failing retries go last (fewest attempts first)
+    retries.sort(key=lambda r: r[0])
+    results.extend((p, not p.description) for _, p in retries)
     return results
+
+
+def _in_retry_cooldown(job: Job) -> bool:
+    """True if a job's last failed match was too recent (exponential backoff)."""
+    attempts = job.match_attempts or 0
+    last = job.last_match_attempt_at
+    if attempts <= 0 or last is None:
+        return False
+    if last.tzinfo is not None:
+        last = last.astimezone(timezone.utc).replace(tzinfo=None)
+    backoff = timedelta(hours=min(24, 2 ** (attempts - 1)))
+    return datetime.now(timezone.utc).replace(tzinfo=None) - last < backoff
 
 
 def _process_approved_queue(
@@ -162,14 +230,17 @@ def _process_approved_queue(
 
     for plat, jobs in by_platform.items():
         bind_contextvars(platform=plat)
+        if is_api_platform(plat):
+            log.info("api_source_manual_apply_skipped", count=len(jobs))
+            stats["skipped"] += len(jobs)
+            continue
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
             log.warning("no_credentials_for_approved")
             continue
 
-        browser_opts = _resolve_browser_opts(plat, settings)
         try:
-            with BrowserManager(settings, **browser_opts) as browser:
+            with _open_browser(plat, settings) as browser:
                 driver = get_platform_driver(plat, settings, browser)
                 driver.login(cred.username, decrypt(cred.encrypted_password))
                 if hasattr(driver, "set_ai_context"):
@@ -269,17 +340,20 @@ def discover_jobs(
     job_repo = JobRepository(session)
 
     try:
-        browser_opts = _resolve_browser_opts(platform_name, settings)
-        with BrowserManager(settings, **browser_opts) as browser:
+        with _open_browser(platform_name, settings) as browser, ExitStack() as stack:
             driver = get_platform_driver(platform_name, settings, browser)
+            stack.callback(driver.close)
 
-            cred = CredentialRepository(session).get(Platform(platform_name))
-            if not cred:
-                raise RuntimeError(
-                    f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
-                )
+            if is_api_platform(platform_name):
+                driver.login("", "")
+            else:
+                cred = CredentialRepository(session).get(Platform(platform_name))
+                if not cred:
+                    raise RuntimeError(
+                        f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
+                    )
 
-            driver.login(cred.username, decrypt(cred.encrypted_password))
+                driver.login(cred.username, decrypt(cred.encrypted_password))
 
             # Search
             postings = driver.search_jobs(query=query, location=location, limit=limit)
@@ -318,7 +392,6 @@ def discover_jobs(
                         log.info("job_discovered", title=job.title, company=job.company)
 
             session.commit()
-            driver.close()
 
         log.info("discovery_complete", total=len(postings), new=len(stored))
         return stored
@@ -346,20 +419,20 @@ def run_pipeline(
     """
     profile = load_profile(profile_path)
     search = profile.get("search", {})
-    stats = {"discovered": 0, "matched": 0, "applied": 0, "queued": 0, "skipped": 0}
+    stats = {
+        "discovered": 0,
+        "matched": 0,
+        "applied": 0,
+        "queued": 0,
+        "skipped": 0,
+        "errors": 0,
+    }
 
     platforms_to_run = []
     if platform_name:
         platforms_to_run = [platform_name]
     else:
-        for p in [
-            "linkedin",
-            "indeed",
-            "glassdoor",
-            "ziprecruiter",
-            "dice",
-            "wellfound",
-        ]:
+        for p in [pl.value for pl in Platform]:
             cfg = getattr(settings.platforms, p)
             if cfg.enabled:
                 platforms_to_run.append(p)
@@ -397,15 +470,15 @@ def run_pipeline(
 
     try:
         for plat in platforms_to_run:
-            browser_opts = _resolve_browser_opts(plat, settings)
             emit(plat, "starting browser")
-            with BrowserManager(settings, **browser_opts) as browser:
+            with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
                 notice = getattr(browser, "fallback_notice", "")
                 if notice and notice not in warnings:
                     warnings.append(notice)
                     emit(plat, "starting browser")
                 driver = get_platform_driver(plat, settings, browser)
+                stack.callback(driver.close)
 
                 emit(plat, "logging in")
                 if not _login_driver(driver, plat, session, ai_client, profile):
@@ -420,7 +493,8 @@ def run_pipeline(
                 done_count = 0
 
                 match_cap = settings.matching.max_ai_calls_per_run
-                match_calls_at_start = ai_client.call_count
+                match_attempts_run = 0
+                match_failures_run = 0
 
                 for posting, needs_detail in postings_with_flags:
                     if needs_detail:
@@ -434,24 +508,32 @@ def run_pipeline(
                                 error=str(e),
                             )
 
-                    job = job_repo.create(
-                        external_id=posting.external_id,
-                        platform=posting.platform,
-                        title=posting.title,
-                        company=posting.company,
-                        location=posting.location,
-                        description=posting.description,
-                        url=posting.url,
-                        salary=posting.salary,
-                        easy_apply=posting.easy_apply,
-                        remote=posting.remote,
-                        profile_name=profile.get("name", ""),
+                    job = job_repo.get_by_external_id(
+                        posting.external_id, posting.platform
                     )
+                    if job is None:
+                        job = job_repo.create(
+                            external_id=posting.external_id,
+                            platform=posting.platform,
+                            title=posting.title,
+                            company=posting.company,
+                            location=posting.location,
+                            description=posting.description,
+                            url=posting.url,
+                            salary=posting.salary,
+                            easy_apply=posting.easy_apply,
+                            remote=posting.remote,
+                            profile_name=profile.get("name", ""),
+                        )
+                    elif posting.description and not job.description:
+                        job.description = posting.description
+                    elif not posting.description and job.description:
+                        posting.description = job.description
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
                     # Check if AI match budget is exhausted
-                    if ai_client.call_count - match_calls_at_start >= match_cap:
+                    if match_attempts_run >= match_cap:
                         log.info(
                             "match_quota_reached",
                             limit=match_cap,
@@ -462,7 +544,8 @@ def run_pipeline(
                         session.commit()
                         continue
 
-                    # Match
+                    # Match (failed attempts count toward the cap)
+                    match_attempts_run += 1
                     score = match_job(
                         job=job,
                         posting=posting,
@@ -470,12 +553,34 @@ def run_pipeline(
                         match_repo=match_repo,
                         profile=profile,
                     )
+                    if score.error:
+                        # Leave unscored/DISCOVERED; retried later with backoff.
+                        stats["errors"] += 1
+                        match_failures_run += 1
+                        job.match_attempts = (job.match_attempts or 0) + 1
+                        job.last_match_attempt_at = datetime.now(timezone.utc).replace(
+                            tzinfo=None
+                        )
+                        session.commit()
+                        if match_failures_run >= 3 and (
+                            match_failures_run == match_attempts_run
+                        ):
+                            log.error(
+                                "match_circuit_breaker_open",
+                                failures=match_failures_run,
+                            )
+                            break
+                        continue
                     stats["matched"] += 1
 
                     # Decide
                     decision = decide_job(job, score, settings)
-                    if discover_only and decision == "auto_apply":
+                    if decision == "auto_apply" and (
+                        discover_only or is_api_platform(plat)
+                    ):
+                        # API sources cannot auto-apply; send to manual review.
                         decision = "queue"
+                        job.status = JobStatus.QUEUED
 
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
@@ -528,15 +633,19 @@ def run_pipeline(
                     done_count += 1
                     emit(plat, f"matching {done_count}/{total_found}")
 
-                driver.close()
                 emit(plat, f"done ({total_found} new)")
 
         # Process approved jobs from the review queue (skip in discover-only mode)
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
         else:
-            approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+            approved_jobs = job_repo.list_by_status(
+                JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            )
             if approved_jobs:
+                approved_plats = {j.platform.value for j in approved_jobs}
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "applying approved jobs")
                 _process_approved_queue(
                     approved_jobs=approved_jobs,
                     settings=settings,
@@ -549,6 +658,8 @@ def run_pipeline(
                     profile=profile,
                     stats=stats,
                 )
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "done")
 
         log.info("pipeline_complete", **stats)
         return stats
@@ -575,7 +686,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     candidate_summary = build_candidate_summary(profile)
 
     try:
-        approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+        approved_jobs = job_repo.list_by_status(
+            JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+        )
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats
@@ -589,14 +702,17 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
         for plat, jobs in by_platform.items():
             bind_contextvars(platform=plat)
+            if is_api_platform(plat):
+                log.info("api_source_manual_apply_skipped", count=len(jobs))
+                stats["skipped"] += len(jobs)
+                continue
             cred = CredentialRepository(session).get(Platform(plat))
             if not cred:
                 log.warning("no_credentials_for_approved", platform=plat)
                 continue
 
-            browser_opts = _resolve_browser_opts(plat, settings)
             try:
-                with BrowserManager(settings, **browser_opts) as browser:
+                with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
                     driver.login(cred.username, decrypt(cred.encrypted_password))
 
