@@ -57,6 +57,8 @@ def _migrate(engine) -> None:
     migrations = [
         ("jobs", "bookmarked", "BOOLEAN DEFAULT 0"),
         ("jobs", "duplicate_of_id", "INTEGER REFERENCES jobs(id)"),
+        ("jobs", "match_attempts", "INTEGER DEFAULT 0"),
+        ("jobs", "last_match_attempt_at", "DATETIME"),
     ]
 
     with engine.connect() as conn:

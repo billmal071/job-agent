@@ -1,11 +1,11 @@
 {% set m = job.match_result %}
-{% set sc = m.score if m else None %}
+{% set sc = m.score if (m and "match_error" not in (m.red_flags or "")) else None %}
 {% set can_apply = job.status in apply_from %}
 {% set can_skip = job.status in skip_from %}
 {% set vis = visible_statuses or [] %}
 <li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or 'approved' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
     <div class="score score-{{ sc|score_class }}" title="Match score">
-        {% if sc is not none %}<span class="score-num">{{ (sc * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num">--</span>{% endif %}
+        {% if sc is not none %}<span class="score-num">{{ (sc * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none" title="AI scoring failed or pending; will retry">Not scored</span>{% endif %}
     </div>
     <div class="job-main">
         <div class="job-line">

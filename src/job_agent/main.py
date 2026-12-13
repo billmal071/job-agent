@@ -119,6 +119,32 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     )
 
 
+@cli.command("requeue-match-errors")
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="Actually reset jobs (default is a dry run that only reports counts).",
+)
+@click.pass_context
+def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
+    """Reset jobs skipped only because of an old AI match error so they get rescored."""
+    from job_agent.orchestrator.pipeline_steps import requeue_match_errors
+
+    settings = ctx.obj["settings"]
+    init_db(settings)
+    session = get_session(settings)
+    try:
+        stats = requeue_match_errors(session, apply=apply)
+    finally:
+        session.close()
+    if apply:
+        click.echo(f"Found {stats['found']}; reset {stats['requeued']} to DISCOVERED")
+    else:
+        click.echo(
+            f"Dry run: found {stats['found']} job(s) to requeue. Re-run with --apply."
+        )
+
+
 @cli.command("search")
 @click.option(
     "--platform",

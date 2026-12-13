@@ -3,9 +3,68 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 
 import structlog
+
+_REDACTED = "[REDACTED]"
+_SECRET_PATTERNS = [
+    # ?key=... / &api_key=... / token=... in URLs or messages
+    re.compile(r"(?i)((?:[?&]|\b)(?:api[_-]?key|key|token|access_token)=)[^&\s'\"]+"),
+    re.compile(
+        r"(?i)((?:x-goog-api-key|authorization)['\"]?\s*[:=]\s*['\"]?(?:bearer\s+)?)[^\s'\",}]+"
+    ),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}"),
+    # Well-known key shapes (Google, Groq, OpenRouter/OpenAI/Anthropic style)
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"),
+    re.compile(r"\bgsk_[0-9A-Za-z]{16,}"),
+    re.compile(r"\bsk-[0-9A-Za-z_\-]{16,}"),
+]
+_known_secrets: set[str] = set()
+
+
+def register_secrets(*values: str) -> None:
+    """Register literal secret values to be redacted from all log output."""
+    for v in values:
+        if v and len(v) >= 6:
+            _known_secrets.add(v)
+
+
+def scrub_secrets(text: str) -> str:
+    """Redact API keys/tokens from a string."""
+    for secret in _known_secrets:
+        text = text.replace(secret, _REDACTED)
+    for pat in _SECRET_PATTERNS:
+        if pat.groups:
+            text = pat.sub(lambda m: m.group(1) + _REDACTED, text)
+        else:
+            text = pat.sub(_REDACTED, text)
+    return text
+
+
+def scrub_event_dict(_logger, _method, event_dict):
+    """structlog processor: redact secrets in every string value."""
+    for k, v in event_dict.items():
+        if isinstance(v, str):
+            event_dict[k] = scrub_secrets(v)
+        elif v is not None and not isinstance(v, (int, float, bool, list, dict)):
+            event_dict[k] = scrub_secrets(str(v))
+    return event_dict
+
+
+class SecretScrubFilter(logging.Filter):
+    """Logging filter that redacts secrets from every record (incl. httpx)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, dict):  # structlog event, scrubbed by processor
+            return True
+        try:
+            record.msg = scrub_secrets(record.getMessage())
+            record.args = None
+        except Exception:
+            pass
+        return True
 
 
 def setup_logging(log_level: str = "INFO", json_output: bool = False) -> None:
@@ -38,12 +97,14 @@ def setup_logging(log_level: str = "INFO", json_output: bool = False) -> None:
     formatter = structlog.stdlib.ProcessorFormatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            scrub_event_dict,
             renderer,
         ],
     )
 
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(formatter)
+    handler.addFilter(SecretScrubFilter())
 
     root = logging.getLogger()
     root.addHandler(handler)
@@ -51,6 +112,8 @@ def setup_logging(log_level: str = "INFO", json_output: bool = False) -> None:
 
     # Silence noisy libraries
     logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("playwright").setLevel(logging.WARNING)
 
 
