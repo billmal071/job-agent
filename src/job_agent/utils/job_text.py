@@ -107,8 +107,11 @@ def detect_regions(text: str) -> list[str]:
     low = (text or "").lower()
     if not low.strip():
         return []
-    if _EXCLUSION_RE.search(low):
-        return []  # "excluding Nigeria" lists exclusions, not eligibility
+    excl = _EXCLUSION_RE.search(low)
+    if excl:
+        # Only text before the exclusion states eligibility: "US (except
+        # Alaska)" -> US, but "excluding Nigeria" -> no restriction.
+        low = low[: excl.start()]
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
     if found and _WORLDWIDE_RE.search(low):
         return []

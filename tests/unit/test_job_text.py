@@ -247,3 +247,11 @@ def test_remote_board_region_exclusion_and_concrete_country():
     assert classify_remote("US (except Alaska)", remote_board=True)[0] is True
     assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
     assert classify_remote("Africa", remote_board=True)[0] is True
+
+
+def test_detect_regions_keeps_affirmative_before_exclusion():
+    from job_agent.utils.job_text import detect_regions
+
+    assert detect_regions("Remote - US (except Alaska)") == ["US"]
+    assert detect_regions("Worldwide (excluding US)") == []
+    assert detect_regions("excluding Nigeria") == []

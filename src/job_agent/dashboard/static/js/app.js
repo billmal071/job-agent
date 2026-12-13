@@ -432,7 +432,9 @@
     function setTab(cur) { all.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
     function reset() {
       var v = vis();
-      setTab(v.filter(function (i) { return i.checked; })[0] || v[0]);
+      // Keep the tab stop on the focused chip so Shift+Tab leaves the group.
+      var f = v.indexOf(document.activeElement) >= 0 ? document.activeElement : null;
+      setTab(f || v.filter(function (i) { return i.checked; })[0] || v[0]);
     }
     reset();
     // Counts refresh out-of-band, which can show or hide chips.
