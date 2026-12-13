@@ -103,6 +103,9 @@ def html_to_text(raw: str | None) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
+_REASON_RANK = {"keyword": 1, "remote": 2, "location": 3}
+
+
 class ApiJobSource(PlatformDriver):
     """Base class for keyless HTTP API job sources.
 
@@ -135,6 +138,11 @@ class ApiJobSource(PlatformDriver):
         self._cache: dict[tuple, Any] = {}
         self._cache_dir: Path | None = None
         self._parsed: list[JobPosting] | None = None
+        # Why feed postings were dropped by the user's query/location/remote
+        # preferences (summed over searches), for the 'found 0' explanation.
+        self._rejected: dict[str, str] = {}
+        self._accepted: set[str] = set()
+        self.feed_size = 0
         self._by_url: dict[str, JobPosting] = {}
 
     # -- PlatformDriver API -------------------------------------------------
@@ -154,8 +162,15 @@ class ApiJobSource(PlatformDriver):
             return []
         results: list[JobPosting] = []
         for p in self.fetch(query, location, remote, limit):
-            if not self._matches(p, query, location, remote):
+            reason = self._reject_reason(p, query, location, remote)
+            if reason:
+                # Keep the most telling reason per posting (location beats
+                # remote beats keyword mismatch).
+                prev = self._rejected.get(p.url)
+                if prev is None or _REASON_RANK[reason] > _REASON_RANK[prev]:
+                    self._rejected[p.url] = reason
                 continue
+            self._accepted.add(p.url)
             self._by_url[p.url] = p
             results.append(p)
             if len(results) >= limit:
@@ -264,6 +279,7 @@ class ApiJobSource(PlatformDriver):
         """Parse the source's feed once per instance (memoised)."""
         if self._parsed is None:
             self._parsed = loader()
+            self.feed_size = len(self._parsed)
         return self._parsed
 
     def prefetch(self) -> int:
@@ -285,30 +301,52 @@ class ApiJobSource(PlatformDriver):
 
     @staticmethod
     def _matches(p: JobPosting, query: str, location: str, remote: bool) -> bool:
+        return not ApiJobSource._reject_reason(p, query, location, remote)
+
+    def discovery_summary(self) -> str:
+        """One-line explanation of what the user's filters removed."""
+        if not self.feed_size or self._accepted:
+            return ""  # nothing fetched, or matches existed (zero new = dedupe)
+        counts: dict[str, int] = {}
+        for url, reason in self._rejected.items():
+            if url not in self._accepted:
+                counts[reason] = counts.get(reason, 0) + 1
+        label = {
+            "location": "outside the location filter",
+            "remote": "not remote",
+            "keyword": "no keyword match",
+        }
+        parts = [f"{self.feed_size} postings in feed"]
+        parts += [f"{counts[k]} {label[k]}" for k in label if counts.get(k)]
+        return ", ".join(parts)
+
+    @staticmethod
+    def _reject_reason(p: JobPosting, query: str, location: str, remote: bool) -> str:
+        """Empty when the posting matches, else "keyword", "remote" or "location"."""
         tags = " ".join(str(t) for t in p.extra.get("tags", []))
         haystack = f"{p.title} {tags}".lower()
         tokens = re.findall(r"[a-z0-9]+(?:\+\+|#)?", query.lower())
         if tokens and not all(ApiJobSource._token_in(t, haystack) for t in tokens):
-            return False
+            return "keyword"
         if remote and not p.remote:
-            return False
+            return "remote"
         if location:
             loc = p.location.lower()
             want = location.lower().strip()
             if want in _REMOTE_LOCATIONS:
                 # "Remote" is a work mode, not a place.
-                return p.remote
+                return "" if p.remote else "location"
             if want and re.search(
                 rf"(?:except|excluding|outside(?:\s+of)?|not\s+in)\s+(?:the\s+)?"
                 rf"[^.;]*(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])",
                 loc,
             ):
-                return False
+                return "location"
             if want and re.search(rf"(?<![a-z0-9]){re.escape(want)}(?![a-z0-9])", loc):
-                return True
+                return ""
             if p.remote and (
                 not loc.strip() or loc.strip() == "remote" or _is_worldwide(loc)
             ):
-                return True
-            return False
-        return True
+                return ""
+            return "location"
+        return ""

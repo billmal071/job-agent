@@ -681,3 +681,21 @@ def test_prefetch_runs_sources_concurrently_with_failure_isolation(cfg, monkeypa
     assert "down" in errors["arbeitnow"]
     assert "timed out" in errors["remoteok"]
     assert "linkedin" not in errors
+
+
+def test_zero_results_after_location_filter_is_explained(cfg):
+    onsite = [
+        {
+            "id": f"id{i}",
+            "text": "Software Engineer",
+            "hostedUrl": f"https://jobs.lever.co/acme/{i}",
+            "categories": {"location": "New York"},
+            "descriptionPlain": "x",
+            "workplaceType": "onsite",
+        }
+        for i in range(3)
+    ]
+    d = LeverSource(cfg, client=_client({"api.lever.co": _json(onsite)}))
+    for loc in ("Remote", "Lagos, Nigeria"):
+        assert d.search_jobs("Software Engineer", loc, False, 500) == []
+    assert d.discovery_summary() == "3 postings in feed, 3 outside the location filter"

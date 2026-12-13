@@ -756,6 +756,16 @@ def run_pipeline(
                 )
                 stats["duplicates"] = dup_counters.get("duplicates", 0)
                 total_found = len(postings_with_flags)
+                summary_fn = getattr(driver, "discovery_summary", None)
+                if total_found == 0 and callable(summary_fn):
+                    why = summary_fn()
+                    if why and "outside the location filter" in why:
+                        # Not a bug: preferences excluded everything. Say so.
+                        locs = ", ".join(x for x in search.get("locations", []) if x)
+                        msg = f"{plat}: 0 matched ({why}; locations: {locs or 'any'})"
+                        log.info("discovery_zero_after_filters", platform=plat, why=why)
+                        warnings.append(msg)
+                        stats["notes"].append(msg)
                 emit(plat, f"found {total_found} new")
                 done_count = 0
 
