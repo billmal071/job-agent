@@ -312,7 +312,8 @@ class TestOpenAIProvider:
             )
         )
 
-    def test_missing_key_raises(self):
+    def test_missing_key_raises(self, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         with pytest.raises(ValueError, match="OpenAI API key required"):
             AIClient(_settings(ai_provider="openai", openai_api_key=""))
 
