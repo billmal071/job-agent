@@ -287,7 +287,7 @@ def test_queue_count_matches_feed_queued_stat(env):
     # 3 jobs are in the queued group (queued, approved, auto_approved)
     assert '<span class="summary-item"><b>3</b> queued</span>' in feed
     q = c.get("/queue/").data.decode()
-    assert "3 queued or approved" in q
+    assert "3 in your queue" in q and "Same count as" not in q
     assert q.count('<li class="job-card"') == 3
     assert "Role 3" not in q  # MATCHED job is not queued
 

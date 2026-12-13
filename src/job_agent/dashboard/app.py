@@ -84,24 +84,14 @@ def create_app(settings: Settings | None = None) -> Flask:
         return {"settings": settings, "nav_queue_count": _nav_queue_count}
 
     def _nav_queue_count() -> int:
-        """Jobs badge: queued + approved jobs (same number as Queued on the feed)."""
-        from sqlalchemy import func, select
-
-        from job_agent.dashboard.routes.feed import STATUS_GROUPS
-        from job_agent.db.models import Job
+        """Jobs badge: the shared queue count (same as the strip, Queue and Overview)."""
+        from job_agent.dashboard.routes.feed import queue_counts
         from job_agent.db.session import get_session
 
         try:
             session = get_session(settings)
             try:
-                return (
-                    session.scalar(
-                        select(func.count(Job.id)).where(
-                            Job.status.in_(STATUS_GROUPS["queued"])
-                        )
-                    )
-                    or 0
-                )
+                return queue_counts(session)["queued"]
             finally:
                 session.close()
         except Exception:  # DB not initialised yet: no badge rather than a 500

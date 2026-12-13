@@ -13,7 +13,7 @@ from sqlalchemy import and_, case, func, or_, select
 from job_agent.dashboard.routes.actions import (
     _get_profiles,
     default_profile_name,
-    profiles_dir,
+    profiles_dir_display,
 )
 from job_agent.db.models import (
     Application,
@@ -94,6 +94,37 @@ def approved_apply_count(session) -> int:
         Job.status == JobStatus.APPROVED,
         Job.platform.not_in(api_platforms()),
     )
+
+
+def queue_counts(session) -> dict[str, int]:
+    """Single source of truth for the queue numbers shown everywhere.
+
+    ``queued``: jobs in the Queue (queued + approved + auto-approved), which is
+    the nav badge, the Jobs strip, the Overview card and the Queue header.
+    ``awaiting``: queued browser-platform jobs still needing a decision.
+    ``manual``: API-source jobs to apply by hand. ``approved``: ready to submit.
+    """
+    api = api_platforms()
+    queued_statuses = STATUS_GROUPS["queued"]
+    return {
+        "queued": _count(session, Job.status.in_(queued_statuses)),
+        "awaiting": _count(
+            session, Job.status == JobStatus.QUEUED, Job.platform.not_in(api)
+        ),
+        "manual": _count(
+            session, Job.status.in_(queued_statuses), Job.platform.in_(api)
+        ),
+        "approved": approved_apply_count(session),
+    }
+
+
+def platform_counts(session, status: str = "all") -> dict[str, int]:
+    """Jobs per platform within the given status view (matches the list shown)."""
+    stmt = select(Job.platform, func.count(Job.id))
+    statuses = STATUS_GROUPS.get(status) or []
+    if statuses:
+        stmt = stmt.where(Job.status.in_(statuses))
+    return {p.value: n for p, n in session.execute(stmt.group_by(Job.platform))}
 
 
 def is_manual_job(job) -> bool:
@@ -273,7 +304,7 @@ def _stats(session) -> dict:
     )
     return {
         "new_today": _count(session, Job.discovered_at >= today),
-        "queued": _count(session, Job.status.in_(STATUS_GROUPS["queued"])),
+        "queued": queue_counts(session)["queued"],
         "applied": _count(session, Job.status == JobStatus.APPLIED),
         "response_rate": round(confirmed / total_apps * 100) if total_apps else 0,
     }
@@ -380,6 +411,8 @@ def index():
             "sorts": SORTS,
             "score_options": sorted({0, 60, 70, 80, 90, f["min_score"]}),
             "visible_statuses": [s.value for s in STATUS_GROUPS[f["status"]]],
+            "platform_counts": platform_counts(session, f["status"]),
+            "has_any_jobs": _count(session) > 0,
         }
         target = request.headers.get("HX-Target")
         if request.headers.get("HX-Request") and target in (
@@ -387,17 +420,12 @@ def index():
             "feed-more",
         ):
             tpl = "feed/_items.html" if after else "feed/_results.html"
+            ctx["oob_chips"] = not after
             return render_template(tpl, **ctx)
-        ctx["platform_counts"] = {
-            plat.value: n
-            for plat, n in session.execute(
-                select(Job.platform, func.count(Job.id)).group_by(Job.platform)
-            )
-        }
         ctx["stats"] = _stats(session)
         ctx["approved_count"] = approved_apply_count(session)
         ctx["profiles"] = _get_profiles()
-        ctx["profiles_dir"] = str(profiles_dir())
+        ctx["profiles_dir"] = profiles_dir_display()
         ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
         return render_template("feed/index.html", **ctx)
     finally:
@@ -409,6 +437,18 @@ def stats():
     session = get_session(current_app.config["SETTINGS"])
     try:
         return render_template("feed/_stats.html", stats=_stats(session))
+    finally:
+        session.close()
+
+
+@bp.route("/feed/nav-badge")
+def nav_badge():
+    """Sidebar Jobs badge; refreshed live when counts change."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        return render_template(
+            "_nav_badge.html", nav_count=queue_counts(session)["queued"]
+        )
     finally:
         session.close()
 

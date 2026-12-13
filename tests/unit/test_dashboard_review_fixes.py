@@ -270,9 +270,11 @@ def test_no_profile_discovery_returns_clear_message(env, tmp_path, monkeypatch):
     body = resp.data.decode()
     assert resp.status_code == 400
     assert 'id="action-status"' in body  # swappable, keeps later runs working
-    assert str(empty) in body and "No profile found" in body
+    assert "No profile found" in body and str(empty) not in body  # relative path only
     page = c.get("/").data.decode()
-    assert "No profile found in" in page and str(empty) in page
+    assert (
+        "No profile found in <code>profiles</code>" in page and str(empty) not in page
+    )
     assert 'id="run-discovery"' in page
     seg = page[page.index('id="run-discovery"') :][:400]
     assert "disabled" in seg
@@ -335,9 +337,9 @@ def test_jobs_table_status_filter_lists_every_status(env):
 def test_jobs_table_score_filter_counts_in_sql(env):
     c, settings = env
     add_job(settings, ext="hi")
-    html = c.get("/jobs/?score_min=0.9").data.decode()
+    html = c.get("/jobs/?score_min=90").data.decode()
     assert "0 results" in html
-    html = c.get("/jobs/?score_min=0.5").data.decode()
+    html = c.get("/jobs/?score_min=50").data.decode()
     assert "1&ndash;1 of 1" in html
 
 
@@ -401,7 +403,7 @@ def test_jobs_nav_badge_shows_on_every_page(env):
 
 def test_no_nav_badge_when_nothing_queued(env):
     c, _ = env
-    assert "nav-badge" not in c.get("/").data.decode()
+    assert 'class="nav-badge"' not in c.get("/").data.decode()
 
 
 def test_overview_title_and_single_nav_highlight(env):
@@ -449,8 +451,8 @@ def test_platform_chips_show_counts_and_dim_empty(env):
     c, settings = env
     add_job(settings, Platform.LINKEDIN)
     html = c.get("/").data.decode()
-    assert 'class="chip-count">1<' in html
-    assert 'class="chip chip-empty"' in html and "No Dice jobs yet" in html
+    assert 'id="chip-count-linkedin" data-n="1">1<' in html
+    assert 'id="chip-count-dice" data-n="0"' in html
     assert "data-roving" in html
 
 
@@ -472,7 +474,7 @@ def test_queue_shows_total_and_pages(env):
     session.commit()
     session.close()
     html = c.get("/queue/").data.decode()
-    assert f"Showing {QUEUE_PAGE} of {QUEUE_PAGE + 7}" in html
+    assert f"Show more ({QUEUE_PAGE} of {QUEUE_PAGE + 7} shown)" in html
     more = c.get(f"/queue/?n={QUEUE_PAGE * 2}").data.decode()
     assert "Showing" not in more
 

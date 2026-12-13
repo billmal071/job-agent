@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template, request, current_app, send_file
 
@@ -20,6 +21,42 @@ bp = Blueprint("jobs", __name__)
 PER_PAGE = 50
 
 
+def _percent_to_fraction(value: float | None) -> float | None:
+    if value is None or math.isnan(value):
+        return None
+    return max(0.0, min(100.0, value)) / 100
+
+
+def page_args_filters(args) -> dict:
+    """Active list filters (everything except paging)."""
+    return {
+        k: v
+        for k, v in args.items()
+        if k in ("platform", "status", "bookmarked", "score_min", "score_max") and v
+    }
+
+
+# Pages a job detail may return to (a safe, same-origin allow-list).
+_BACK_PATHS = ("/", "/jobs", "/jobs/", "/queue", "/queue/")
+
+
+def safe_back_url(candidate: str | None, host: str | None = None) -> str | None:
+    """A same-origin list URL to return to, or None. Never an open redirect."""
+    if not candidate:
+        return None
+    parts = urlsplit(candidate)
+    if parts.scheme or parts.netloc:
+        # Absolute (Referer): only accept our own host over http(s).
+        if parts.scheme not in ("http", "https") or parts.netloc != host:
+            return None
+    path = parts.path or "/"
+    if "\\" in candidate or not path.startswith("/") or path.startswith("//"):
+        return None
+    if path not in _BACK_PATHS:
+        return None
+    return path + (f"?{parts.query}" if parts.query else "")
+
+
 @bp.route("/")
 def index():
     """Filterable table of all jobs."""
@@ -31,8 +68,10 @@ def index():
         platform_filter = request.args.get("platform")
         status_filter = request.args.get("status")
         bookmark_filter = request.args.get("bookmarked")
-        score_min = request.args.get("score_min", type=float)
-        score_max = request.args.get("score_max", type=float)
+        # Percent (0-100), the same scale as the feed's Match filter; scores are
+        # stored 0-1.
+        score_min = _percent_to_fraction(request.args.get("score_min", type=float))
+        score_max = _percent_to_fraction(request.args.get("score_max", type=float))
         page = max(1, request.args.get("page", 1, type=int) or 1)
 
         platform = None
@@ -71,8 +110,9 @@ def index():
             statuses=JobStatus,
             current_platform=platform_filter or "",
             current_status=status_filter or "",
-            current_score_min=score_min,
-            current_score_max=score_max,
+            current_score_min=request.args.get("score_min", type=float),
+            current_score_max=request.args.get("score_max", type=float),
+            filtered=bool(page_args_filters(request.args)),
             current_bookmarked=bookmark_filter or "",
             page=page,
             total=total,
@@ -149,8 +189,14 @@ def detail(job_id: int):
         existing_pdf = resume_dir / f"{safe_name}.pdf"
         existing_md = resume_dir / f"{safe_name}.md"
 
+        back_url = (
+            safe_back_url(request.args.get("back"))
+            or safe_back_url(request.referrer, request.host)
+            or "/"
+        )
         return render_template(
             "jobs/detail.html",
+            back_url=back_url,
             job=job,
             match=match_result,
             matched_skills=matched_skills,

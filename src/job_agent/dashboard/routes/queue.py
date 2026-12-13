@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
+from markupsafe import escape
 from flask import Blueprint, render_template, current_app, request, jsonify
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import JobRepository
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from job_agent.db.models import Job, JobStatus
-from job_agent.dashboard.routes.feed import (
-    STATUS_GROUPS,
-    api_platforms,
-    approved_apply_count,
-)
+from job_agent.dashboard.routes.feed import STATUS_GROUPS, queue_counts
 from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.logging import get_logger
 
@@ -24,54 +21,74 @@ bp = Blueprint("queue", __name__)
 QUEUE_PAGE = 100
 
 
+def _queue_page(session, offset: int, limit: int) -> list[Job]:
+    stmt = (
+        select(Job)
+        .where(Job.status.in_(STATUS_GROUPS["queued"]))
+        .order_by(Job.discovered_at.desc(), Job.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(session.scalars(stmt).all())
+
+
 @bp.route("/")
 def index():
     """Queue: the same jobs the feed counts as "Queued" (shared STATUS_GROUPS)."""
-    limit = request.args.get("n", QUEUE_PAGE, type=int) or QUEUE_PAGE
-    limit = max(QUEUE_PAGE, min(limit, 2000))
     session = get_session(current_app.config["SETTINGS"])
     try:
+        counts = queue_counts(session)
         statuses = STATUS_GROUPS["queued"]
-        stmt = (
-            select(Job)
-            .where(Job.status.in_(statuses))
-            .order_by(Job.discovered_at.desc(), Job.id.desc())
-            .limit(limit)
-        )
-        jobs = list(session.scalars(stmt).all())
-        api = set(api_platforms())
-        # Only browser-platform jobs can be approved for the apply step; API jobs
-        # are finished by hand ("Mark applied") and counted separately.
-        awaiting = int(
-            session.scalar(
-                select(func.count(Job.id)).where(
-                    Job.status == JobStatus.QUEUED, Job.platform.not_in(api)
-                )
+        ctx = {
+            "f": {"bookmarked": False, "status": "queued"},
+            "visible_statuses": [s.value for s in statuses],
+            "queue_count": counts["queued"],
+            "awaiting_count": counts["awaiting"],
+            "manual_count": counts["manual"],
+            "approved_count": counts["approved"],
+        }
+        # "Show more" appends the next page in place (htmx); ?n=N is the plain
+        # link fallback that re-renders the first N rows.
+        offset = max(0, request.args.get("offset", 0, type=int) or 0)
+        if request.headers.get("HX-Request") and offset:
+            jobs = _queue_page(session, offset, QUEUE_PAGE)
+            shown = offset + len(jobs)
+            return render_template(
+                "queue/_items.html",
+                jobs=jobs,
+                shown_count=shown,
+                next_offset=shown,
+                **ctx,
             )
-            or 0
-        )
-        manual = int(
-            session.scalar(
-                select(func.count(Job.id)).where(
-                    Job.status.in_(statuses), Job.platform.in_(api)
-                )
-            )
-            or 0
-        )
-        total = session.scalar(
-            select(func.count(Job.id)).where(Job.status.in_(statuses))
-        )
+        limit = request.args.get("n", QUEUE_PAGE, type=int) or QUEUE_PAGE
+        limit = max(QUEUE_PAGE, min(limit, 2000))
+        jobs = _queue_page(session, 0, limit)
         return render_template(
             "queue/index.html",
             jobs=jobs,
-            f={"bookmarked": False, "status": "queued"},
-            visible_statuses=[s.value for s in statuses],
-            queue_count=total or 0,
             shown_count=len(jobs),
+            next_offset=len(jobs),
             next_limit=limit + QUEUE_PAGE,
-            awaiting_count=awaiting,
-            manual_count=manual,
-            approved_count=approved_apply_count(session),
+            **ctx,
+        )
+    finally:
+        session.close()
+
+
+@bp.route("/summary/<part>")
+def summary(part: str):
+    """Queue header pieces (counts line / action buttons), refreshed live."""
+    if part not in ("sub", "actions"):
+        return "", 404
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        counts = queue_counts(session)
+        return render_template(
+            f"queue/_{part}.html",
+            queue_count=counts["queued"],
+            awaiting_count=counts["awaiting"],
+            manual_count=counts["manual"],
+            approved_count=counts["approved"],
         )
     finally:
         session.close()
@@ -97,8 +114,10 @@ def approve(job_id: int):
 
         return (
             f'<div class="alert alert-success" id="job-row-{job_id}">'
-            f"Approved: {job.title} @ {job.company}"
-            f"</div>"
+            f"Approved: {escape(job.title)} @ {escape(job.company)}"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()
@@ -133,7 +152,9 @@ def approve_all():
         return (
             f'<div class="alert alert-success">'
             f"Approved {count} job{'s' if count != 1 else ''}{note}"
-            f"</div>"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()
@@ -210,8 +231,10 @@ def reject(job_id: int):
 
         return (
             f'<div class="alert alert-warning" id="job-row-{job_id}">'
-            f"Rejected: {job.title} @ {job.company}"
-            f"</div>"
+            f"Rejected: {escape(job.title)} @ {escape(job.company)}"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()

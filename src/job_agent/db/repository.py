@@ -244,13 +244,27 @@ class ApplicationRepository:
         return app
 
     def list_all(
-        self, status: ApplicationStatus | None = None, limit: int = 100
+        self,
+        status: ApplicationStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
     ) -> list[Application]:
         stmt = select(Application)
         if status:
             stmt = stmt.where(Application.status == status)
-        stmt = stmt.order_by(Application.created_at.desc()).limit(limit)
+        stmt = (
+            stmt.order_by(Application.created_at.desc(), Application.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         return list(self.session.scalars(stmt).all())
+
+    def count_by_status(self) -> dict[str, int]:
+        """Real totals per status (no row cap)."""
+        stmt = select(Application.status, func.count(Application.id)).group_by(
+            Application.status
+        )
+        return {st.value: n for st, n in self.session.execute(stmt)}
 
     def list_needing_followup(self, days: int = 7) -> list[Application]:
         """Return submitted applications with no response after N days."""

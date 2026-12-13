@@ -25,6 +25,17 @@ def profiles_dir() -> Path:
     return cwd_dir if cwd_dir.is_dir() else PROFILES_DIR
 
 
+def profiles_dir_display() -> str:
+    """Profiles directory for user-facing text: relative, never the absolute path."""
+    d = profiles_dir()
+    for base in (PROJECT_ROOT, Path.cwd()):
+        try:
+            return d.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return "config/profiles"
+
+
 def _get_profiles() -> list[str]:
     """Return list of available profile YAML filenames (excluding example)."""
     d = profiles_dir()
@@ -35,7 +46,7 @@ def _get_profiles() -> list[str]:
 
 def no_profile_message() -> str:
     return (
-        f"No profile found in {profiles_dir()}. Copy example.yaml there to "
+        f"No profile found in {profiles_dir_display()}. Copy example.yaml there to "
         "<name>.yaml and edit it."
     )
 
@@ -85,6 +96,9 @@ def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
     profile_path = _resolve_profile_path(request.form.get("profile"), settings)
+
+    if not profile_path:
+        return _no_profile_response()
 
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
