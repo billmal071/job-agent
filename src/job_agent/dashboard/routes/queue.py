@@ -9,17 +9,26 @@ from job_agent.db.repository import JobRepository
 from sqlalchemy import func, select
 
 from job_agent.db.models import Job, JobStatus
-from job_agent.dashboard.routes.feed import STATUS_GROUPS
+from job_agent.dashboard.routes.feed import (
+    STATUS_GROUPS,
+    api_platforms,
+    approved_apply_count,
+)
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
 
 bp = Blueprint("queue", __name__)
 
+QUEUE_PAGE = 100
+
 
 @bp.route("/")
 def index():
     """Queue: the same jobs the feed counts as "Queued" (shared STATUS_GROUPS)."""
+    limit = request.args.get("n", QUEUE_PAGE, type=int) or QUEUE_PAGE
+    limit = max(QUEUE_PAGE, min(limit, 2000))
     session = get_session(current_app.config["SETTINGS"])
     try:
         statuses = STATUS_GROUPS["queued"]
@@ -27,10 +36,28 @@ def index():
             select(Job)
             .where(Job.status.in_(statuses))
             .order_by(Job.discovered_at.desc(), Job.id.desc())
-            .limit(200)
+            .limit(limit)
         )
         jobs = list(session.scalars(stmt).all())
-        awaiting = sum(1 for j in jobs if j.status == JobStatus.QUEUED)
+        api = set(api_platforms())
+        # Only browser-platform jobs can be approved for the apply step; API jobs
+        # are finished by hand ("Mark applied") and counted separately.
+        awaiting = int(
+            session.scalar(
+                select(func.count(Job.id)).where(
+                    Job.status == JobStatus.QUEUED, Job.platform.not_in(api)
+                )
+            )
+            or 0
+        )
+        manual = int(
+            session.scalar(
+                select(func.count(Job.id)).where(
+                    Job.status.in_(statuses), Job.platform.in_(api)
+                )
+            )
+            or 0
+        )
         total = session.scalar(
             select(func.count(Job.id)).where(Job.status.in_(statuses))
         )
@@ -40,7 +67,11 @@ def index():
             f={"bookmarked": False, "status": "queued"},
             visible_statuses=[s.value for s in statuses],
             queue_count=total or 0,
+            shown_count=len(jobs),
+            next_limit=limit + QUEUE_PAGE,
             awaiting_count=awaiting,
+            manual_count=manual,
+            approved_count=approved_apply_count(session),
         )
     finally:
         session.close()
@@ -52,11 +83,17 @@ def approve(job_id: int):
     session = get_session(current_app.config["SETTINGS"])
     try:
         job_repo = JobRepository(session)
-        job = job_repo.update_status(job_id, JobStatus.APPROVED)
-        session.commit()
-
+        job = job_repo.get_by_id(job_id)
         if job is None:
             return '<div class="alert alert-danger">Job not found</div>', 404
+        if is_api_platform(job.platform.value):
+            return (
+                '<div class="alert alert-warning">API-source jobs have no automated '
+                "applicator. Open the posting and use Mark applied instead.</div>",
+                409,
+            )
+        job_repo.update_status(job_id, JobStatus.APPROVED)
+        session.commit()
 
         return (
             f'<div class="alert alert-success" id="job-row-{job_id}">'
@@ -79,13 +116,23 @@ def approve_all():
         job_repo = JobRepository(session)
         queued_jobs = job_repo.list_queued(limit=1000)
         count = 0
+        skipped_api = 0
         for job in queued_jobs:
+            if is_api_platform(job.platform.value):
+                skipped_api += 1
+                continue
             job_repo.update_status(job.id, JobStatus.APPROVED)
             count += 1
         session.commit()
+        note = (
+            f" ({skipped_api} API job{'s' if skipped_api != 1 else ''} left for "
+            f"manual apply)"
+            if skipped_api
+            else ""
+        )
         return (
             f'<div class="alert alert-success">'
-            f"Approved {count} job{'s' if count != 1 else ''}"
+            f"Approved {count} job{'s' if count != 1 else ''}{note}"
             f"</div>"
         )
     except Exception as e:
@@ -115,16 +162,23 @@ def bulk_action():
         )
         job_repo = JobRepository(session)
         count = 0
+        skipped_api = 0
         for jid in job_ids:
-            result = job_repo.update_status(jid, target_status)
-            if result is not None:
-                count += 1
+            job = job_repo.get_by_id(jid) if isinstance(jid, int) else None
+            if job is None:
+                continue
+            if action == "approve" and is_api_platform(job.platform.value):
+                skipped_api += 1
+                continue
+            job_repo.update_status(jid, target_status)
+            count += 1
         session.commit()
 
         verb = "Approved" if action == "approve" else "Rejected"
-        return jsonify(
-            ok=True, message=f"{verb} {count} job{'s' if count != 1 else ''}"
-        )
+        message = f"{verb} {count} job{'s' if count != 1 else ''}"
+        if skipped_api:
+            message += f" ({skipped_api} API job{'s' if skipped_api != 1 else ''} need a manual apply)"
+        return jsonify(ok=True, message=message, skipped_api=skipped_api)
     except Exception as e:
         session.rollback()
         log.warning("bulk_action_failed", error=str(e))

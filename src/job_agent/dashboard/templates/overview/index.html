@@ -3,7 +3,7 @@
 
 {% block content %}
 <div class="page-header ">
-    <h2>Dashboard</h2>
+    <h2>Overview</h2>
 </div>
 
 <!-- Stat Cards with icon circles -->
@@ -46,16 +46,19 @@
     <div class="card-body">
         <form style="display: flex; align-items: flex-end; gap: 0.75rem; flex-wrap: wrap;">
             <div>
-                <label class="text-sm text-muted" style="display: block; margin-bottom: 0.25rem;">Profile</label>
-                <select name="profile" class="form-control" style="min-width: 180px;">
+                <label for="ov-profile" class="text-sm text-muted" style="display: block; margin-bottom: 0.25rem;">Profile</label>
+                <select id="ov-profile" name="profile" class="form-control" style="min-width: 180px;">
                     {% for p in profiles %}
                     <option value="{{ p }}">{{ p }}</option>
+                    {% else %}
+                    <option value="">No profile found</option>
                     {% endfor %}
                 </select>
+                {% if not profiles %}<div class="text-sm text-muted" role="note">No profile found in <code>{{ profiles_dir }}</code>.</div>{% endif %}
             </div>
             <div>
-                <label class="text-sm text-muted" style="display: block; margin-bottom: 0.25rem;">Platform (optional)</label>
-                <select name="platform" class="form-control" style="min-width: 150px;">
+                <label for="ov-platform" class="text-sm text-muted" style="display: block; margin-bottom: 0.25rem;">Platform (optional)</label>
+                <select id="ov-platform" name="platform" class="form-control" style="min-width: 150px;">
                     <option value="">All platforms</option>
                     <option value="linkedin">LinkedIn</option>
                     <option value="indeed">Indeed</option>
@@ -67,6 +70,7 @@
             </div>
             <button type="submit" class="btn btn-primary"
                     hx-post="/actions/run-pipeline"
+                    hx-confirm="Run the full pipeline? Besides discovery it may submit real applications for auto-approved jobs."
                     hx-target="#action-status"
                     hx-swap="outerHTML"
                     hx-include="closest form">
@@ -81,6 +85,7 @@
             </button>
             <button type="button" class="btn btn-success"
                     hx-post="/actions/apply-approved"
+                    hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
                     hx-target="#action-status"
                     hx-swap="outerHTML"
                     hx-include="closest form">

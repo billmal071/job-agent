@@ -82,9 +82,25 @@ def reason_parts(reasoning: str | None) -> dict[str, str]:
     }
 
 
+# API-source jobs are applied by hand, so their "queued" state is never implied
+# by the list: it is the persistent "I opened this, now finish it" marker.
+_MANUAL_LABELS = {
+    "queued": "Opened · manual apply",
+    "approved": "Manual apply",
+    "auto_approved": "Manual apply",
+}
+
+
 def status_tag(job, status_filter: str | None) -> str:
     """Status label to show on a card, or "" when the list already says it."""
+    from job_agent.platforms.api.base import is_api_platform
+
     status = getattr(job.status, "value", str(job.status))
+    platform = getattr(
+        getattr(job, "platform", ""), "value", str(getattr(job, "platform", ""))
+    )
+    if is_api_platform(platform) and status in _MANUAL_LABELS:
+        return _MANUAL_LABELS[status]
     if status in _IMPLIED_BY_FILTER.get(status_filter or "all", set()):
         return ""
     return status.replace("_", " ")

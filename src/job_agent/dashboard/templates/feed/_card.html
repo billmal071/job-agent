@@ -5,10 +5,11 @@
 {% set can_skip = job.status in skip_from %}
 {% set vis = visible_statuses or [] %}
 {% set api = job is api_job %}
+{% set manual = job is manual_job %}
 {% set reason = (m.reasoning if m else '')|reason_parts %}
 {% set st = status_tag(job, f.status) %}
 {% set title = job.title|clean_title %}
-<li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or ('queued' if api else 'approved') in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
+<li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or ('queued' if api else 'approved') in vis) else '0' }}" data-keep-applied="{{ '1' if (not vis or 'applied' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
     <div class="score score-{{ sc|score_class }}"{% if pct is not none %} style="--p: {{ pct }}"{% endif %} role="img" aria-label="{{ 'Match ' ~ pct ~ ' percent' if pct is not none else 'Not scored' }}">
         {% if pct is not none %}<span class="score-num">{{ pct }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none" title="AI scoring failed or pending; will retry">Not scored</span>{% endif %}
     </div>
@@ -20,7 +21,7 @@
             <span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span class="job-where" title="{{ job.location }}"><i class="bi bi-geo-alt" aria-hidden="true"></i><span>{{ job.location }}</span></span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
-            {% if st %}<span class="tag tag-status">{{ st }}</span>{% endif %}
+            {% if st %}<span class="tag tag-status{{ ' tag-manual' if manual }}"{% if manual %} title="API-source job: apply on the original posting, then press Mark applied"{% endif %}>{{ st }}</span>{% endif %}
             <span class="job-found">found {{ job.discovered_at|reltime }}</span>
         </div>
         {% if (job is show_remote_tag) or job.salary or job.easy_apply %}
@@ -33,6 +34,16 @@
         {% if reason.lead %}<p class="job-reason"><span class="reason-lead">{{ reason.lead }}</span>{% if reason.caveat %}<span class="reason-caveat"><i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ reason.caveat }}</span>{% endif %}</p>{% endif %}
     </div>
     <div class="job-actions">
+        {% if manual %}
+        <button type="button" class="btn btn-success act-mark" data-job-action="mark-applied" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/mark-applied" hx-swap="none" aria-label="Mark {{ title }} at {{ job.company }} as applied" title="You applied on the original posting">
+            <i class="bi bi-check2-all" aria-hidden="true"></i> Mark applied
+        </button>
+        <button type="button" class="btn btn-ghost act-skip" data-job-action="skip" data-job-id="{{ job.id }}"
+                hx-post="/feed/{{ job.id }}/skip" hx-swap="none" aria-label="Not applying to {{ title }}">
+            <i class="bi bi-x-lg" aria-hidden="true"></i> Not applying
+        </button>
+        {% else %}
         <button type="button" class="btn btn-success act-apply" data-job-action="apply" data-job-id="{{ job.id }}"{% if api %} data-open-url="{{ job.url }}" data-new-status="queued"{% endif %}
                 hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="{{ 'Open and apply to' if api else 'Approve' }} {{ title }} at {{ job.company }}{{ '' if api else ' for apply' }}" title="{{ 'Open the posting and queue it for manual apply (a)' if api else 'Approve for apply (a). Applications are submitted by Apply approved.' }}">
             <i class="bi {{ 'bi-box-arrow-up-right' if api else 'bi-check2' }}" aria-hidden="true"></i> {{ 'Open &amp; apply'|safe if api else 'Approve' }}
@@ -41,6 +52,7 @@
                 hx-post="/feed/{{ job.id }}/skip" hx-swap="none"{% if not can_skip %} disabled{% endif %} aria-label="Skip {{ title }}">
             <i class="bi bi-x-lg" aria-hidden="true"></i> Skip
         </button>
+        {% endif %}
         {% include "feed/_save_btn.html" %}
         {% if job.url %}<a class="icon-btn" href="{{ job.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
     </div>

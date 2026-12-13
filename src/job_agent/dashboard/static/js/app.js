@@ -55,7 +55,8 @@
         htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
           .then(function () {
             var f = document.getElementById('filters');
-            if (f) htmx.trigger(f, 'feedrefresh');
+            if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
+            htmx.trigger(document.body, 'feedstats');
             dismiss();
           }, function () {
             btn.disabled = false;
@@ -134,6 +135,36 @@
   // ---- Optimistic apply/skip ----
   function cardFor(id) { return document.querySelector('.job-card[data-job-id="' + id + '"]'); }
 
+  // Swap a card for its fresh server rendering (status tag, buttons), keeping selection.
+  function currentStatusFilter() {
+    var st = new URLSearchParams(location.search).get('status');
+    if (st) return st;
+    return location.pathname.indexOf('/queue') === 0 ? 'queued' : 'review';
+  }
+  function refreshCard(card) {
+    var id = card.dataset.jobId;
+    var qs = '?status=' + encodeURIComponent(currentStatusFilter());
+    if (card.dataset.savedView) qs += '&bookmarked=1';
+    return fetch('/feed/' + id + '/card' + qs, { headers: { 'HX-Request': 'true' } })
+      .then(function (r) { if (!r.ok) throw new Error('card ' + r.status); return r.text(); })
+      .then(function (html) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        var fresh = tpl.content.firstElementChild;
+        if (!fresh || !card.isConnected) return;
+        var wasActive = card.classList.contains('active');
+        var hadFocus = card.contains(document.activeElement);
+        card.replaceWith(fresh);
+        if (window.htmx) htmx.process(fresh);
+        if (wasActive) { fresh.classList.add('active'); if (hadFocus) fresh.focus({ preventScroll: true }); }
+      })
+      .catch(function () {
+        // Fall back to a full list refresh.
+        var f = document.getElementById('filters');
+        if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
+      });
+  }
+
   document.body.addEventListener('htmx:beforeRequest', function (e) {
     var btn = e.detail.elt;
     if (!btn || !btn.dataset || !btn.dataset.jobAction) return;
@@ -148,24 +179,13 @@
     if (!card) return;
     if (e.detail.successful) {
       var action = btn.dataset.jobAction;
-      var keep = action === 'apply' ? card.dataset.keepApply === '1' : card.dataset.keepSkip === '1';
+      var keep = action === 'apply' ? card.dataset.keepApply === '1'
+        : action === 'mark-applied' ? card.dataset.keepApplied === '1'
+        : card.dataset.keepSkip === '1';
       if (keep) {
-        // New status still matches the active filter: update in place.
-        var newStatus = action === 'apply' ? (btn.dataset.newStatus || 'approved') : 'skipped';
+        // New status still matches the active filter: re-render the card from the server.
         card.classList.remove('leaving');
-        var tag = card.querySelector('.tag-status');
-        if (!tag) {
-          tag = document.createElement('span');
-          tag.className = 'tag tag-status';
-          var meta = card.querySelector('.job-meta');
-          if (meta) meta.insertBefore(tag, meta.querySelector('.job-found'));
-        }
-        tag.textContent = newStatus;
-        card.dataset.canApply = '0';
-        card.dataset.canSkip = '0';
-        var ab = card.querySelector('.act-apply'), sb = card.querySelector('.act-skip');
-        if (ab) ab.disabled = true;
-        if (sb) sb.disabled = true;
+        refreshCard(card);
         return;
       }
       var next = card.nextElementSibling;
@@ -279,8 +299,8 @@
     switch (e.key) {
       case 'j': e.preventDefault(); moveActive(list[Math.min(idx + 1, list.length - 1)]); break;
       case 'k': e.preventDefault(); moveActive(list[Math.max(idx - 1, 0)]); break;
-      case 'a': if (active && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
-      case 's': if (active && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
+      case 'a': if (active && active.querySelector('.act-apply') && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
+      case 's': if (active && active.querySelector('.act-skip') && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
       case 'b': if (active && active.querySelector('.save-btn')) { e.preventDefault(); active.querySelector('.save-btn').click(); } break;
       case 'o': if (active && active.dataset.url) { e.preventDefault(); window.open(active.dataset.url, '_blank', 'noopener'); } break;
       case 'Enter':

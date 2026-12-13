@@ -25,7 +25,7 @@ def index():
 
         platform = request.args.get("platform") or None
         status_str = request.args.get("status") or None
-        page = max(1, int(request.args.get("page", 1)))
+        page = max(1, request.args.get("page", 1, type=int) or 1)
 
         status_filter = None
         if status_str:

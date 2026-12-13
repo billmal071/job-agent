@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from flask import Blueprint, render_template, current_app
 
+from job_agent.dashboard.routes.actions import _get_profiles, profiles_dir
+from job_agent.dashboard.routes.feed import approved_apply_count
 from job_agent.db.session import get_session
 from job_agent.db.repository import (
     AgentRunRepository,
@@ -13,8 +13,6 @@ from job_agent.db.repository import (
     JobRepository,
 )
 from job_agent.db.models import ApplicationStatus, JobStatus
-
-PROFILES_DIR = Path("config/profiles")
 
 bp = Blueprint("overview", __name__)
 
@@ -55,13 +53,7 @@ def index():
         recent_runs = run_repo.get_latest(limit=20)
 
         # Available profiles for pipeline actions
-        profiles = (
-            sorted(
-                f.name for f in PROFILES_DIR.glob("*.yaml") if f.name != "example.yaml"
-            )
-            if PROFILES_DIR.is_dir()
-            else []
-        )
+        profiles = _get_profiles()
 
         return render_template(
             "overview/index.html",
@@ -76,6 +68,8 @@ def index():
             recent_runs=recent_runs,
             followups=followups,
             profiles=profiles,
+            profiles_dir=str(profiles_dir()),
+            approved_count=approved_apply_count(session),
         )
     finally:
         session.close()

@@ -207,6 +207,7 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
 .tag-money { background: var(--ok-bg); color: var(--ok-text); }
 .tag-remote { background: var(--accent-soft); color: var(--accent-text); }
 .tag-status { background: var(--accent-soft); color: var(--accent-text); text-transform: capitalize; }
+.tag-manual { background: var(--warn-bg); color: var(--warn-text); text-transform: none; }
 .tag-good { background: var(--ok-bg); color: var(--ok-text); }
 .tag-warn { background: var(--warn-bg); color: var(--warn-text); }
 .tag-bad { background: var(--bad-bg); color: var(--bad-text); }
@@ -341,3 +342,5 @@ kbd {
 }
 .cell-clip { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.15rem; }
 .tag-clip { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+.run-note { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); max-width: 36rem; overflow-wrap: anywhere; }
+.run-note code { font-size: 0.85em; }

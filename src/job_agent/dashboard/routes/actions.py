@@ -11,15 +11,40 @@ from job_agent.dashboard.tasks import task_runner
 
 bp = Blueprint("actions", __name__)
 
-PROFILES_DIR = Path("config/profiles")
+# Resolved against the project root, not the cwd, so the dashboard finds the
+# profiles no matter where it was launched from.
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+PROFILES_DIR = PROJECT_ROOT / "config" / "profiles"
+
+
+def profiles_dir() -> Path:
+    """Directory holding profile YAMLs (project root first, then the cwd)."""
+    if PROFILES_DIR.is_dir():
+        return PROFILES_DIR
+    cwd_dir = Path.cwd() / "config" / "profiles"
+    return cwd_dir if cwd_dir.is_dir() else PROFILES_DIR
 
 
 def _get_profiles() -> list[str]:
     """Return list of available profile YAML filenames (excluding example)."""
-    if not PROFILES_DIR.is_dir():
+    d = profiles_dir()
+    if not d.is_dir():
         return []
-    return sorted(
-        f.name for f in PROFILES_DIR.glob("*.yaml") if f.name != "example.yaml"
+    return sorted(f.name for f in d.glob("*.yaml") if f.name != "example.yaml")
+
+
+def no_profile_message() -> str:
+    return (
+        f"No profile found in {profiles_dir()}. Copy example.yaml there to "
+        "<name>.yaml and edit it."
+    )
+
+
+def _no_profile_response():
+    return (
+        '<div id="action-status" class="run-status"><div class="alert alert-danger">'
+        f"{escape(no_profile_message())}</div></div>",
+        400,
     )
 
 
@@ -50,9 +75,9 @@ def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str
     """Resolve a profile name to its file path (default: last used, else first)."""
     profiles = _get_profiles()
     if profile_name and profile_name in profiles:
-        return str(PROFILES_DIR / profile_name)
+        return str(profiles_dir() / profile_name)
     default = default_profile_name(settings)
-    return str(PROFILES_DIR / default) if default else ""
+    return str(profiles_dir() / default) if default else ""
 
 
 @bp.route("/apply-approved", methods=["POST"])
@@ -83,7 +108,7 @@ def run_pipeline():
     profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
-        return '<div class="alert alert-danger">No profile found</div>', 400
+        return _no_profile_response()
 
     from job_agent.orchestrator.engine import OrchestratorEngine
 
@@ -109,7 +134,7 @@ def discover_only():
     profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
-        return '<div class="alert alert-danger">No profile found</div>', 400
+        return _no_profile_response()
 
     from job_agent.orchestrator.engine import OrchestratorEngine
 
@@ -193,7 +218,13 @@ def status(task_id: str):
     """Return an HTMX snippet with the current task status."""
     info = task_runner.get_status(task_id)
     if info is None:
-        return '<div class="alert alert-danger">Task not found</div>', 404
+        return (
+            '<div id="action-status" class="run-status"><div class="alert alert-warning">'
+            '<i class="bi bi-exclamation-triangle"></i> This run was lost (the '
+            "dashboard restarted or the task expired). Check Runs for its outcome."
+            "</div></div>",
+            404,
+        )
 
     return _render_status(info)
 

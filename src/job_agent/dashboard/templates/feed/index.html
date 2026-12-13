@@ -16,6 +16,8 @@
             <option value="{{ name }}" {{ 'selected' if name == default_profile }}>{{ name[:-5] if name.endswith('.yaml') else name }}</option>
             {% endfor %}
         </select>
+        {% else %}
+        <p class="run-note" role="note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> No profile found in <code>{{ profiles_dir }}</code>. Copy <code>example.yaml</code> to <code>&lt;name&gt;.yaml</code> to enable discovery.</p>
         {% endif %}
         <div id="apply-approved-wrap" hx-get="/feed/approved-action" hx-trigger="feedstats from:body" hx-swap="innerHTML">
             {% include "feed/_apply_approved.html" %}
@@ -25,7 +27,7 @@
                 hx-include="#run-profile"
                 hx-target="#action-status"
                 hx-swap="outerHTML"
-                hx-disabled-elt="this">
+                hx-disabled-elt="this"{% if not profiles %} disabled title="No profile found"{% endif %}>
             <i class="bi bi-lightning-charge-fill"></i> Run discovery now
         </button>
     </div>

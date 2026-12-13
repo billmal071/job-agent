@@ -10,7 +10,11 @@ from flask import Blueprint, current_app, make_response, render_template, reques
 from markupsafe import Markup
 from sqlalchemy import and_, case, func, or_, select
 
-from job_agent.dashboard.routes.actions import _get_profiles, default_profile_name
+from job_agent.dashboard.routes.actions import (
+    _get_profiles,
+    default_profile_name,
+    profiles_dir,
+)
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -63,11 +67,38 @@ SKIP_FROM_STATUSES = frozenset(
         JobStatus.APPROVED,
     }
 )
+# API-source jobs have no automated applicator: while they sit in one of these
+# states the user applies by hand ("Mark applied" / "Not applying").
+MANUAL_PENDING_STATUSES = frozenset(
+    {JobStatus.QUEUED, JobStatus.APPROVED, JobStatus.AUTO_APPROVED}
+)
+MARK_APPLIED_FROM_STATUSES = frozenset(
+    {JobStatus.DISCOVERED, JobStatus.MATCHED} | MANUAL_PENDING_STATUSES
+)
 SORTS = {
     "score": "Best match",
     "newest": "Newest",
     "company": "Company A-Z",
 }
+
+
+def api_platforms() -> list[Platform]:
+    """Platforms fed by public APIs (no browser applicator)."""
+    return [p for p in Platform if is_api_platform(p.value)]
+
+
+def approved_apply_count(session) -> int:
+    """Approved jobs the apply step can actually submit (API jobs are skipped)."""
+    return _count(
+        session,
+        Job.status == JobStatus.APPROVED,
+        Job.platform.not_in(api_platforms()),
+    )
+
+
+def is_manual_job(job) -> bool:
+    """API-source job awaiting a manual apply."""
+    return is_api_platform(job.platform.value) and job.status in MANUAL_PENDING_STATUSES
 
 
 def _valid_platform(value: str) -> bool:
@@ -327,6 +358,7 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.tests["api_job"] = lambda job: is_api_platform(
         job.platform.value
     )
+    state.app.jinja_env.tests["manual_job"] = is_manual_job
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
@@ -357,8 +389,9 @@ def index():
             tpl = "feed/_items.html" if after else "feed/_results.html"
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
-        ctx["approved_count"] = _count(session, Job.status == JobStatus.APPROVED)
+        ctx["approved_count"] = approved_apply_count(session)
         ctx["profiles"] = _get_profiles()
+        ctx["profiles_dir"] = str(profiles_dir())
         ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
         return render_template("feed/index.html", **ctx)
     finally:
@@ -379,7 +412,7 @@ def approved_action():
     """Header 'Apply approved (N)' button; refreshed when stats change."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        count = _count(session, Job.status == JobStatus.APPROVED)
+        count = approved_apply_count(session)
         return render_template("feed/_apply_approved.html", approved_count=count)
     finally:
         session.close()
@@ -433,7 +466,7 @@ def _set_status(
             )
         session.commit()
         undo = None
-        if allowed_from is not None:
+        if allowed_from is not None and previous != status:
             undo = {
                 "url": f"/feed/{job_id}/undo",
                 "status": previous.value,
@@ -478,13 +511,56 @@ def apply(job_id: int):
     )
 
 
+@bp.route("/feed/<int:job_id>/mark-applied", methods=["POST"])
+def mark_applied(job_id: int):
+    """Record a manual apply for an API-source job (with undo)."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        if job is not None and not is_api_platform(job.platform.value):
+            return _toast(
+                make_response("", 400),
+                "Only API-source jobs are applied manually",
+                "danger",
+                False,
+            )
+    finally:
+        session.close()
+    return _set_status(
+        job_id, JobStatus.APPLIED, "Marked applied", MARK_APPLIED_FROM_STATUSES
+    )
+
+
+@bp.route("/feed/<int:job_id>/card")
+def card(job_id: int):
+    """One rendered job card (used to refresh a card in place after an action)."""
+    status = request.args.get("status", "review")
+    if status not in STATUS_GROUPS:
+        status = "review"
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        if job is None:
+            return "", 404
+        return render_template(
+            "feed/_card.html",
+            job=job,
+            f={"status": status, "bookmarked": request.args.get("bookmarked") == "1"},
+            visible_statuses=[s.value for s in STATUS_GROUPS[status]],
+        )
+    finally:
+        session.close()
+
+
 @bp.route("/feed/<int:job_id>/skip", methods=["POST"])
 def skip(job_id: int):
     return _set_status(job_id, JobStatus.SKIPPED, "Skipped", SKIP_FROM_STATUSES)
 
 
 # States an undo may restore to / from (the two feed actions and their sources).
-UNDO_FROM_STATUSES = frozenset({JobStatus.APPROVED, JobStatus.SKIPPED})
+UNDO_FROM_STATUSES = frozenset(
+    {JobStatus.APPROVED, JobStatus.SKIPPED, JobStatus.QUEUED, JobStatus.APPLIED}
+)
 
 
 @bp.route("/feed/<int:job_id>/undo", methods=["POST"])
@@ -503,9 +579,13 @@ def undo(job_id: int):
         return _toast(make_response("", 400), "Cannot undo", "danger", False)
     session = get_session(current_app.config["SETTINGS"])
     try:
-        ok = JobRepository(session).transition_status(
-            job_id, previous, frozenset({current})
-        )
+        repo = JobRepository(session)
+        if current == JobStatus.APPLIED:
+            # Only a manual "Mark applied" may be undone; never a real application.
+            job = repo.get_by_id(job_id)
+            if job is None or not is_api_platform(job.platform.value):
+                return _toast(make_response("", 400), "Cannot undo", "danger", False)
+        ok = repo.transition_status(job_id, previous, frozenset({current}))
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
