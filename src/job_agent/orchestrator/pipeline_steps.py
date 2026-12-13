@@ -7,7 +7,7 @@ import json
 from job_agent.ai.cold_email import ColdEmailGenerator
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
-from job_agent.ai.job_matcher import JobMatcher
+from job_agent.ai.job_matcher import JobMatcher, MatchScore
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.config import Settings
 from job_agent.db.models import (
@@ -28,16 +28,46 @@ from job_agent.utils.logging import get_logger
 log = get_logger(__name__)
 
 
-def match_job(
+def skip_job(job: Job, reason: str) -> None:
+    """Mark a job SKIPPED without an AI score, recording why (shown in the feed)."""
+    job.status = JobStatus.SKIPPED
+    job.skip_reason = (reason or "Skipped")[:255]
+    log.info("job_prefilter_skipped", job_id=job.id, reason=job.skip_reason)
+
+
+def cached_match(
     *,
     job: Job,
     posting: JobPosting,
     matcher: JobMatcher,
     match_repo: MatchResultRepository,
     profile: dict,
-) -> object:
-    """Run AI matching on a single job. Updates job status to MATCHED and stores result."""
-    score = matcher.match(posting, profile)
+) -> MatchScore | None:
+    """Reuse the stored score of an identical job (same prompt hash), if any.
+
+    Costs no AI call. Returns the MatchScore after storing a copy for ``job``,
+    or None when the job has never been scored with this content.
+    """
+    chash = matcher.content_hash(posting, profile)
+    prior = match_repo.get_by_content_hash(chash)
+    if prior is None or prior.job_id == job.id:
+        return None
+    score = MatchScore(
+        score=prior.score,
+        reasoning=prior.reasoning,
+        matched_skills=parse_json_list(prior.matched_skills),
+        missing_skills=parse_json_list(prior.missing_skills),
+        role_fit=prior.role_fit,
+        red_flags=parse_json_list(prior.red_flags),
+    )
+    _store_match(job, score, match_repo, chash)
+    log.info("job_match_cache_hit", job_id=job.id, score=score.score)
+    return score
+
+
+def _store_match(
+    job: Job, score: MatchScore, match_repo: MatchResultRepository, chash: str
+) -> None:
     match_repo.create(
         job_id=job.id,
         score=score.score,
@@ -46,8 +76,33 @@ def match_job(
         missing_skills=score.missing_skills,
         role_fit=score.role_fit,
         red_flags=score.red_flags,
+        content_hash=chash,
     )
     job.status = JobStatus.MATCHED
+
+
+def match_job(
+    *,
+    job: Job,
+    posting: JobPosting,
+    matcher: JobMatcher,
+    match_repo: MatchResultRepository,
+    profile: dict,
+) -> object:
+    """Run AI matching on a single job. Updates job status to MATCHED and stores result.
+
+    If matching failed (``score.error``), nothing is stored and the job stays
+    DISCOVERED so a later run can retry it.
+    """
+    score = matcher.match(posting, profile)
+    if getattr(score, "error", False) is True:
+        log.warning("job_match_error_unscored", job_id=job.id, title=job.title)
+        return score
+    if getattr(score, "prefiltered", False) is True:
+        # Decided by a cheap rule, not the AI: no fake score is stored.
+        skip_job(job, score.reasoning)
+        return score
+    _store_match(job, score, match_repo, matcher.content_hash(posting, profile))
     log.info("job_matched", job_id=job.id, score=score.score, title=job.title)
     return score
 
@@ -210,3 +265,29 @@ def get_matched_skills_for_job(job: Job) -> list[str]:
     if not job.match_result or not job.match_result.matched_skills:
         return []
     return parse_json_list(job.match_result.matched_skills)
+
+
+def requeue_match_errors(session, *, apply: bool = False) -> dict[str, int]:
+    """Reset jobs SKIPPED only due to the legacy match_error result.
+
+    Targets SKIPPED jobs whose MatchResult is score 0.5 with a ``match_error``
+    red flag. When ``apply`` is true the stale result is deleted and the job is
+    reset to DISCOVERED so it gets rescored; otherwise nothing changes.
+    """
+    from sqlalchemy import select
+
+    from job_agent.db.models import MatchResult
+
+    rows = session.execute(
+        select(Job, MatchResult)
+        .join(MatchResult, MatchResult.job_id == Job.id)
+        .where(Job.status == JobStatus.SKIPPED)
+        .where(MatchResult.score == 0.5)
+        .where(MatchResult.red_flags.contains("match_error"))
+    ).all()
+    if apply:
+        for job, result in rows:
+            session.delete(result)
+            job.status = JobStatus.DISCOVERED
+        session.commit()
+    return {"found": len(rows), "requeued": len(rows) if apply else 0}

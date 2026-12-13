@@ -16,6 +16,31 @@ matching:
   review_threshold: 0.70
   # Model for AI operations (empty = use provider default)
   model: ""
+  # Gemini thinking effort for matching: off | low | medium | high | default.
+  # gemini-flash-latest can take 20-45s per call with dynamic thinking; "low"
+  # caps it. Ignored by other providers.
+  thinking_effort: "low"
+
+discovery:
+  # Cheap filters run before an AI call is spent. Skipped jobs are marked
+  # SKIPPED with the reason shown in the feed (no fake AI score).
+  # Drop near-duplicate postings (company + normalised title + location).
+  dedupe: true
+  # Skip Staff+/Principal/Director/VP roles far above the profile's
+  # search.experience_level (no-op if the profile does not set it).
+  seniority_filter: true
+  # title rank >= profile rank + margin is skipped (mid skips Staff+,
+  # senior skips Principal+, lead skips Director+).
+  seniority_margin: 3
+  # Skip region-restricted roles ("US only", "Asia only", ...) when the
+  # profile's search.country / search.work_authorization is not eligible.
+  # No-op if the profile sets neither.
+  region_filter: true
+  # Skip when the posting mentions none of the profile's skills.
+  skill_prefilter: true
+  min_description_chars: 200
+  # Also skip jobs with a missing/too-short description (default: send to AI).
+  skip_short_descriptions: false
 
 resume:
   # Path to master resume (PDF or Markdown)
@@ -65,6 +90,33 @@ platforms:
     max_applications_per_day: 20
     session_duration_minutes: 45
     cooldown_minutes: 25
+  # Keyless API sources (no browser/login; applies are left for manual handling).
+  # Opt in with enabled: true.
+  greenhouse:
+    enabled: false
+    companies: []  # board slugs, e.g. ["anthropic"]
+    max_requests_per_minute: 30
+  lever:
+    enabled: false
+    companies: []
+    max_requests_per_minute: 30
+  ashby:
+    enabled: false
+    companies: []
+    max_requests_per_minute: 30
+  remotive:
+    enabled: false
+    max_requests_per_minute: 2
+  arbeitnow:
+    enabled: false
+    max_requests_per_minute: 20
+  remoteok:
+    enabled: false
+    max_requests_per_minute: 1
+  weworkremotely:
+    enabled: false
+    categories: ["remote-programming-jobs"]
+    max_requests_per_minute: 2
 
 browser:
   headless: false

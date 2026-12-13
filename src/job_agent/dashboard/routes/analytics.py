@@ -30,10 +30,10 @@ def data_scores():
         stmt = select(MatchResult.score).order_by(MatchResult.score)
         scores = list(session.scalars(stmt).all())
 
-        # Build histogram buckets (0-10, 10-20, ..., 90-100)
+        # Scores are stored as 0-1; bucket as percentages (0-10, ..., 90-100).
         buckets = {f"{i}-{i + 10}": 0 for i in range(0, 100, 10)}
         for score in scores:
-            bucket_idx = min(int(score // 10) * 10, 90)
+            bucket_idx = max(0, min(int(round(score * 100, 6) // 10) * 10, 90))
             key = f"{bucket_idx}-{bucket_idx + 10}"
             buckets[key] += 1
 

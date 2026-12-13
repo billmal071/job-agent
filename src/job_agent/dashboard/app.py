@@ -4,15 +4,40 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version
 
-from flask import Flask, jsonify
+from markupsafe import escape
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from job_agent.config import Settings
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
+
+
+def _cleanup_orphaned_runs(settings: Settings) -> None:
+    """Runs still RUNNING at startup were killed mid-run; mark them failed.
+
+    There is no heartbeat, so age is only a heuristic: the threshold is long
+    enough that a live CLI run in another process is not mistaken for dead.
+    """
+    from job_agent.db.repository import AgentRunRepository
+    from job_agent.db.session import get_session
+
+    try:
+        session = get_session(settings)
+        try:
+            count = AgentRunRepository(session).mark_orphaned_running(
+                older_than=timedelta(hours=12)
+            )
+            session.commit()
+            if count:
+                log.warning("orphaned_runs_marked_failed", count=count)
+        finally:
+            session.close()
+    except Exception as e:  # DB may not be initialised yet
+        log.debug("orphaned_run_cleanup_skipped", error=str(e))
 
 
 def create_app(settings: Settings | None = None) -> Flask:
@@ -49,10 +74,34 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.jinja_env.filters["from_json"] = from_json
     app.jinja_env.globals["now"] = lambda: datetime.now(timezone.utc)
 
+    from job_agent.dashboard import formatting
+
+    formatting.register(app)
+
     # Make settings available in templates
     @app.context_processor
     def inject_settings():
-        return {"settings": settings}
+        return {"settings": settings, "nav_queue_count": _nav_queue_count}
+
+    def _nav_queue_count() -> int:
+        """Jobs badge: the shared queue count (same as the strip, Queue and Overview)."""
+        from job_agent.dashboard.routes.feed import queue_counts
+        from job_agent.db.session import get_session
+
+        try:
+            session = get_session(settings)
+            try:
+                return queue_counts(session)["queued"]
+            finally:
+                session.close()
+        except Exception:  # DB not initialised yet: no badge rather than a 500
+            return 0
+
+    @app.route("/favicon.ico")
+    def favicon_ico():
+        return send_from_directory(
+            app.static_folder, "favicon.ico", mimetype="image/x-icon"
+        )
 
     # Register routes
     from job_agent.dashboard.routes.overview import bp as overview_bp
@@ -81,6 +130,27 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.register_blueprint(actions_bp, url_prefix="/actions")
     app.register_blueprint(discord_bp, url_prefix="/discord")
     app.register_blueprint(runs_bp, url_prefix="/runs")
+
+    _cleanup_orphaned_runs(settings)
+
+    def _wants_fragment() -> bool:
+        return bool(request.headers.get("HX-Request"))
+
+    @app.errorhandler(404)
+    def not_found(error):
+        if _wants_fragment():
+            return '<div class="alert alert-danger">Not found</div>', 404
+        return render_template("errors/404.html"), 404
+
+    @app.errorhandler(400)
+    def bad_request(error):
+        message = getattr(error, "description", None) or "Bad request"
+        if _wants_fragment():
+            return f'<div class="alert alert-danger">{escape(message)}</div>', 400
+        return (
+            render_template("errors/404.html", title="Bad request", message=message),
+            400,
+        )
 
     # Health check
     @app.route("/health")

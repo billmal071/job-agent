@@ -2,35 +2,33 @@
 {% block title %}Settings - Job Agent{% endblock %}
 
 {% block content %}
-<div class="page-header animate-in delay-1">
+<div class="page-header ">
     <div style="display: flex; align-items: center; gap: 0.75rem;">
-        <a href="/" class="btn btn-ghost btn-sm" title="Back to Jobs"><i class="bi bi-arrow-left"></i></a>
         <h2>
-            <span class="page-icon"><i class="bi bi-gear-fill"></i></span>
             Settings
         </h2>
     </div>
 </div>
 
 <!-- Generate Profile from CV -->
-<div class="card animate-in delay-2" style="margin-bottom: 1.5rem;">
+<div class="card " style="margin-bottom: 1.5rem;">
     <div class="card-header">
-        <h5><i class="bi bi-file-earmark-person" style="margin-right: 0.5rem;"></i>Generate Profile from CV</h5>
+        <h5>Generate a profile from your CV</h5>
     </div>
     <div class="card-body">
         <p class="text-sm text-muted" style="margin-bottom: 1rem;">
             Upload your CV or resume and AI will automatically create a job search profile with your skills, experience level, and preferred roles.
         </p>
         <form method="post" action="/settings/generate-profile" enctype="multipart/form-data">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem;">
+            <div class="form-grid">
                 <div>
-                    <label class="form-label">CV / Resume File</label>
-                    <input type="file" name="cv_file" class="form-control" accept=".pdf,.docx" required>
+                    <label class="form-label" for="s-cv-file">CV / Resume File</label>
+                    <input type="file" id="s-cv-file" name="cv_file" class="form-control" accept=".pdf,.docx" required>
                     <div class="text-sm text-muted" style="margin-top: 0.25rem;">PDF or DOCX format</div>
                 </div>
                 <div>
-                    <label class="form-label">Profile Name</label>
-                    <input type="text" name="profile_name" class="form-control" placeholder="e.g. senior-python" value="">
+                    <label class="form-label" for="s-profile-name">Profile Name</label>
+                    <input type="text" id="s-profile-name" name="profile_name" class="form-control" placeholder="e.g. senior-python" value="">
                     <div class="text-sm text-muted" style="margin-top: 0.25rem;">Saved to config/profiles/&lt;name&gt;.yaml</div>
                 </div>
             </div>
@@ -53,52 +51,60 @@
 
 <div class="settings-grid">
     <!-- AI Provider -->
-    <div class="card animate-in delay-2">
+    <div class="card ">
         <div class="card-header">
             <h5>AI Provider</h5>
         </div>
         <div class="card-body">
             <form method="post" action="/settings/ai-provider">
                 <div style="margin-bottom: 1rem;">
-                    <label class="form-label">Active Provider</label>
+                    <label class="form-label" for="ai-provider-select">Active Provider</label>
                     <select name="ai_provider" class="form-select" id="ai-provider-select">
                         {% for p in ai_config.providers %}
                         <option value="{{ p }}" {% if ai_config.provider == p %}selected{% endif %}>
-                            {{ p | capitalize }}{% if p == 'ollama' %} (Local){% endif %}
+                            {{ provider_labels.get(p, p | capitalize) }}{% if p == 'ollama' %} (Local){% endif %}
                         </option>
                         {% endfor %}
                     </select>
                 </div>
 
                 <div class="ai-key-group" data-provider="gemini">
-                    <label class="form-label">Gemini API Key
-                        <a href="https://aistudio.google.com/apikey" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
+                    <label class="form-label" for="s-gemini-api-key">Gemini API Key
+                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="text-sm key-link" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
-                    <input type="password" name="gemini_api_key" class="form-control"
+                    <input type="password" id="s-gemini-api-key" name="gemini_api_key" class="form-control"
                            placeholder="{{ ai_config.gemini_key or 'Not set' }}">
                 </div>
 
                 <div class="ai-key-group" data-provider="groq">
-                    <label class="form-label">Groq API Key
-                        <a href="https://console.groq.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
+                    <label class="form-label" for="s-groq-api-key">Groq API Key
+                        <a href="https://console.groq.com" target="_blank" rel="noopener" class="text-sm key-link" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
-                    <input type="password" name="groq_api_key" class="form-control"
+                    <input type="password" id="s-groq-api-key" name="groq_api_key" class="form-control"
                            placeholder="{{ ai_config.groq_key or 'Not set' }}">
                 </div>
 
                 <div class="ai-key-group" data-provider="openrouter">
-                    <label class="form-label">OpenRouter API Key
+                    <label class="form-label" for="s-openrouter-api-key">OpenRouter API Key
                         <a href="https://openrouter.ai/keys" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key</a>
                     </label>
-                    <input type="password" name="openrouter_api_key" class="form-control"
+                    <input type="password" id="s-openrouter-api-key" name="openrouter_api_key" class="form-control"
                            placeholder="{{ ai_config.openrouter_key or 'Not set' }}">
                 </div>
 
+                <div class="ai-key-group" data-provider="openai">
+                    <label class="form-label">OpenAI API Key
+                        <a href="https://platform.openai.com/api-keys" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key</a>
+                    </label>
+                    <input type="password" name="openai_api_key" class="form-control" aria-label="OpenAI API key"
+                           placeholder="{{ ai_config.openai_key or 'Not set' }}">
+                </div>
+
                 <div class="ai-key-group" data-provider="anthropic">
-                    <label class="form-label">Anthropic API Key
+                    <label class="form-label" for="s-anthropic-api-key">Anthropic API Key
                         <a href="https://console.anthropic.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key (paid)</a>
                     </label>
-                    <input type="password" name="anthropic_api_key" class="form-control"
+                    <input type="password" id="s-anthropic-api-key" name="anthropic_api_key" class="form-control"
                            placeholder="{{ ai_config.anthropic_key or 'Not set' }}">
                 </div>
 
@@ -116,8 +122,28 @@
         </div>
     </div>
 
-    <!-- Credentials -->
+    <!-- API job sources -->
     <div class="card animate-in delay-3">
+        <div class="card-header">
+            <h5>API Job Sources</h5>
+        </div>
+        <div class="card-body">
+            <p class="text-sm text-muted" style="margin-bottom: 0.75rem;">No login needed. Enable them in the config file (<code>config/default.yaml</code>) under <code>platforms</code>; profiles do not control this.</p>
+            {% for src in api_sources %}
+            <div class="credential-item" style="display: flex; align-items: center; gap: 0.5rem;">
+                <div style="flex: 1;">
+                    <div style="font-weight: 600; color: var(--text-primary);">{{ src.platform|platform_name }}</div>
+                    {% if src.companies %}<div class="text-sm text-muted">Companies: {{ src.companies|join(', ') }}</div>{% endif %}
+                    {% if src.categories %}<div class="text-sm text-muted">Categories: {{ src.categories|join(', ') }}</div>{% endif %}
+                </div>
+                {% if src.enabled %}<span class="badge badge-green">Enabled</span>{% else %}<span class="badge badge-neutral">Disabled</span>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Credentials -->
+    <div class="card ">
         <div class="card-header">
             <h5>Platform Credentials</h5>
         </div>
@@ -125,7 +151,7 @@
             {% for plat in credentials %}
             <div class="credential-item" style="display: flex; align-items: center; gap: 0.5rem;">
                 <div style="flex: 1;">
-                    <div style="font-weight: 600; color: var(--text-primary); text-transform: capitalize;">{{ plat.platform }}</div>
+                    <div style="font-weight: 600; color: var(--text-primary); ">{{ plat.platform|platform_name }}</div>
                     {% if plat.configured %}
                     <div class="text-sm text-muted">{{ plat.username }}{% if plat.updated_at %} &middot; updated {{ plat.updated_at.strftime('%b %d') }}{% endif %}</div>
                     {% endif %}
@@ -143,11 +169,11 @@
                     <input type="hidden" name="platform" value="{{ plat.platform }}">
                     <button type="submit" class="btn btn-ghost btn-sm" style="color: var(--danger);"
                             onclick="return confirm('Delete {{ plat.platform }} credentials?')">
-                        <i class="bi bi-trash"></i>
+                        <i class="bi bi-trash" aria-hidden="true"></i><span class="sr-only">Delete {{ plat.platform|platform_name }} credentials</span>
                     </button>
                 </form>
                 {% else %}
-                <span class="badge badge-neutral">Not Set</span>
+                <span class="badge badge-neutral">Not set</span>
                 {% endif %}
                 <span id="login-status-{{ plat.platform }}"></span>
             </div>
@@ -158,7 +184,7 @@
             <div class="form-label mb-2">Add / Update Credentials</div>
             <form method="post" action="/settings/credentials">
                 <div style="display: grid; gap: 0.5rem;">
-                    <select name="platform" class="form-select" required>
+                    <select aria-label="Platform" name="platform" class="form-select" required>
                         <option value="linkedin">LinkedIn</option>
                         <option value="indeed">Indeed</option>
                         <option value="glassdoor">Glassdoor</option>
@@ -166,10 +192,10 @@
                         <option value="dice">Dice</option>
                         <option value="wellfound">Wellfound</option>
                     </select>
-                    <input type="text" name="username" class="form-control" placeholder="Username or email" required>
-                    <input type="password" name="password" class="form-control" placeholder="Password" required>
+                    <input type="text" aria-label="Username" name="username" class="form-control" placeholder="Username or email" required>
+                    <input type="password" aria-label="Password" name="password" class="form-control" placeholder="Password" required>
                     <button type="submit" class="btn btn-primary btn-sm">
-                        <i class="bi bi-lock"></i> Save Encrypted
+                        <i class="bi bi-lock"></i> Save credentials
                     </button>
                 </div>
             </form>
@@ -178,21 +204,21 @@
 </div>
 
 <!-- Thresholds -->
-<div class="card animate-in delay-4">
+<div class="card ">
     <div class="card-header">
         <h5>Matching Thresholds</h5>
     </div>
     <div class="card-body">
         <form method="post" action="/settings/thresholds">
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Auto-Apply Threshold</label>
-                <input type="number" name="auto_apply_threshold" class="form-control"
+                <label class="form-label" for="s-auto-apply-threshold">Auto-Apply Threshold</label>
+                <input type="number" id="s-auto-apply-threshold" name="auto_apply_threshold" class="form-control"
                        value="{{ thresholds.auto_apply }}" min="0" max="1" step="0.05">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Jobs scoring above this are applied to automatically.</div>
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Review Queue Threshold</label>
-                <input type="number" name="review_threshold" class="form-control"
+                <label class="form-label" for="s-review-threshold">Review Queue Threshold</label>
+                <input type="number" id="s-review-threshold" name="review_threshold" class="form-control"
                        value="{{ thresholds.review }}" min="0" max="1" step="0.05">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Jobs scoring above this go to the review queue.</div>
             </div>
@@ -203,35 +229,63 @@
     </div>
 </div>
 
+<!-- Notification channels (read-only status) -->
+<div class="card animate-in delay-5" style="margin-bottom: 1.5rem;">
+    <div class="card-header">
+        <h5>Notification Channels</h5>
+    </div>
+    <div class="card-body">
+        {% for ch in notification_channels %}
+        <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem;">
+            <div style="font-weight: 600; text-transform: capitalize; min-width: 6rem;">{{ ch.name }}</div>
+            {% if ch.enabled %}<span class="badge badge-success">Enabled</span>{% else %}<span class="badge badge-neutral">Disabled</span>{% endif %}
+            {% if ch.configured %}<span class="badge badge-success">Configured</span>{% else %}<span class="badge badge-neutral">Not configured</span>{% endif %}
+            <span class="text-sm text-muted">
+                {{ ch.triggers | join(", ") }}
+                &middot;
+                {% if ch.last_ok is none %}no alerts sent this session{% elif ch.last_ok %}last: ok{% else %}last: failed{% endif %}
+            </span>
+        </div>
+        {% endfor %}
+        <div class="text-sm text-muted" style="margin: 0.5rem 0 1rem;">Channels are configured via .env and config YAML. Status is read-only.</div>
+        <form method="post" action="/settings/notifications/test" style="margin: 0;">
+            <button type="submit" class="btn btn-outline btn-sm"
+                    onclick="return confirm('Send a test alert to every enabled channel?')">
+                <i class="bi bi-bell"></i> Send test alert
+            </button>
+        </form>
+    </div>
+</div>
+
 <!-- Email / SMTP -->
-<div class="card animate-in delay-5">
+<div class="card  delay-5">
     <div class="card-header">
         <h5>Email / SMTP</h5>
     </div>
     <div class="card-body">
         <form method="post" action="/settings/email">
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Gmail Address</label>
-                <input type="email" name="smtp_user" class="form-control"
-                       placeholder="{{ email_config.smtp_user_masked or 'your-email@gmail.com' }}">
-                {% if email_config.smtp_user %}
-                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.smtp_user_masked }}</div>
+                <label class="form-label" for="s-smtp-user">Gmail Address</label>
+                <input type="email" id="s-smtp-user" name="smtp_user" class="form-control"
+                       placeholder="{{ 'configured' if email_config.smtp_user_set else 'your-email@gmail.com' }}">
+                {% if email_config.smtp_user_set %}
+                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: configured</div>
                 {% endif %}
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">App Password</label>
-                <input type="password" name="smtp_password" class="form-control"
-                       placeholder="{{ '••••••••' if email_config.smtp_password_set else 'Not set' }}">
+                <label class="form-label" for="s-smtp-password">App Password</label>
+                <input type="password" id="s-smtp-password" name="smtp_password" class="form-control"
+                       placeholder="{{ 'configured' if email_config.smtp_password_set else 'Not set' }}">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">
                     Use a Gmail App Password (Google Account &gt; Security &gt; 2-Step Verification &gt; App Passwords)
                 </div>
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Notification Email</label>
-                <input type="email" name="notification_email" class="form-control"
-                       placeholder="{{ email_config.notification_email or 'notifications@example.com' }}">
-                {% if email_config.notification_email %}
-                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.notification_email }}</div>
+                <label class="form-label" for="s-notification-email">Notification Email</label>
+                <input type="email" id="s-notification-email" name="notification_email" class="form-control"
+                       placeholder="{{ 'configured' if email_config.notification_email_set else 'notifications@example.com' }}">
+                {% if email_config.notification_email_set %}
+                <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: configured</div>
                 {% endif %}
             </div>
             <button type="submit" class="btn btn-primary btn-sm">
@@ -242,7 +296,7 @@
 </div>
 
 <!-- Agent Config -->
-<div class="card animate-in delay-6">
+<div class="card">
     <div class="card-header">
         <h5>Agent Configuration</h5>
     </div>

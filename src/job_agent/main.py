@@ -74,11 +74,14 @@ def cmd_add_credential(ctx: click.Context, platform: str, username: str) -> None
 @click.option("--profile", "-p", required=True, help="Path to profile YAML.")
 @click.option(
     "--platform",
-    type=click.Choice(
-        ["linkedin", "indeed", "glassdoor", "ziprecruiter", "dice", "wellfound"]
-    ),
+    type=click.Choice([p.value for p in Platform]),
 )
 @click.option("--dry-run", is_flag=True, help="Discover and match only, don't apply.")
+@click.option(
+    "--discover-only",
+    is_flag=True,
+    help="Discover and score jobs only; skip auto-apply and the approved queue.",
+)
 @click.option("--once", is_flag=True, help="Run once instead of on schedule.")
 @click.pass_context
 def cmd_run(
@@ -86,6 +89,7 @@ def cmd_run(
     profile: str,
     platform: str | None,
     dry_run: bool,
+    discover_only: bool,
     once: bool,
 ) -> None:
     """Run the job agent pipeline."""
@@ -99,10 +103,41 @@ def cmd_run(
     engine = OrchestratorEngine(settings)
     if once:
         engine.run_once(
-            profile_path=profile, platform=platform, skip_activity_check=True
+            profile_path=profile,
+            platform=platform,
+            skip_activity_check=True,
+            discover_only=discover_only,
         )
     else:
-        engine.start(profile_path=profile, platform=platform)
+        engine.start(
+            profile_path=profile, platform=platform, discover_only=discover_only
+        )
+
+
+@cli.command("notify-test")
+@click.pass_context
+def cmd_notify_test(ctx: click.Context) -> None:
+    """Send one clearly-labelled test message to each enabled channel."""
+    from job_agent.notifications import send_test_notifications
+
+    settings = ctx.obj["settings"]
+    results = send_test_notifications(settings)
+    if not results:
+        click.echo("No notification channels are enabled (see notifications.* config).")
+        return
+    failed = False
+    for channel, ok in results.items():
+        if ok is None:
+            status = "SKIPPED (enabled but not configured)"
+            failed = True
+        elif ok:
+            status = "OK"
+        else:
+            status = "FAILED"
+            failed = True
+        click.echo(f"{channel}: {status}")
+    if failed:
+        ctx.exit(1)
 
 
 @cli.command("apply-approved")
@@ -119,14 +154,38 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     )
 
 
+@cli.command("requeue-match-errors")
+@click.option(
+    "--apply",
+    is_flag=True,
+    help="Actually reset jobs (default is a dry run that only reports counts).",
+)
+@click.pass_context
+def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
+    """Reset jobs skipped only because of an old AI match error so they get rescored."""
+    from job_agent.orchestrator.pipeline_steps import requeue_match_errors
+
+    settings = ctx.obj["settings"]
+    init_db(settings)
+    session = get_session(settings)
+    try:
+        stats = requeue_match_errors(session, apply=apply)
+    finally:
+        session.close()
+    if apply:
+        click.echo(f"Found {stats['found']}; reset {stats['requeued']} to DISCOVERED")
+    else:
+        click.echo(
+            f"Dry run: found {stats['found']} job(s) to requeue. Re-run with --apply."
+        )
+
+
 @cli.command("search")
 @click.option(
     "--platform",
     "-P",
     default="linkedin",
-    type=click.Choice(
-        ["linkedin", "indeed", "glassdoor", "ziprecruiter", "dice", "wellfound"]
-    ),
+    type=click.Choice([p.value for p in Platform]),
 )
 @click.option("--query", "-q", required=True, help="Search query.")
 @click.option("--location", "-l", default="", help="Location filter.")

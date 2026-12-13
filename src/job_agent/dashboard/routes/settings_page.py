@@ -18,19 +18,31 @@ from flask import (
 from job_agent.db.session import get_session
 from job_agent.db.repository import CredentialRepository
 from job_agent.db.models import Platform
+from job_agent.notifications import channel_status, send_test_notifications
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.crypto import encrypt
 
 bp = Blueprint("settings_page", __name__)
 
+PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "groq": "Groq",
+    "ollama": "Ollama",
+}
+
 _ENV_PATH = Path(".env")
 _ENV_EXAMPLE_PATH = Path(".env.example")
 
-_AI_PROVIDERS = ["gemini", "groq", "openrouter", "ollama", "anthropic"]
+_AI_PROVIDERS = ["gemini", "groq", "openrouter", "openai", "ollama", "anthropic"]
 
 _PROVIDER_KEY_FIELDS = {
     "gemini": "gemini_api_key",
     "groq": "groq_api_key",
     "openrouter": "openrouter_api_key",
+    "openai": "openai_api_key",
     "anthropic": "anthropic_api_key",
 }
 
@@ -65,13 +77,9 @@ def _write_env_var(key: str, value: str) -> None:
     _ENV_PATH.write_text("".join(new_lines))
 
 
-def _mask_key(key: str) -> str:
-    """Mask an API key, showing only the last 4 characters."""
-    if not key:
-        return ""
-    if len(key) <= 4:
-        return key
-    return "\u2022" * 6 + key[-4:]
+def _secret_status(value: str) -> str:
+    """Report only whether a secret is configured; never any part of its value."""
+    return "configured" if value else ""
 
 
 @bp.route("/")
@@ -84,6 +92,8 @@ def index():
 
         credentials = []
         for platform in Platform:
+            if is_api_platform(platform.value):
+                continue  # API sources need no credentials
             cred = cred_repo.get(platform)
             credentials.append(
                 {
@@ -94,6 +104,20 @@ def index():
                 }
             )
 
+        api_sources = []
+        for platform in Platform:
+            if not is_api_platform(platform.value):
+                continue
+            cfg = getattr(settings.platforms, platform.value)
+            api_sources.append(
+                {
+                    "platform": platform.value,
+                    "enabled": cfg.enabled,
+                    "companies": list(cfg.companies),
+                    "categories": list(cfg.categories),
+                }
+            )
+
         thresholds = {
             "auto_apply": settings.matching.auto_apply_threshold,
             "review": settings.matching.review_threshold,
@@ -101,20 +125,18 @@ def index():
 
         ai_config = {
             "provider": settings.ai_provider,
-            "gemini_key": _mask_key(settings.gemini_api_key),
-            "groq_key": _mask_key(settings.groq_api_key),
-            "openrouter_key": _mask_key(settings.openrouter_api_key),
-            "anthropic_key": _mask_key(settings.anthropic_api_key),
+            "gemini_key": _secret_status(settings.gemini_api_key),
+            "groq_key": _secret_status(settings.groq_api_key),
+            "openrouter_key": _secret_status(settings.openrouter_api_key),
+            "openai_key": _secret_status(settings.openai_api_key),
+            "anthropic_key": _secret_status(settings.anthropic_api_key),
             "providers": _AI_PROVIDERS,
         }
 
         email_config = {
-            "smtp_user": settings.smtp_user,
-            "smtp_user_masked": _mask_key(settings.smtp_user)
-            if settings.smtp_user
-            else "",
+            "smtp_user_set": bool(settings.smtp_user),
             "smtp_password_set": bool(settings.smtp_password),
-            "notification_email": settings.notification_email,
+            "notification_email_set": bool(settings.notification_email),
         }
 
         # List existing profiles
@@ -127,10 +149,13 @@ def index():
         return render_template(
             "settings/index.html",
             credentials=credentials,
+            api_sources=api_sources,
             thresholds=thresholds,
             ai_config=ai_config,
+            provider_labels=PROVIDER_LABELS,
             email_config=email_config,
             profiles=profiles,
+            notification_channels=channel_status(settings),
         )
     finally:
         session.close()
@@ -234,6 +259,7 @@ def update_ai_provider():
         "gemini_api_key": request.form.get("gemini_api_key", "").strip(),
         "groq_api_key": request.form.get("groq_api_key", "").strip(),
         "openrouter_api_key": request.form.get("openrouter_api_key", "").strip(),
+        "openai_api_key": request.form.get("openai_api_key", "").strip(),
         "anthropic_api_key": request.form.get("anthropic_api_key", "").strip(),
     }
 
@@ -283,6 +309,32 @@ def update_email():
         settings.notification_email = notification_email
 
     flash("Email settings updated.", "success")
+    return redirect(url_for("settings_page.index"))
+
+
+@bp.route("/notifications/test", methods=["POST"])
+def send_test_alert():
+    """Send a labelled test alert to each enabled channel."""
+    settings = current_app.config["SETTINGS"]
+    try:
+        results = send_test_notifications(settings)
+    except Exception:
+        results = {}
+        flash("Test alert failed unexpectedly.", "danger")
+        return redirect(url_for("settings_page.index"))
+    if not results:
+        flash("No notification channels are enabled.", "warning")
+    else:
+        parts = []
+        for ch, ok in results.items():
+            parts.append(
+                f"{ch}: "
+                + ("not configured" if ok is None else "ok" if ok else "failed")
+            )
+        all_ok = all(v is True for v in results.values())
+        flash(
+            "Test alert sent. " + "; ".join(parts), "success" if all_ok else "warning"
+        )
     return redirect(url_for("settings_page.index"))
 
 

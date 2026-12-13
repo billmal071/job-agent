@@ -2,50 +2,93 @@
 
 from __future__ import annotations
 
+from markupsafe import escape
 from flask import Blueprint, render_template, current_app, request, jsonify
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import JobRepository
-from job_agent.db.models import JobStatus
-from job_agent.utils.json_helpers import parse_json_list
+from sqlalchemy import select
+
+from job_agent.db.models import Job, JobStatus
+from job_agent.dashboard.routes.feed import STATUS_GROUPS, queue_counts
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
 
 bp = Blueprint("queue", __name__)
 
+QUEUE_PAGE = 100
+
+
+def _queue_page(session, offset: int, limit: int) -> list[Job]:
+    stmt = (
+        select(Job)
+        .where(Job.status.in_(STATUS_GROUPS["queued"]))
+        .order_by(Job.discovered_at.desc(), Job.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(session.scalars(stmt).all())
+
 
 @bp.route("/")
 def index():
-    """Review queue showing queued jobs with match reasoning."""
+    """Queue: the same jobs the feed counts as "Queued" (shared STATUS_GROUPS)."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        job_repo = JobRepository(session)
-        queued_jobs = job_repo.list_queued(limit=100)
-
-        # Enrich with parsed match data
-        queue_items = []
-        for job in queued_jobs:
-            item = {
-                "job": job,
-                "matched_skills": [],
-                "missing_skills": [],
-                "red_flags": [],
-            }
-            if job.match_result:
-                item["matched_skills"] = parse_json_list(
-                    job.match_result.matched_skills
-                )
-                item["missing_skills"] = parse_json_list(
-                    job.match_result.missing_skills
-                )
-                item["red_flags"] = parse_json_list(job.match_result.red_flags)
-            queue_items.append(item)
-
+        counts = queue_counts(session)
+        statuses = STATUS_GROUPS["queued"]
+        ctx = {
+            "f": {"bookmarked": False, "status": "queued"},
+            "visible_statuses": [s.value for s in statuses],
+            "queue_count": counts["queued"],
+            "awaiting_count": counts["awaiting"],
+            "manual_count": counts["manual"],
+            "approved_count": counts["approved"],
+        }
+        # "Show more" appends the next page in place (htmx); ?n=N is the plain
+        # link fallback that re-renders the first N rows.
+        offset = max(0, request.args.get("offset", 0, type=int) or 0)
+        if request.headers.get("HX-Request") and offset:
+            jobs = _queue_page(session, offset, QUEUE_PAGE)
+            shown = offset + len(jobs)
+            return render_template(
+                "queue/_items.html",
+                jobs=jobs,
+                shown_count=shown,
+                next_offset=shown,
+                **ctx,
+            )
+        limit = request.args.get("n", QUEUE_PAGE, type=int) or QUEUE_PAGE
+        limit = max(QUEUE_PAGE, min(limit, 2000))
+        jobs = _queue_page(session, 0, limit)
         return render_template(
             "queue/index.html",
-            queue=queue_items,
-            queue_count=len(queue_items),
+            jobs=jobs,
+            shown_count=len(jobs),
+            next_offset=len(jobs),
+            next_limit=limit + QUEUE_PAGE,
+            **ctx,
+        )
+    finally:
+        session.close()
+
+
+@bp.route("/summary/<part>")
+def summary(part: str):
+    """Queue header pieces (counts line / action buttons), refreshed live."""
+    if part not in ("sub", "actions"):
+        return "", 404
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        counts = queue_counts(session)
+        return render_template(
+            f"queue/_{part}.html",
+            queue_count=counts["queued"],
+            awaiting_count=counts["awaiting"],
+            manual_count=counts["manual"],
+            approved_count=counts["approved"],
         )
     finally:
         session.close()
@@ -57,16 +100,24 @@ def approve(job_id: int):
     session = get_session(current_app.config["SETTINGS"])
     try:
         job_repo = JobRepository(session)
-        job = job_repo.update_status(job_id, JobStatus.APPROVED)
-        session.commit()
-
+        job = job_repo.get_by_id(job_id)
         if job is None:
             return '<div class="alert alert-danger">Job not found</div>', 404
+        if is_api_platform(job.platform.value):
+            return (
+                '<div class="alert alert-warning">API-source jobs have no automated '
+                "applicator. Open the posting and use Mark applied instead.</div>",
+                409,
+            )
+        job_repo.update_status(job_id, JobStatus.APPROVED)
+        session.commit()
 
         return (
             f'<div class="alert alert-success" id="job-row-{job_id}">'
-            f"Approved: {job.title} @ {job.company}"
-            f"</div>"
+            f"Approved: {escape(job.title)} @ {escape(job.company)}"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()
@@ -84,14 +135,26 @@ def approve_all():
         job_repo = JobRepository(session)
         queued_jobs = job_repo.list_queued(limit=1000)
         count = 0
+        skipped_api = 0
         for job in queued_jobs:
+            if is_api_platform(job.platform.value):
+                skipped_api += 1
+                continue
             job_repo.update_status(job.id, JobStatus.APPROVED)
             count += 1
         session.commit()
+        note = (
+            f" ({skipped_api} API job{'s' if skipped_api != 1 else ''} left for "
+            f"manual apply)"
+            if skipped_api
+            else ""
+        )
         return (
             f'<div class="alert alert-success">'
-            f"Approved {count} job{'s' if count != 1 else ''}"
-            f"</div>"
+            f"Approved {count} job{'s' if count != 1 else ''}{note}"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()
@@ -120,16 +183,32 @@ def bulk_action():
         )
         job_repo = JobRepository(session)
         count = 0
-        for jid in job_ids:
-            result = job_repo.update_status(jid, target_status)
-            if result is not None:
-                count += 1
+        skipped_api = 0
+        for raw in job_ids:
+            # Accept ints and digit strings ("42"); ignore anything else.
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, int):
+                jid = raw
+            elif isinstance(raw, str) and raw.strip().isdigit():
+                jid = int(raw.strip())
+            else:
+                continue
+            job = job_repo.get_by_id(jid)
+            if job is None:
+                continue
+            if action == "approve" and is_api_platform(job.platform.value):
+                skipped_api += 1
+                continue
+            job_repo.update_status(jid, target_status)
+            count += 1
         session.commit()
 
         verb = "Approved" if action == "approve" else "Rejected"
-        return jsonify(
-            ok=True, message=f"{verb} {count} job{'s' if count != 1 else ''}"
-        )
+        message = f"{verb} {count} job{'s' if count != 1 else ''}"
+        if skipped_api:
+            message += f" ({skipped_api} API job{'s' if skipped_api != 1 else ''} need a manual apply)"
+        return jsonify(ok=True, message=message, skipped_api=skipped_api)
     except Exception as e:
         session.rollback()
         log.warning("bulk_action_failed", error=str(e))
@@ -152,8 +231,10 @@ def reject(job_id: int):
 
         return (
             f'<div class="alert alert-warning" id="job-row-{job_id}">'
-            f"Rejected: {job.title} @ {job.company}"
-            f"</div>"
+            f"Rejected: {escape(job.title)} @ {escape(job.company)}"
+            f"</div>",
+            200,
+            {"HX-Trigger": "feedstats"},
         )
     except Exception as e:
         session.rollback()

@@ -11,21 +11,190 @@
   }
   if (navBtn) navBtn.addEventListener('click', function () { setNav(!document.body.classList.contains('nav-open')); });
   if (scrim) scrim.addEventListener('click', function () { setNav(false); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.body.classList.contains('nav-open')) {
+      setNav(false);
+      if (navBtn) navBtn.focus();
+    }
+  });
+
+  // ---- Mobile filters toggle ----
+  var fToggle = document.getElementById('filters-toggle');
+  if (fToggle) fToggle.addEventListener('click', function () {
+    var f = document.getElementById('filters');
+    var open = f.classList.toggle('open');
+    fToggle.setAttribute('aria-expanded', String(open));
+  });
+
+  // ---- "+N more" tag expanders: a toggle, so keyboard focus stays put ----
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-more]');
+    if (!b) return;
+    var open = b.getAttribute('aria-expanded') !== 'true';
+    if (!b.dataset.more) b.dataset.more = b.textContent;
+    b.parentElement.querySelectorAll('.is-extra').forEach(function (t) { t.hidden = !open; });
+    b.setAttribute('aria-expanded', String(open));
+    b.textContent = open ? 'Show fewer' : b.dataset.more;
+  });
 
   // ---- Toasts ----
-  function toast(message, kind) {
+  var MAX_TOASTS = 3;
+  function toast(message, kind, undo) {
     var box = document.getElementById('toasts');
     if (!box) return;
+    var key = (kind || 'success') + '|' + message;
+    var live = Array.prototype.filter.call(box.children, function (t) { return !t.classList.contains('out'); });
+    // Same message already showing: keep that one and extend it (unless it carries Undo).
+    for (var i = 0; i < live.length; i++) {
+      if (live[i].dataset.key === key && !undo && !live[i].querySelector('.toast-undo')) {
+        if (live[i].__bump) live[i].__bump();
+        return;
+      }
+    }
+    // Never more than MAX_TOASTS visible: drop the oldest to make room.
+    while (live.length >= MAX_TOASTS) {
+      var old = live.shift();
+      if (old.__dismiss) old.__dismiss(); else old.remove();
+    }
     var el = document.createElement('div');
+    el.dataset.key = key;
     el.className = 'toast toast-' + (kind || 'success');
-    el.textContent = message;
+    var txt = document.createElement('span');
+    txt.textContent = message;
+    el.appendChild(txt);
+    var ttl = 3500;
+    var timer = null;
+    function dismiss() { clearTimeout(timer); el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
+    el.__dismiss = dismiss;
+    el.__bump = function () { clearTimeout(timer); timer = setTimeout(dismiss, ttl); };
+    if (undo && undo.url && window.htmx) {
+      ttl = 8000;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = 'Undo';
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        clearTimeout(timer);
+        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
+          .then(function () {
+            var f = document.getElementById('filters');
+            if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
+            htmx.trigger(document.body, 'feedstats');
+            dismiss();
+          }, function () {
+            btn.disabled = false;
+            timer = setTimeout(dismiss, ttl);
+          });
+      });
+      el.appendChild(btn);
+    }
     box.appendChild(el);
-    setTimeout(function () { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }, 3500);
+    timer = setTimeout(dismiss, ttl);
   }
   document.body.addEventListener('toast', function (e) {
     var d = e.detail || {};
-    if (d.message) toast(d.message, d.kind);
+    if (d.message) toast(d.message, d.kind, d.undo);
   });
+
+  // ---- Global request error handling ----
+  // htmx 1.x never swaps 4xx/5xx and is silent about them, so report failures here.
+  var lastToast = { msg: '', at: 0 };
+  function toastOnce(msg, kind) {
+    var now = Date.now();
+    if (lastToast.msg === msg && now - lastToast.at < 6000) return;  // polling must not spam
+    lastToast = { msg: msg, at: now };
+    toast(msg, kind || 'danger');
+  }
+  function serverMessage(xhr) {
+    var text = '';
+    try {
+      var doc = new DOMParser().parseFromString(xhr.responseText || '', 'text/html');
+      text = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (_) {}
+    if (text.length > 240) text = text.slice(0, 240) + '\u2026';
+    return text;
+  }
+  function pathOf(detail) { return (detail.pathInfo && detail.pathInfo.requestPath) || ''; }
+  function isStatusPoll(detail) { return /\/actions\/status\//.test(pathOf(detail)); }
+  var pollFails = 0;
+
+  document.body.addEventListener('htmx:beforeSwap', function (e) {
+    var d = e.detail, xhr = d.xhr;
+    if (!xhr || xhr.status < 400) return;
+    var tgt = d.target;
+    // A lost task id (404/410) or a refused action: swap the server's message into the
+    // status area (which also ends polling, since the replacement has no hx-trigger).
+    if (isStatusPoll(d) && (xhr.status === 404 || xhr.status === 410)) {
+      d.shouldSwap = true; d.isError = false;
+      toastOnce('That run was lost (the dashboard restarted or the task expired). Check Runs for the outcome.', 'warning');
+    } else if (tgt && tgt.id === 'action-status' && xhr.status < 500 && /id="action-status"/.test(xhr.responseText || '')) {
+      d.shouldSwap = true; d.isError = false;
+      toastOnce(serverMessage(xhr) || ('Request failed (' + xhr.status + ')'), 'danger');
+    }
+  });
+  document.body.addEventListener('htmx:responseError', function (e) {
+    var xhr = e.detail.xhr;
+    if (!xhr) return;
+    // Routes that already sent a toast via HX-Trigger have said what went wrong.
+    if ((xhr.getResponseHeader('HX-Trigger') || '').indexOf('"toast"') >= 0) return;
+    toastOnce(serverMessage(xhr) || ('Request failed (' + xhr.status + ')'), 'danger');
+  });
+  document.body.addEventListener('htmx:sendError', function (e) {
+    if (isStatusPoll(e.detail)) {
+      // Dashboard unreachable while polling a run: stop after a few misses.
+      if (++pollFails >= 5) {
+        var el = e.detail.elt;
+        if (el && el.isConnected) {
+          el.outerHTML = '<div id="action-status" class="run-status"><div class="alert alert-warning">Lost contact with the dashboard. Reload the page to check on the run.</div></div>';
+        }
+        pollFails = 0;
+      }
+    }
+    toastOnce('Cannot reach the dashboard. Is it still running?', 'danger');
+  });
+  document.body.addEventListener('htmx:afterRequest', function (e) {
+    if (e.detail.successful && isStatusPoll(e.detail)) pollFails = 0;
+  });
+
+  // ---- Filter controls <-> URL ----
+  var FILTER_DEFAULTS = { q: '', status: 'review', sort: 'score', min_score: '0' };
+  // Keep the pushed URL clean: leave out parameters that are just the defaults.
+  document.body.addEventListener('htmx:configRequest', function (e) {
+    var el = e.detail.elt;
+    if (!el || el.id !== 'filters') return;
+    Object.keys(FILTER_DEFAULTS).forEach(function (k) {
+      if (e.detail.parameters[k] === FILTER_DEFAULTS[k]) delete e.detail.parameters[k];
+    });
+  });
+  function setSelect(id, value, label) {
+    var sel = document.getElementById(id);
+    if (!sel) return;
+    if (!Array.prototype.some.call(sel.options, function (o) { return o.value === value; })) {
+      var o = document.createElement('option');
+      o.value = value; o.textContent = label || value;
+      sel.appendChild(o);
+    }
+    sel.value = value;
+  }
+  // Back/forward restores the page body but not control state: re-sync from the URL.
+  function syncFiltersFromUrl() {
+    var form = document.getElementById('filters');
+    if (!form) return;
+    var sp = new URLSearchParams(location.search);
+    var q = document.getElementById('f-q');
+    if (q) q.value = sp.get('q') || '';
+    setSelect('f-status', sp.get('status') || FILTER_DEFAULTS.status);
+    setSelect('f-sort', sp.get('sort') || FILTER_DEFAULTS.sort);
+    var ms = sp.get('min_score') || FILTER_DEFAULTS.min_score;
+    setSelect('f-score', ms, ms + '% and up');
+    var plats = sp.getAll('platform');
+    form.querySelectorAll('input[name="platform"]').forEach(function (cb) { cb.checked = plats.indexOf(cb.value) >= 0; });
+    var bm = form.querySelector('input[name="bookmarked"]');
+    if (bm) bm.checked = sp.get('bookmarked') === '1';
+  }
+  window.addEventListener('popstate', syncFiltersFromUrl);
+  document.body.addEventListener('htmx:historyRestore', syncFiltersFromUrl);
 
   // ---- Drawer ----
   var drawer = document.getElementById('drawer');
@@ -50,12 +219,47 @@
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
     if (dScrim) dScrim.classList.remove('open');
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    if (lastFocus && lastFocus.isConnected && lastFocus.focus) {
+      lastFocus.focus();
+    } else {
+      // The opener is gone (card removed/re-rendered): land on the selected card.
+      var back = document.querySelector('.job-card.active') || document.querySelector('.job-card');
+      if (back) back.focus({ preventScroll: true });
+    }
   }
+  // Modal behaviour: keep Tab (and stray focus) inside the open drawer.
+  function drawerFocusables() {
+    return Array.prototype.slice.call(drawer.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(function (el) { return el.offsetParent !== null || el === document.activeElement; });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab' || !drawer || !drawer.classList.contains('open')) return;
+    var list = drawerFocusables();
+    if (!list.length) { e.preventDefault(); drawer.focus(); return; }
+    var first = list[0], last = list[list.length - 1], a = document.activeElement;
+    if (!drawer.contains(a)) { e.preventDefault(); first.focus(); return; }
+    if (e.shiftKey && (a === first || a === drawer)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && a === last) { e.preventDefault(); first.focus(); }
+  });
+  document.addEventListener('focusin', function (e) {
+    if (!drawer || !drawer.classList.contains('open')) return;
+    var t = e.target;
+    if (drawer.contains(t) || (t.closest && t.closest('#toasts'))) return;
+    drawer.focus();
+  });
   if (drawer) {
     document.getElementById('drawer-close').addEventListener('click', closeDrawer);
     dScrim.addEventListener('click', closeDrawer);
-    document.body.addEventListener('htmx:beforeRequest', function (e) {
+    // API-source jobs have no auto-applicator: open the posting for a manual apply.
+  // Must happen synchronously in the click handler to avoid popup blockers.
+  document.body.addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('[data-open-url]');
+    if (!btn || btn.disabled || !btn.dataset.openUrl) return;
+    window.open(btn.dataset.openUrl, '_blank', 'noopener,noreferrer');
+  });
+
+  document.body.addEventListener('htmx:beforeRequest', function (e) {
       if (e.detail.target && e.detail.target.id === 'drawer-body') {
         drawerReq = e.detail.elt;
         drawerSeq++;
@@ -81,38 +285,76 @@
   // ---- Optimistic apply/skip ----
   function cardFor(id) { return document.querySelector('.job-card[data-job-id="' + id + '"]'); }
 
+  // Swap a card for its fresh server rendering (status tag, buttons), keeping selection.
+  function currentStatusFilter() {
+    var st = new URLSearchParams(location.search).get('status');
+    if (st) return st;
+    return location.pathname.indexOf('/queue') === 0 ? 'queued' : 'review';
+  }
+  function refreshCard(card) {
+    var id = card.dataset.jobId;
+    var qs = '?status=' + encodeURIComponent(currentStatusFilter());
+    if (card.dataset.savedView) qs += '&bookmarked=1';
+    return fetch('/feed/' + id + '/card' + qs, { headers: { 'HX-Request': 'true' } })
+      .then(function (r) { if (!r.ok) throw new Error('card ' + r.status); return r.text(); })
+      .then(function (html) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = html.trim();
+        var fresh = tpl.content.firstElementChild;
+        if (!fresh || !card.isConnected) return;
+        var wasActive = card.classList.contains('active');
+        var hadFocus = card.contains(document.activeElement);
+        card.replaceWith(fresh);
+        if (window.htmx) htmx.process(fresh);
+        if (wasActive) { fresh.classList.add('active'); if (hadFocus) fresh.focus({ preventScroll: true }); }
+      })
+      .catch(function () {
+        // Fall back to a full list refresh.
+        var f = document.getElementById('filters');
+        if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
+      });
+  }
+
   document.body.addEventListener('htmx:beforeRequest', function (e) {
     var btn = e.detail.elt;
     if (!btn || !btn.dataset || !btn.dataset.jobAction) return;
     var card = cardFor(btn.dataset.jobId);
     if (card) card.classList.add('leaving');
-    closeDrawer();
+    // Actions taken inside the drawer keep it open (it re-renders with the new state).
+    if (!(btn.closest && btn.closest('#drawer'))) closeDrawer();
   });
+  function refreshDrawer(id) {
+    if (!drawer || !drawer.classList.contains('open')) return;
+    var body = document.getElementById('drawer-body');
+    var gen = drawerGen;
+    fetch('/feed/' + id + '/panel', { headers: { 'HX-Request': 'true' } })
+      .then(function (r) { if (!r.ok) throw new Error('panel ' + r.status); return r.text(); })
+      .then(function (html) {
+        if (gen !== drawerGen || !drawer.classList.contains('open')) return;
+        var cur = body.querySelector('[data-job-id]');
+        if (cur && cur.dataset.jobId !== String(id)) return;  // moved on to another job
+        body.innerHTML = html;
+        if (window.htmx) htmx.process(body);
+        drawer.focus();
+      })
+      .catch(function () {});
+  }
   document.body.addEventListener('htmx:afterRequest', function (e) {
     var btn = e.detail.elt;
     if (!btn || !btn.dataset || !btn.dataset.jobAction) return;
+    var inDrawer = !!(btn.closest && btn.closest('#drawer'));
+    if (inDrawer && e.detail.successful) refreshDrawer(btn.dataset.jobId);
     var card = cardFor(btn.dataset.jobId);
     if (!card) return;
     if (e.detail.successful) {
       var action = btn.dataset.jobAction;
-      var keep = action === 'apply' ? card.dataset.keepApply === '1' : card.dataset.keepSkip === '1';
+      var keep = action === 'apply' ? card.dataset.keepApply === '1'
+        : action === 'mark-applied' ? card.dataset.keepApplied === '1'
+        : card.dataset.keepSkip === '1';
       if (keep) {
-        // New status still matches the active filter: update in place.
-        var newStatus = action === 'apply' ? 'approved' : 'skipped';
+        // New status still matches the active filter: re-render the card from the server.
         card.classList.remove('leaving');
-        var tag = card.querySelector('.tag-status');
-        if (!tag) {
-          tag = document.createElement('span');
-          tag.className = 'tag tag-status';
-          var meta = card.querySelector('.job-meta');
-          if (meta) meta.insertBefore(tag, meta.querySelector('time'));
-        }
-        tag.textContent = newStatus;
-        card.dataset.canApply = '0';
-        card.dataset.canSkip = '0';
-        var ab = card.querySelector('.act-apply'), sb = card.querySelector('.act-skip');
-        if (ab) ab.disabled = true;
-        if (sb) sb.disabled = true;
+        refreshCard(card);
         return;
       }
       var next = card.nextElementSibling;
@@ -135,9 +377,8 @@
         var f409 = document.getElementById('filters');
         if (f409) htmx.trigger(f409, 'feedrefresh');
         htmx.trigger(document.body, 'feedstats');
-      } else {
-        toast('Action failed. Try again.', 'danger');
       }
+      // Other failures (4xx/5xx/network) are reported by the global error handlers below.
     }
   });
 
@@ -182,20 +423,41 @@
     }
   });
 
+  // ---- Roving tabindex: a chip group is one Tab stop, arrow keys move within it ----
+  function initRoving(group) {
+    var items = Array.prototype.slice.call(group.querySelectorAll('input[type="checkbox"]'));
+    if (!items.length) return;
+    function setTab(cur) { items.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
+    setTab(items.filter(function (i) { return i.checked; })[0] || items[0]);
+    group.addEventListener('focusin', function (e) { if (items.indexOf(e.target) >= 0) setTab(e.target); });
+    group.addEventListener('keydown', function (e) {
+      var i = items.indexOf(e.target);
+      if (i < 0) return;
+      var n = items.length, next = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = items[(i + 1) % n];
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = items[(i - 1 + n) % n];
+      else if (e.key === 'Home') next = items[0];
+      else if (e.key === 'End') next = items[n - 1];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+  }
+  document.querySelectorAll('[data-roving]').forEach(initRoving);
+
   // ---- Keyboard navigation ----
   function cards() { return Array.prototype.slice.call(document.querySelectorAll('.job-card:not(.leaving)')); }
-  function setActive(card) {
+  function setActive(card, noFocus) {
     cards().forEach(function (c) { c.classList.remove('active'); });
     if (!card) return;
     card.classList.add('active');
-    card.focus({ preventScroll: true });
+    if (!noFocus) card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   // Move selection; if the drawer is open, reload it so it matches the target of a/s.
   function moveActive(card) {
     if (!card) return;
     var changed = !card.classList.contains('active');
-    setActive(card);
+    // With the drawer open, focus stays inside it (it is modal).
+    setActive(card, drawer && drawer.classList.contains('open'));
     if (changed && drawer && drawer.classList.contains('open') && window.htmx) {
       htmx.ajax('GET', '/feed/' + card.dataset.jobId + '/panel', { target: '#drawer-body', swap: 'innerHTML' });
     }
@@ -226,8 +488,9 @@
     switch (e.key) {
       case 'j': e.preventDefault(); moveActive(list[Math.min(idx + 1, list.length - 1)]); break;
       case 'k': e.preventDefault(); moveActive(list[Math.max(idx - 1, 0)]); break;
-      case 'a': if (active && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
-      case 's': if (active && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
+      case 'a': if (active && active.querySelector('.act-apply') && !active.querySelector('.act-apply').disabled) { e.preventDefault(); active.querySelector('.act-apply').click(); } break;
+      case 's': if (active && active.querySelector('.act-skip') && !active.querySelector('.act-skip').disabled) { e.preventDefault(); active.querySelector('.act-skip').click(); } break;
+      case 'b': if (active && active.querySelector('.save-btn')) { e.preventDefault(); active.querySelector('.save-btn').click(); } break;
       case 'o': if (active && active.dataset.url) { e.preventDefault(); window.open(active.dataset.url, '_blank', 'noopener'); } break;
       case 'Enter':
         if (active && tag !== 'button' && tag !== 'a') { e.preventDefault(); active.querySelector('.job-title').click(); }

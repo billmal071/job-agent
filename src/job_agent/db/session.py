@@ -48,6 +48,7 @@ def init_db(settings: Settings | None = None) -> None:
     engine = get_engine(settings)
     Base.metadata.create_all(engine)
     _migrate(engine)
+    _backfill_dedupe_keys(engine)
 
 
 def _migrate(engine) -> None:
@@ -57,6 +58,12 @@ def _migrate(engine) -> None:
     migrations = [
         ("jobs", "bookmarked", "BOOLEAN DEFAULT 0"),
         ("jobs", "duplicate_of_id", "INTEGER REFERENCES jobs(id)"),
+        ("jobs", "match_attempts", "INTEGER DEFAULT 0"),
+        ("jobs", "last_match_attempt_at", "DATETIME"),
+        ("jobs", "region", "VARCHAR(255) DEFAULT ''"),
+        ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
+        ("jobs", "dedupe_key", "VARCHAR(600)"),
+        ("match_results", "content_hash", "VARCHAR(64)"),
     ]
 
     with engine.connect() as conn:
@@ -71,6 +78,28 @@ def _migrate(engine) -> None:
             except sqlalchemy.exc.OperationalError:
                 # Column already exists
                 conn.rollback()
+
+
+def _backfill_dedupe_keys(engine) -> None:
+    """Compute dedupe_key for jobs stored before the column existed."""
+    import sqlalchemy
+
+    from job_agent.utils.job_text import dedupe_key
+
+    with engine.begin() as conn:
+        rows = conn.execute(
+            sqlalchemy.text(
+                "SELECT id, title, company, location FROM jobs WHERE dedupe_key IS NULL"
+            )
+        ).all()
+        for job_id, title, company, location in rows:
+            conn.execute(
+                sqlalchemy.text("UPDATE jobs SET dedupe_key = :k WHERE id = :i"),
+                {
+                    "k": dedupe_key(title or "", company or "", location or ""),
+                    "i": job_id,
+                },
+            )
 
 
 def reset_engine() -> None:

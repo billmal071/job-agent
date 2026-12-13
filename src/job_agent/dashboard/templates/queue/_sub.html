@@ -1,0 +1,1 @@
+{{ queue_count }} in your queue{% if awaiting_count %}: {{ awaiting_count }} awaiting your review{% endif %}{% if manual_count %}{{ ',' if awaiting_count else ':' }} {{ manual_count }} to apply by hand (API sources){% endif %}{% if approved_count %}{{ ',' if (awaiting_count or manual_count) else ':' }} {{ approved_count }} approved and ready to apply{% endif %}.

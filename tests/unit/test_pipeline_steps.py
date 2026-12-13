@@ -70,6 +70,7 @@ class TestMatchJob:
         mock_score.role_fit = "strong"
         mock_score.red_flags = "[]"
         mock_matcher.match.return_value = mock_score
+        mock_matcher.content_hash.return_value = "hash-1"
 
         profile = {"name": "Backend Engineer"}
 

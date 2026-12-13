@@ -30,6 +30,13 @@ class Platform(PyEnum):
     ZIPRECRUITER = "ziprecruiter"
     DICE = "dice"
     WELLFOUND = "wellfound"
+    GREENHOUSE = "greenhouse"
+    LEVER = "lever"
+    ASHBY = "ashby"
+    REMOTIVE = "remotive"
+    ARBEITNOW = "arbeitnow"
+    REMOTEOK = "remoteok"
+    WEWORKREMOTELY = "weworkremotely"
 
 
 class JobStatus(PyEnum):
@@ -87,6 +94,14 @@ class Job(Base):
     salary: Mapped[str | None] = mapped_column(String(255), nullable=True)
     easy_apply: Mapped[bool] = mapped_column(Boolean, default=False)
     remote: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Region restriction of a remote role ("Asia", "US, Canada"); "" = none.
+    region: Mapped[str] = mapped_column(String(255), default="", nullable=True)
+    # Why the pipeline skipped this job without an AI score (shown in the feed).
+    skip_reason: Mapped[str] = mapped_column(String(255), default="", nullable=True)
+    # company + normalised title + normalised location (see utils.job_text).
+    dedupe_key: Mapped[str | None] = mapped_column(
+        String(600), nullable=True, default=None, index=True
+    )
     status: Mapped[JobStatus] = mapped_column(
         Enum(JobStatus), default=JobStatus.DISCOVERED
     )
@@ -94,6 +109,10 @@ class Job(Base):
     profile_name: Mapped[str] = mapped_column(String(255), default="")
     duplicate_of_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("jobs.id"), nullable=True, default=None
+    )
+    match_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=True)
+    last_match_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None
     )
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -122,6 +141,9 @@ class MatchResult(Base):
     missing_skills: Mapped[str] = mapped_column(Text, default="")  # JSON list
     role_fit: Mapped[str] = mapped_column(Text, default="")
     red_flags: Mapped[str] = mapped_column(Text, default="")  # JSON list
+    # sha256 of the match prompt (job text + profile + template); an unchanged
+    # job is never rescored.
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
     job: Mapped[Job] = relationship(back_populates="match_result")

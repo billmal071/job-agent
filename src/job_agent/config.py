@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,7 +23,40 @@ class MatchingConfig(BaseModel):
     auto_apply_threshold: float = 0.80
     review_threshold: float = 0.70
     model: str = ""
+    # Global AI budget per run, shared across all platforms (see default.yaml)
     max_ai_calls_per_run: int = 20
+    # Gemini thinking effort for matching: off | low | medium | high | default
+    # ("default" leaves the model's dynamic thinking untouched). Ignored by
+    # other providers.
+    thinking_effort: str = "low"
+
+
+class DiscoveryConfig(BaseModel):
+    """Cheap filters applied before an AI call is spent."""
+
+    # Drop near-duplicate postings (company + normalised title + location),
+    # within a run, across platforms and against stored jobs.
+    dedupe: bool = True
+    # Skip Staff+/Principal/Director/VP roles far above profile
+    # search.experience_level (needs that profile field).
+    seniority_filter: bool = True
+    # A title is skipped when its level rank >= profile rank + margin
+    # (entry/junior 0, mid 1, senior 2, lead 3; staff 4, principal 5,
+    # director 6, vp 7, c-level 8). Margin 3: mid skips Staff+, senior skips
+    # Principal+.
+    seniority_margin: int = 3
+    # Skip region-restricted roles (e.g. "US only", "Asia only") when the
+    # profile's search.country / search.work_authorization is not eligible.
+    region_filter: bool = True
+    # Skip when the job text mentions none of the profile's skills.
+    skill_prefilter: bool = True
+    # Descriptions shorter than this are too thin for the skill pre-filter.
+    min_description_chars: int = 200
+    # Also skip (without AI) jobs whose description is missing/too short.
+    skip_short_descriptions: bool = False
+    # Wall-clock cap for loading one keyless API source's feed (sources are
+    # fetched concurrently; a slow one is dropped, the others carry on).
+    source_timeout_seconds: int = 90
 
 
 class ResumeConfig(BaseModel):
@@ -45,6 +78,10 @@ class PlatformConfig(BaseModel):
     max_connections_per_day: int = 0
     use_camoufox: bool | None = None
     use_cdp: bool | None = None
+    # API-only sources: company board slugs (Greenhouse/Lever/Ashby)
+    companies: list[str] = Field(default_factory=list)
+    # API-only sources: feed categories (We Work Remotely)
+    categories: list[str] = Field(default_factory=list)
 
 
 class PlatformsConfig(BaseModel):
@@ -87,6 +124,42 @@ class PlatformsConfig(BaseModel):
         max_applications_per_day=20,
         session_duration_minutes=45,
         cooldown_minutes=25,
+    )
+    greenhouse: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=30,
+        cooldown_minutes=30,
+    )
+    lever: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=30,
+        cooldown_minutes=30,
+    )
+    ashby: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=30,
+        cooldown_minutes=30,
+    )
+    remotive: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=2,
+        cooldown_minutes=30,
+    )
+    arbeitnow: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=20,
+        cooldown_minutes=30,
+    )
+    remoteok: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=1,
+        cooldown_minutes=30,
+    )
+    weworkremotely: PlatformConfig = PlatformConfig(
+        enabled=False,
+        max_requests_per_minute=2,
+        cooldown_minutes=30,
+        categories=["remote-programming-jobs"],
     )
 
 
@@ -142,20 +215,39 @@ class DashboardConfig(BaseModel):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="JOB_AGENT_",
+        populate_by_name=True,
         env_nested_delimiter="__",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # AI provider: anthropic, gemini, groq, openrouter, ollama
+    # AI provider: anthropic, gemini, groq, openrouter, openai, ollama
     ai_provider: str = "gemini"
 
     # API keys from environment (set the one for your chosen provider)
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
+    # Gemini model id (also used for the Groq fallback). Google retires model
+    # ids regularly; override with JOB_AGENT_GEMINI_MODEL when needed.
+    gemini_model: str = "gemini-flash-latest"
+    # Providers tried, in order, when the primary fails or rejects its key
+    # (401/403). Only those with credentials are used; add "ollama" to include
+    # a local model (no key needed) or "anthropic".
+    ai_fallback_providers: list[str] = Field(
+        default_factory=lambda: ["gemini", "openai", "openrouter"]
+    )
     groq_api_key: str = ""
     openrouter_api_key: str = ""
+    # OpenAI: JOB_AGENT_OPENAI_API_KEY or the standard OPENAI_API_KEY.
+    # The prefixed key wins; empty values never shadow a non-empty one.
+    openai_api_key: str = ""
+    openai_api_key_std: str = Field(default="", validation_alias="OPENAI_API_KEY")
+    # NOT validated against a real OpenAI key: confirm this id exists for your
+    # account (GET /v1/models) and override with JOB_AGENT_OPENAI_MODEL.
+    openai_model: str = "gpt-6-luna"
+    # Override for Azure/proxy/compatible gateways (must expose /chat/completions).
+    openai_base_url: str = "https://api.openai.com/v1"
 
     flask_secret_key: str = "change-me"
     database_url: str = ""
@@ -190,6 +282,7 @@ class Settings(BaseSettings):
     agent: AgentConfig = AgentConfig()
     matching: MatchingConfig = MatchingConfig()
     resume: ResumeConfig = ResumeConfig()
+    discovery: DiscoveryConfig = DiscoveryConfig()
     platforms: PlatformsConfig = PlatformsConfig()
     browser: BrowserConfig = BrowserConfig()
     notifications: NotificationsConfig = NotificationsConfig()
@@ -205,6 +298,12 @@ class Settings(BaseSettings):
         path = Path.home() / ".job-agent"
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @model_validator(mode="after")
+    def _fallback_openai_key(self) -> "Settings":
+        if not self.openai_api_key and self.openai_api_key_std:
+            self.openai_api_key = self.openai_api_key_std
+        return self
 
     @property
     def db_path(self) -> str:

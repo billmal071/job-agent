@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import math
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, nullcontext
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.browser.manager import BrowserManager
-from job_agent.config import Settings, load_profile
+from job_agent.config import DiscoveryConfig, Settings, load_profile
 from job_agent.db.models import (
     ApplicationStatus,
     Job,
     JobStatus,
+    MatchResult,
     Platform,
 )
 from job_agent.db.repository import (
@@ -21,20 +29,104 @@ from job_agent.db.repository import (
     MatchResultRepository,
 )
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
+from job_agent.orchestrator.prefilter import prefilter_posting
 from job_agent.orchestrator.pipeline_steps import (
+    skip_job,
     apply_to_job,
     build_candidate_summary,
     decide_job,
     generate_cold_email_draft,
     get_matched_skills_for_job,
     match_job,
+    cached_match,
 )
+from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
 from job_agent.platforms.linkedin.driver import LinkedInDriver
 from job_agent.utils.crypto import decrypt
+from job_agent.utils.job_text import dedupe_key, detect_regions
 from job_agent.utils.logging import bind_contextvars, get_logger
 
 log = get_logger(__name__)
+
+
+_API_PLATFORM_ENUMS = [p for p in Platform if is_api_platform(p.value)]
+
+
+class AIBudget:
+    """Per-run AI call budget shared by every platform.
+
+    Fairness: each platform may use at most its equal share of what is left
+    (``ceil(remaining / platforms_left)``), so one busy source cannot starve
+    the others; whatever a platform leaves unused rolls over to later ones.
+    """
+
+    def __init__(self, total: int):
+        self.total = max(0, int(total))
+        self.used = 0
+        # Set when the AI circuit breaker trips; later platforms skip AI.
+        self.tripped = False
+        # Consecutive failed AI calls across platforms (reset by a success).
+        self.fail_streak = 0
+
+    @property
+    def remaining(self) -> int:
+        return 0 if self.tripped else max(0, self.total - self.used)
+
+    def share(self, platforms_left: int) -> int:
+        return math.ceil(self.remaining / max(1, platforms_left))
+
+    def charge(self, n: int) -> None:
+        self.used += max(0, n)
+
+
+def run_outcome(stats: dict) -> tuple[str, str]:
+    """Classify a finished run: ("completed" | "failed", message).
+
+    Every AI call failing means the run did nothing useful: FAILED. Partial
+    failures stay COMPLETED but carry "Completed with N errors".
+    """
+    errors = int(stats.get("errors", 0))
+    attempts = int(stats.get("ai_attempts", 0))
+    trips = int(stats.get("circuit_breaker_trips", 0))
+    notes = [n for n in (stats.get("notes") or []) if n]
+    note = (
+        "; AI circuit breaker tripped, remaining jobs left unscored for retry"
+        if trips
+        else ""
+    )
+    note += "".join(f"; {n}" for n in notes)
+    if attempts > 0 and errors >= attempts:
+        return (
+            "failed",
+            f"AI provider unavailable: {errors}/{attempts} calls failed{note}",
+        )
+    if errors > 0 or trips:
+        plural = "error" if errors == 1 else "errors"
+        return "completed", f"Completed with {errors} {plural}{note}"
+    if notes:
+        plural = "warning" if len(notes) == 1 else "warnings"
+        return "completed", f"Completed with {len(notes)} {plural}{note}"
+    return "completed", ""
+
+
+def _job_extras(posting: JobPosting) -> dict:
+    """Derived Job columns: region restriction and dedupe key."""
+    region = getattr(posting, "region", "") or ", ".join(
+        detect_regions(posting.location)
+    )
+    return {
+        "region": region,
+        "dedupe_key": dedupe_key(posting.title, posting.company, posting.location),
+    }
+
+
+def _open_browser(platform_name: str, settings: Settings):
+    """Browser context for a platform; API-only sources need no browser."""
+    if is_api_platform(platform_name):
+        return nullcontext(None)
+    return BrowserManager(settings, **_resolve_browser_opts(platform_name, settings))
 
 
 def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
@@ -50,7 +142,7 @@ def _resolve_browser_opts(platform_name: str, settings: Settings) -> dict:
 
 
 def get_platform_driver(
-    platform_name: str, settings: Settings, browser_manager: BrowserManager
+    platform_name: str, settings: Settings, browser_manager: BrowserManager | None
 ) -> PlatformDriver:
     """Factory for platform drivers."""
     from job_agent.platforms.indeed.driver import IndeedDriver
@@ -59,7 +151,26 @@ def get_platform_driver(
     from job_agent.platforms.dice.driver import DiceDriver
     from job_agent.platforms.wellfound.driver import WellfoundDriver
 
+    from job_agent.platforms.api.aggregators import (
+        ArbeitnowSource,
+        RemoteOKSource,
+        RemotiveSource,
+        WeWorkRemotelySource,
+    )
+    from job_agent.platforms.api.boards import (
+        AshbySource,
+        GreenhouseSource,
+        LeverSource,
+    )
+
     drivers = {
+        "greenhouse": lambda: GreenhouseSource(settings),
+        "lever": lambda: LeverSource(settings),
+        "ashby": lambda: AshbySource(settings),
+        "remotive": lambda: RemotiveSource(settings),
+        "arbeitnow": lambda: ArbeitnowSource(settings),
+        "remoteok": lambda: RemoteOKSource(settings),
+        "weworkremotely": lambda: WeWorkRemotelySource(settings),
         "linkedin": lambda: LinkedInDriver(settings, browser_manager),
         "indeed": lambda: IndeedDriver(settings, browser_manager),
         "glassdoor": lambda: GlassdoorDriver(settings, browser_manager),
@@ -73,6 +184,57 @@ def get_platform_driver(
     return factory()
 
 
+def prefetch_api_sources(
+    settings: Settings, platforms: list[str]
+) -> tuple[dict[str, PlatformDriver], dict[str, str]]:
+    """Load every keyless API source's feed concurrently.
+
+    Each source has its own host and rate limiter, so they run in parallel
+    with failure isolation and a per-source wall-clock timeout
+    (``discovery.source_timeout_seconds``). Returns ``(ready_drivers, errors)``;
+    the drivers hold the loaded feed so later keyword searches are local.
+    """
+    names = [p for p in platforms if is_api_platform(p)]
+    if not names:
+        return {}, {}
+    timeout = settings.discovery.source_timeout_seconds
+    drivers: dict[str, PlatformDriver] = {}
+    errors: dict[str, str] = {}
+    pool = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="feed")
+    futures = {}
+    try:
+        for name in names:
+            try:
+                drivers[name] = get_platform_driver(name, settings, None)
+            except Exception as e:
+                errors[name] = f"{type(e).__name__}: {e}"[:200]
+                continue
+            fetch = getattr(drivers[name], "prefetch", None)
+            if fetch is not None:
+                futures[pool.submit(fetch)] = name
+        done, pending = wait(futures, timeout=timeout)
+        for fut in done:
+            name = futures[fut]
+            try:
+                n = fut.result()
+                log.info("feed_prefetched", platform=name, postings=n)
+            except Exception as e:
+                errors[name] = f"{type(e).__name__}: {e}"[:200]
+        for fut in pending:
+            errors[futures[fut]] = f"timed out after {timeout}s"
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for name in errors:
+        driver = drivers.pop(name, None)
+        if driver is not None:
+            try:
+                driver.close()
+            except Exception:  # pragma: no cover - best effort
+                pass
+        log.warning("feed_prefetch_failed", platform=name, error=errors[name])
+    return drivers, errors
+
+
 def _login_driver(
     driver: PlatformDriver,
     platform_name: str,
@@ -81,6 +243,9 @@ def _login_driver(
     profile: dict,
 ) -> bool:
     """Login the driver using stored credentials. Returns False if no credentials found."""
+    if is_api_platform(platform_name):
+        driver.login("", "")
+        return True
     cred = CredentialRepository(session).get(Platform(platform_name))
     if not cred:
         log.warning("no_credentials", platform=platform_name)
@@ -95,11 +260,36 @@ def _discover_postings(
     driver: PlatformDriver,
     search: dict,
     job_repo: JobRepository,
+    platform: Platform | None = None,
+    db_retry_limit: int = 0,
+    discovery: DiscoveryConfig | None = None,
+    seen_keys: set[str] | None = None,
+    counters: dict | None = None,
 ) -> list[tuple[JobPosting, bool]]:
-    """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail)."""
+    """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail).
+
+    When ``platform`` and ``db_retry_limit`` are given, unscored DISCOVERED jobs
+    stored for that platform (e.g. reset by ``requeue-match-errors``) are also
+    retried even if they no longer appear in the current search results.
+
+    With ``discovery.dedupe`` (default) near-duplicate postings (company +
+    normalised title + location) are dropped: within this call, against
+    ``seen_keys`` (shared across platforms by the caller) and against stored
+    jobs. Drops are tallied in ``counters["duplicates"]``.
+    """
+    dedupe = (discovery or DiscoveryConfig()).dedupe
+    if seen_keys is None:
+        seen_keys = set()
+    if counters is None:
+        counters = {}
     results: list[tuple[JobPosting, bool]] = []
+    retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
     consecutive_search_failures = 0
+    # API sources return a stable list; fetch deeper so already-stored jobs do
+    # not hide new ones beyond the first page. New postings are still capped
+    # at 25 per query below.
+    fetch_limit = 500 if is_api_platform(driver.platform.value) else 25
 
     for kw in search.get("keywords", []):
         if consecutive_search_failures >= 3:
@@ -112,7 +302,7 @@ def _discover_postings(
                     location=loc,
                     remote=search.get("remote_preference", "") == "remote_only",
                     experience_level=search.get("experience_level", ""),
-                    limit=25,
+                    limit=fetch_limit,
                 )
                 consecutive_search_failures = 0
             except Exception as e:
@@ -125,16 +315,107 @@ def _discover_postings(
                 )
                 continue
 
+            new_this_query = 0
             for posting in postings:
                 key = (posting.external_id, posting.platform)
-                if key in seen_ids or job_repo.exists(
-                    posting.external_id, posting.platform
-                ):
+                if key in seen_ids:
                     continue
+                existing = job_repo.get_by_external_id(
+                    posting.external_id, posting.platform
+                )
+                # Jobs left unscored (AI error / quota) are retried
+                if existing is not None:
+                    if not (
+                        existing.status == JobStatus.DISCOVERED
+                        and existing.match_result is None
+                    ):
+                        continue
+                    if _in_retry_cooldown(existing):
+                        continue
+                    # Matching uses the posting, so restore the stored text.
+                    if not posting.description and existing.description:
+                        posting.description = existing.description
+                    retries.append((existing.match_attempts or 0, posting))
+                    seen_ids.add(key)
+                    seen_keys.add(
+                        dedupe_key(posting.title, posting.company, posting.location)
+                    )
+                    continue
+                if new_this_query >= 25:
+                    continue
+                if dedupe:
+                    dkey = dedupe_key(posting.title, posting.company, posting.location)
+                    if dkey in seen_keys or job_repo.find_by_dedupe_key(
+                        dkey, exclude=(posting.external_id, posting.platform)
+                    ):
+                        counters["duplicates"] = counters.get("duplicates", 0) + 1
+                        seen_ids.add(key)
+                        log.info(
+                            "duplicate_posting_skipped",
+                            title=posting.title,
+                            company=posting.company,
+                        )
+                        continue
+                    seen_keys.add(dkey)
+                new_this_query += 1
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
 
+    if platform is not None and db_retry_limit > 0:
+        stored = job_repo.session.scalars(
+            select(Job)
+            .outerjoin(MatchResult, MatchResult.job_id == Job.id)
+            .where(
+                Job.platform == platform,
+                Job.status == JobStatus.DISCOVERED,
+                MatchResult.id.is_(None),
+            )
+            .order_by(Job.match_attempts, Job.discovered_at)
+        ).all()
+        db_added = 0
+        for j in stored:
+            if db_added >= db_retry_limit:
+                break
+            if (j.external_id, j.platform) in seen_ids or _in_retry_cooldown(j):
+                continue
+            if not (j.description or j.url):
+                continue
+            retries.append(
+                (
+                    j.match_attempts or 0,
+                    JobPosting(
+                        external_id=j.external_id,
+                        platform=j.platform,
+                        title=j.title,
+                        company=j.company,
+                        location=j.location or "",
+                        description=j.description or "",
+                        url=j.url or "",
+                        salary=j.salary,
+                        easy_apply=bool(j.easy_apply),
+                        remote=bool(j.remote),
+                    ),
+                )
+            )
+            seen_ids.add((j.external_id, j.platform))
+            db_added += 1
+
+    # Fresh jobs first; persistently failing retries go last (fewest attempts first)
+    retries.sort(key=lambda r: r[0])
+    results.extend((p, not p.description) for _, p in retries)
     return results
+
+
+def _in_retry_cooldown(job: Job) -> bool:
+    """True if a job's last failed match was too recent (exponential backoff)."""
+    attempts = job.match_attempts or 0
+    last = job.last_match_attempt_at
+    if attempts <= 0 or last is None:
+        return False
+    if last.tzinfo is not None:
+        last = last.astimezone(timezone.utc).replace(tzinfo=None)
+    backoff = timedelta(hours=min(24, 2 ** (attempts - 1)))
+    return datetime.now(timezone.utc).replace(tzinfo=None) - last < backoff
 
 
 def _process_approved_queue(
@@ -149,6 +430,7 @@ def _process_approved_queue(
     candidate_summary: str,
     profile: dict,
     stats: dict,
+    alerts: AlertCollector | None = None,
 ) -> None:
     """Process all APPROVED jobs grouped by platform, each with its own browser."""
     if not approved_jobs:
@@ -162,14 +444,17 @@ def _process_approved_queue(
 
     for plat, jobs in by_platform.items():
         bind_contextvars(platform=plat)
+        if is_api_platform(plat):
+            log.info("api_source_manual_apply_skipped", count=len(jobs))
+            stats["skipped"] += len(jobs)
+            continue
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
             log.warning("no_credentials_for_approved")
             continue
 
-        browser_opts = _resolve_browser_opts(plat, settings)
         try:
-            with BrowserManager(settings, **browser_opts) as browser:
+            with _open_browser(plat, settings) as browser:
                 driver = get_platform_driver(plat, settings, browser)
                 driver.login(cred.username, decrypt(cred.encrypted_password))
                 if hasattr(driver, "set_ai_context"):
@@ -177,6 +462,7 @@ def _process_approved_queue(
 
                 for job in jobs:
                     bind_contextvars(job_id=job.id)
+                    pending: tuple[str, str] | None = None
                     if settings.agent.dry_run:
                         log.info("dry_run_approved", title=job.title)
                         job.status = JobStatus.APPLIED
@@ -209,6 +495,7 @@ def _process_approved_queue(
                             candidate_summary=candidate_summary,
                             matched_skills=matched_skills,
                         )
+                        pending = ("auto_applied" if success else "failed", "")
                         if success:
                             stats["applied"] += 1
                             log.info(
@@ -242,6 +529,7 @@ def _process_approved_queue(
                             error=str(e),
                         )
                         job.status = JobStatus.APPLY_FAILED
+                        pending = ("failed", type(e).__name__)
                         app_repo.create_or_update(
                             job_id=job.id,
                             resume_path="",
@@ -251,6 +539,8 @@ def _process_approved_queue(
                         )
 
                     session.commit()
+                    if alerts is not None and pending:
+                        alerts.add_job(pending[0], job, error=pending[1])
 
                 driver.close()
         except Exception as e:
@@ -269,17 +559,20 @@ def discover_jobs(
     job_repo = JobRepository(session)
 
     try:
-        browser_opts = _resolve_browser_opts(platform_name, settings)
-        with BrowserManager(settings, **browser_opts) as browser:
+        with _open_browser(platform_name, settings) as browser, ExitStack() as stack:
             driver = get_platform_driver(platform_name, settings, browser)
+            stack.callback(driver.close)
 
-            cred = CredentialRepository(session).get(Platform(platform_name))
-            if not cred:
-                raise RuntimeError(
-                    f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
-                )
+            if is_api_platform(platform_name):
+                driver.login("", "")
+            else:
+                cred = CredentialRepository(session).get(Platform(platform_name))
+                if not cred:
+                    raise RuntimeError(
+                        f"No credentials for {platform_name}. Run: job-agent add-credential {platform_name}"
+                    )
 
-            driver.login(cred.username, decrypt(cred.encrypted_password))
+                driver.login(cred.username, decrypt(cred.encrypted_password))
 
             # Search
             postings = driver.search_jobs(query=query, location=location, limit=limit)
@@ -289,8 +582,14 @@ def discover_jobs(
             for posting in postings:
                 if not job_repo.exists(posting.external_id, posting.platform):
                     # Check cross-platform duplicate
-                    duplicate_of = job_repo.find_cross_platform_duplicate(
-                        posting.title, posting.company, posting.platform
+                    extras = _job_extras(posting)
+                    duplicate_of = (
+                        job_repo.find_by_dedupe_key(
+                            extras["dedupe_key"],
+                            exclude=(posting.external_id, posting.platform),
+                        )
+                        if settings.discovery.dedupe
+                        else None
                     )
                     job = job_repo.create(
                         external_id=posting.external_id,
@@ -304,6 +603,7 @@ def discover_jobs(
                         easy_apply=posting.easy_apply,
                         remote=posting.remote,
                         duplicate_of_id=duplicate_of.id if duplicate_of else None,
+                        **extras,
                     )
                     if duplicate_of:
                         job.status = JobStatus.REJECTED
@@ -318,7 +618,6 @@ def discover_jobs(
                         log.info("job_discovered", title=job.title, company=job.company)
 
             session.commit()
-            driver.close()
 
         log.info("discovery_complete", total=len(postings), new=len(stored))
         return stored
@@ -337,53 +636,169 @@ def run_pipeline(
     platform_name: str | None = None,
     *,
     discover_only: bool = False,
+    on_progress=None,
 ) -> dict[str, int]:
-    """Run the full discover → match → decide → apply pipeline."""
+    """Run the full discover → match → decide → apply pipeline.
+
+    ``on_progress`` (optional) receives ``{"phase": str, "platforms": {name: text},
+    "warnings": [str]}`` snapshots so a UI can show per-platform status.
+    """
     profile = load_profile(profile_path)
     search = profile.get("search", {})
-    stats = {"discovered": 0, "matched": 0, "applied": 0, "queued": 0, "skipped": 0}
+    stats = {
+        "discovered": 0,
+        "matched": 0,
+        "applied": 0,
+        "queued": 0,
+        "skipped": 0,
+        "errors": 0,
+        # AI match calls attempted / circuit-breaker trips / near-duplicates
+        # dropped; used to classify the run (see run_outcome).
+        "ai_attempts": 0,
+        "circuit_breaker_trips": 0,
+        "duplicates": 0,
+        # Non-fatal problems (unavailable sources/providers) shown on the run.
+        "notes": [],
+    }
+    budget = AIBudget(settings.matching.max_ai_calls_per_run)
+    seen_keys: set[str] = set()
+    dup_counters: dict = {}
 
     platforms_to_run = []
     if platform_name:
         platforms_to_run = [platform_name]
     else:
-        for p in [
-            "linkedin",
-            "indeed",
-            "glassdoor",
-            "ziprecruiter",
-            "dice",
-            "wellfound",
-        ]:
+        for p in [pl.value for pl in Platform]:
             cfg = getattr(settings.platforms, p)
             if cfg.enabled:
                 platforms_to_run.append(p)
+
+    plat_status: dict[str, str] = {p: "waiting" for p in platforms_to_run}
+    warnings: list[str] = []
+
+    def emit(plat: str | None = None, text: str | None = None) -> None:
+        if plat is not None and text is not None:
+            plat_status[plat] = text
+        if on_progress is None:
+            return
+        try:
+            on_progress(
+                {
+                    "phase": f"{plat}: {text}" if plat else "",
+                    "platforms": dict(plat_status),
+                    "warnings": list(warnings),
+                }
+            )
+        except Exception:  # progress reporting must never break the run
+            log.debug("progress_callback_failed")
+
+    emit()
 
     session = get_session(settings)
     job_repo = JobRepository(session)
     match_repo = MatchResultRepository(session)
     app_repo = ApplicationRepository(session)
     ai_client = AIClient(settings)
-    matcher = JobMatcher(ai_client)
+    matcher = JobMatcher(
+        ai_client, settings.matching.thinking_effort, settings.discovery
+    )
     resume_tailor = ResumeTailor(ai_client, settings)
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     candidate_summary = build_candidate_summary(profile)
+    alerts = AlertCollector(settings)
 
+    prefetched, prefetch_errors = {}, {}
     try:
-        for plat in platforms_to_run:
-            browser_opts = _resolve_browser_opts(plat, settings)
-            with BrowserManager(settings, **browser_opts) as browser:
+        # Keyless sources load their feeds concurrently up front.
+        if any(is_api_platform(p) for p in platforms_to_run):
+            for p in platforms_to_run:
+                if is_api_platform(p):
+                    emit(p, "loading feed")
+            prefetched, prefetch_errors = prefetch_api_sources(
+                settings, platforms_to_run
+            )
+        # Work list: one sweep over the platforms, then (appended below) a
+        # catch-up sweep for platforms that ran out of their budget share
+        # while other platforms left budget unused.
+        work: list[tuple[str, int, bool]] = [
+            (p, len(platforms_to_run) - i, False)
+            for i, p in enumerate(platforms_to_run)
+        ]
+        quota_hit: list[str] = []
+        first_sweep = len(work)
+        work_idx = 0
+        extended = False
+        while True:
+            if work_idx == first_sweep and not extended:
+                extended = True
+                if quota_hit and budget.remaining > 0:
+                    # Budget left over while some platforms were capped: score
+                    # their unscored jobs with it instead of leaving it idle.
+                    work.extend(
+                        (p, len(quota_hit) - i, True) for i, p in enumerate(quota_hit)
+                    )
+            if work_idx >= len(work):
+                break
+            plat, plats_left, catchup = work[work_idx]
+            work_idx += 1
+            if plat in prefetch_errors and not catchup:
+                msg = f"{plat}: feed unavailable ({prefetch_errors[plat]})"
+                warnings.append(msg)
+                stats["notes"].append(msg)
+                emit(plat, f"skipped ({prefetch_errors[plat]})")
+                continue
+            emit(plat, "starting browser")
+            with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
-                driver = get_platform_driver(plat, settings, browser)
+                notice = getattr(browser, "fallback_notice", "")
+                if notice and notice not in warnings:
+                    warnings.append(notice)
+                    emit(plat, "starting browser")
+                driver = prefetched.pop(plat, None) or get_platform_driver(
+                    plat, settings, browser
+                )
+                stack.callback(driver.close)
 
+                emit(plat, "logging in")
                 if not _login_driver(driver, plat, session, ai_client, profile):
+                    emit(plat, "skipped (no credentials)")
                     continue
 
                 # Discover postings
-                postings_with_flags = _discover_postings(driver, search, job_repo)
+                emit(
+                    plat,
+                    "catching up on unscored jobs" if catchup else "searching for jobs",
+                )
+                # This platform's slice of the shared per-run AI budget.
+                match_cap = budget.share(plats_left)
+                postings_with_flags = _discover_postings(
+                    driver,
+                    # Catch-up: stored unscored jobs only, no fresh search.
+                    {"keywords": [], "locations": [""]} if catchup else search,
+                    job_repo,
+                    platform=Platform(plat),
+                    db_retry_limit=match_cap,
+                    discovery=settings.discovery,
+                    seen_keys=seen_keys,
+                    counters=dup_counters,
+                )
+                stats["duplicates"] = dup_counters.get("duplicates", 0)
+                total_found = len(postings_with_flags)
+                summary_fn = getattr(driver, "discovery_summary", None)
+                if total_found == 0 and callable(summary_fn):
+                    why = summary_fn()
+                    if why and "outside the location filter" in why:
+                        # Not a bug: preferences excluded everything. Say so.
+                        locs = ", ".join(x for x in search.get("locations", []) if x)
+                        msg = f"{plat}: 0 matched ({why}; locations: {locs or 'any'})"
+                        log.info("discovery_zero_after_filters", platform=plat, why=why)
+                        warnings.append(msg)
+                        stats["notes"].append(msg)
+                emit(plat, f"found {total_found} new")
+                done_count = 0
 
-                match_cap = settings.matching.max_ai_calls_per_run
-                match_calls_at_start = ai_client.call_count
+                match_attempts_run = 0
+                ai_calls_start = ai_client.call_count
 
                 for posting, needs_detail in postings_with_flags:
                     if needs_detail:
@@ -397,48 +812,131 @@ def run_pipeline(
                                 error=str(e),
                             )
 
-                    job = job_repo.create(
-                        external_id=posting.external_id,
-                        platform=posting.platform,
-                        title=posting.title,
-                        company=posting.company,
-                        location=posting.location,
-                        description=posting.description,
-                        url=posting.url,
-                        salary=posting.salary,
-                        easy_apply=posting.easy_apply,
-                        remote=posting.remote,
-                        profile_name=profile.get("name", ""),
+                    job = job_repo.get_by_external_id(
+                        posting.external_id, posting.platform
                     )
+                    if job is not None:
+                        # Another run may have scored/claimed this job since
+                        # discovery; re-read and skip if no longer pending.
+                        session.refresh(job)
+                        if (
+                            job.match_result is not None
+                            or job.status != JobStatus.DISCOVERED
+                        ):
+                            continue
+                    if job is None:
+                        job = job_repo.create(
+                            external_id=posting.external_id,
+                            platform=posting.platform,
+                            title=posting.title,
+                            company=posting.company,
+                            location=posting.location,
+                            description=posting.description,
+                            url=posting.url,
+                            salary=posting.salary,
+                            easy_apply=posting.easy_apply,
+                            remote=posting.remote,
+                            profile_name=profile.get("name", ""),
+                            **_job_extras(posting),
+                        )
+                    else:
+                        if posting.description and not job.description:
+                            job.description = posting.description
+                        elif not posting.description and job.description:
+                            posting.description = job.description
+                        if getattr(job, "dedupe_key", "") is None:
+                            job.dedupe_key = _job_extras(posting)["dedupe_key"]
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
-                    # Check if AI match budget is exhausted
-                    if ai_client.call_count - match_calls_at_start >= match_cap:
-                        log.info(
-                            "match_quota_reached",
-                            limit=match_cap,
-                            remaining_jobs=len(postings_with_flags)
-                            - stats["discovered"],
-                        )
-                        job.status = JobStatus.DISCOVERED
+                    # Cheap rules first: seniority/region, then exclusions,
+                    # title and skill checks. No AI call or budget is spent.
+                    skip = prefilter_posting(posting, profile, settings.discovery)
+                    reason = skip.reason if skip else ""
+                    if skip is None:
+                        pre = matcher.prefilter(posting, profile)
+                        reason = pre.reasoning if pre else ""
+                    if reason:
+                        skip_job(job, reason)
+                        stats["skipped"] += 1
                         session.commit()
                         continue
 
-                    # Match
-                    score = match_job(
+                    # An identical job (same prompt hash) is never rescored.
+                    score = cached_match(
                         job=job,
                         posting=posting,
                         matcher=matcher,
                         match_repo=match_repo,
                         profile=profile,
                     )
-                    stats["matched"] += 1
+                    if score is not None:
+                        stats["matched"] += 1
+                        stats["cache_hits"] = stats.get("cache_hits", 0) + 1
+                    else:
+                        # Check if AI match budget is exhausted
+                        # Failed match attempts never bump call_count; other AI calls
+                        # (resume, cover letter) do, so budget on whichever is larger.
+                        ai_used = max(
+                            match_attempts_run, ai_client.call_count - ai_calls_start
+                        )
+                        if ai_used >= match_cap:
+                            log.info(
+                                "match_quota_reached",
+                                limit=match_cap,
+                                remaining_jobs=len(postings_with_flags)
+                                - stats["discovered"],
+                            )
+                            job.status = JobStatus.DISCOVERED
+                            session.commit()
+                            if plat not in quota_hit and not catchup:
+                                quota_hit.append(plat)
+                            continue
+
+                        # Match (failed attempts count toward the cap)
+                        match_attempts_run += 1
+                        stats["ai_attempts"] += 1
+                        score = match_job(
+                            job=job,
+                            posting=posting,
+                            matcher=matcher,
+                            match_repo=match_repo,
+                            profile=profile,
+                        )
+                        if score.error:
+                            # Leave unscored/DISCOVERED; retried later with backoff.
+                            stats["errors"] += 1
+                            job.match_attempts = (job.match_attempts or 0) + 1
+                            job.last_match_attempt_at = datetime.now(
+                                timezone.utc
+                            ).replace(tzinfo=None)
+                            session.commit()
+                            budget.fail_streak += 1
+                            if budget.fail_streak >= 3:
+                                log.error(
+                                    "match_circuit_breaker_open",
+                                    failures=budget.fail_streak,
+                                )
+                                stats["circuit_breaker_trips"] += 1
+                                budget.tripped = True
+                                warnings.append(
+                                    f"{plat}: AI circuit breaker tripped "
+                                    f"({budget.fail_streak} consecutive failures)"
+                                )
+                                break
+                            continue
+                        stats["matched"] += 1
+                        budget.fail_streak = 0
 
                     # Decide
+                    pending: tuple[str, str] | None = None
                     decision = decide_job(job, score, settings)
-                    if discover_only and decision == "auto_apply":
+                    if decision == "auto_apply" and (
+                        discover_only or is_api_platform(plat)
+                    ):
+                        # API sources cannot auto-apply; send to manual review.
                         decision = "queue"
+                        job.status = JobStatus.QUEUED
 
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
@@ -453,6 +951,10 @@ def run_pipeline(
                                     app_repo=app_repo,
                                     candidate_summary=candidate_summary,
                                     matched_skills=matched_skills,
+                                )
+                                pending = (
+                                    "auto_applied" if success else "failed",
+                                    "",
                                 )
                                 if success:
                                     stats["applied"] += 1
@@ -473,6 +975,7 @@ def run_pipeline(
                                     error=str(e),
                                 )
                                 job.status = JobStatus.APPLY_FAILED
+                                pending = ("failed", type(e).__name__)
                                 app_repo.create_or_update(
                                     job_id=job.id,
                                     resume_path="",
@@ -484,19 +987,35 @@ def run_pipeline(
                             stats["applied"] += 1  # dry run counts
                     elif decision == "queue":
                         stats["queued"] += 1
+                        pending = ("queued", "")
                     else:
                         stats["skipped"] += 1
 
                     session.commit()
+                    if pending:
+                        alerts.add_job(
+                            pending[0], job, score=score.score, error=pending[1]
+                        )
+                    done_count += 1
+                    emit(plat, f"matching {done_count}/{total_found}")
 
-                driver.close()
+                # Charge what this platform really used against the shared budget.
+                budget.charge(
+                    max(match_attempts_run, ai_client.call_count - ai_calls_start)
+                )
+                emit(plat, f"done ({total_found} new)")
 
         # Process approved jobs from the review queue (skip in discover-only mode)
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
         else:
-            approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+            approved_jobs = job_repo.list_by_status(
+                JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            )
             if approved_jobs:
+                approved_plats = {j.platform.value for j in approved_jobs}
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "applying approved jobs")
                 _process_approved_queue(
                     approved_jobs=approved_jobs,
                     settings=settings,
@@ -508,8 +1027,18 @@ def run_pipeline(
                     candidate_summary=candidate_summary,
                     profile=profile,
                     stats=stats,
+                    alerts=alerts,
                 )
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "done")
 
+        for prov, reason in (getattr(ai_client, "unavailable", None) or {}).items():
+            stats["notes"].append(
+                f"AI provider {prov} unavailable for this run ({reason})"
+            )
+        status, message = run_outcome(stats)
+        if status == "failed":
+            alerts.add_run_failure("AI provider unavailable", message)
         log.info("pipeline_complete", **stats)
         return stats
 
@@ -518,6 +1047,10 @@ def run_pipeline(
         log.error("pipeline_failed", error=str(e))
         raise
     finally:
+        for leftover in prefetched.values():
+            leftover.close()
+        # Alerts are sent after all commits; flush never raises.
+        alerts.flush()
         session.close()
 
 
@@ -533,9 +1066,12 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     profile = load_profile(profile_path) if profile_path else {}
     candidate_summary = build_candidate_summary(profile)
+    alerts = AlertCollector(settings)
 
     try:
-        approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
+        approved_jobs = job_repo.list_by_status(
+            JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+        )
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats
@@ -549,14 +1085,17 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
         for plat, jobs in by_platform.items():
             bind_contextvars(platform=plat)
+            if is_api_platform(plat):
+                log.info("api_source_manual_apply_skipped", count=len(jobs))
+                stats["skipped"] += len(jobs)
+                continue
             cred = CredentialRepository(session).get(Platform(plat))
             if not cred:
                 log.warning("no_credentials_for_approved", platform=plat)
                 continue
 
-            browser_opts = _resolve_browser_opts(plat, settings)
             try:
-                with BrowserManager(settings, **browser_opts) as browser:
+                with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
                     driver.login(cred.username, decrypt(cred.encrypted_password))
 
@@ -565,6 +1104,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
                     for job in jobs:
                         bind_contextvars(job_id=job.id)
+                        pending: tuple[str, str] | None = None
                         try:
                             posting = JobPosting(
                                 external_id=job.external_id,
@@ -589,6 +1129,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 candidate_summary=candidate_summary,
                                 matched_skills=matched_skills,
                             )
+                            pending = ("auto_applied" if success else "failed", "")
                             if success:
                                 stats["applied"] += 1
                                 log.info(
@@ -624,9 +1165,12 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             job.status = JobStatus.APPLY_FAILED
+                            pending = ("failed", type(e).__name__)
                             stats["failed"] += 1
 
                         session.commit()
+                        if pending:
+                            alerts.add_job(pending[0], job, error=pending[1])
 
                     driver.close()
             except Exception as e:
@@ -640,4 +1184,5 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         log.error("apply_approved_failed", error=str(e))
         raise
     finally:
+        alerts.flush()
         session.close()

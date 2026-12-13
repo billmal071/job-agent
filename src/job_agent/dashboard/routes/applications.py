@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from job_agent.utils.logging import get_logger
 log = get_logger(__name__)
 
 bp = Blueprint("applications", __name__)
+
+PER_PAGE = 50
 
 
 @bp.route("/")
@@ -34,13 +37,27 @@ def index():
             except ValueError:
                 pass
 
-        applications = app_repo.list_all(status=status)
+        status_counts = app_repo.count_by_status()
+        total_all = sum(status_counts.values())
+        total = status_counts.get(status.value, 0) if status else total_all
+        total_pages = max(1, math.ceil(total / PER_PAGE))
+        page = min(max(1, request.args.get("page", 1, type=int) or 1), total_pages)
+        applications = app_repo.list_all(
+            status=status, limit=PER_PAGE, offset=(page - 1) * PER_PAGE
+        )
 
         return render_template(
             "applications/index.html",
             applications=applications,
             statuses=ApplicationStatus,
-            current_status=status_filter or "",
+            current_status=status.value if status else "",
+            status_counts=status_counts,
+            total=total,
+            total_all=total_all,
+            page=page,
+            total_pages=total_pages,
+            first_shown=(page - 1) * PER_PAGE + 1 if total else 0,
+            last_shown=(page - 1) * PER_PAGE + len(applications),
         )
     finally:
         session.close()
@@ -52,7 +69,7 @@ def export():
     session = get_session(current_app.config["SETTINGS"])
     try:
         app_repo = ApplicationRepository(session)
-        applications = app_repo.list_all(limit=10000)
+        applications = app_repo.list_all(limit=1_000_000)
 
         output = io.StringIO()
         writer = csv.writer(output)

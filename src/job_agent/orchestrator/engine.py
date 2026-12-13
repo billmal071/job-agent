@@ -10,7 +10,7 @@ from job_agent.config import Settings
 from job_agent.db.models import RunStatus
 from job_agent.db.repository import AgentRunRepository
 from job_agent.db.session import get_session
-from job_agent.orchestrator.pipeline import run_pipeline
+from job_agent.orchestrator.pipeline import run_outcome, run_pipeline
 from job_agent.utils.logging import bind_contextvars, clear_contextvars, get_logger
 
 log = get_logger(__name__)
@@ -29,6 +29,7 @@ class OrchestratorEngine:
         *,
         skip_activity_check: bool = False,
         discover_only: bool = False,
+        on_progress=None,
     ) -> dict[str, int]:
         """Run the pipeline once."""
         session = get_session(self.settings)
@@ -68,12 +69,18 @@ class OrchestratorEngine:
                     }
 
             stats = run_pipeline(
-                self.settings, profile_path, platform, discover_only=discover_only
+                self.settings,
+                profile_path,
+                platform,
+                discover_only=discover_only,
+                on_progress=on_progress,
             )
 
+            outcome, message = run_outcome(stats)
             run_repo.finish(
                 agent_run.id,
-                RunStatus.COMPLETED,
+                RunStatus.FAILED if outcome == "failed" else RunStatus.COMPLETED,
+                error_message=message,
                 jobs_discovered=stats["discovered"],
                 jobs_matched=stats["matched"],
                 jobs_applied=stats["applied"],
@@ -95,7 +102,13 @@ class OrchestratorEngine:
             clear_contextvars()
             session.close()
 
-    def start(self, profile_path: str, platform: str | None = None) -> None:
+    def start(
+        self,
+        profile_path: str,
+        platform: str | None = None,
+        *,
+        discover_only: bool = False,
+    ) -> None:
         """Start the scheduled pipeline."""
         log.info(
             "scheduler_starting",
@@ -109,6 +122,7 @@ class OrchestratorEngine:
             "interval",
             minutes=self.settings.agent.schedule_interval,
             args=[profile_path, platform],
+            kwargs={"discover_only": discover_only},
             id="pipeline",
             next_run_time=datetime.now(timezone.utc),  # Run immediately first
         )

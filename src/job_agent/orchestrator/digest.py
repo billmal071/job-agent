@@ -26,10 +26,13 @@ def generate_digest(settings: Settings, days: int = 7) -> dict:
         total_jobs = sum(status_counts.values())
 
         applications = app_repo.list_all(limit=10000)
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        # SQLite hands back naive UTC datetimes; compare like with like.
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
 
         recent_apps = [
-            a for a in applications if a.created_at and a.created_at >= cutoff
+            a
+            for a in applications
+            if a.created_at and a.created_at.replace(tzinfo=None) >= cutoff
         ]
 
         submitted = sum(

@@ -89,7 +89,8 @@ def test_prefilter_no_skill_overlap_skips_ai():
     matcher = JobMatcher(mock_ai)
     posting = _make_posting(
         title="Software Developer",
-        description="Looking for a Salesforce admin with Apex and SOQL experience.",
+        description="Looking for a Salesforce admin with Apex and SOQL experience. "
+        * 6,
     )
     profile = _make_profile(
         search={"keywords": ["Software Developer"]},
@@ -141,3 +142,44 @@ def test_match_calls_ai():
 
     assert result.score == 0.85
     assert mock_ai.complete.called
+
+
+_LONG = "We build distributed services for payments and ledgers. " * 8
+
+
+def test_skill_check_uses_title_and_tags_and_whole_words():
+    from job_agent.config import DiscoveryConfig
+
+    m = JobMatcher(MagicMock(), discovery=DiscoveryConfig())
+    profile = _make_profile(search={"keywords": ["Backend Engineer"]})
+    # skill only in the title
+    p = _make_posting(title="Python Backend Engineer", description=_LONG)
+    assert m.prefilter(p, profile) is None
+    # skill only in tags
+    p = _make_posting(title="Backend Engineer", description=_LONG)
+    p.extra = {"tags": ["python"]}
+    assert m.prefilter(p, profile) is None
+    # plural tolerant: "SQL" matches "SQLs", but not "NoSQL"
+    p = _make_posting(title="Backend Engineer", description=_LONG + " We love SQLs.")
+    assert m.prefilter(p, profile) is None
+    p = _make_posting(title="Backend Engineer", description=_LONG + " We use NoSQL.")
+    skipped = m.prefilter(p, profile)
+    assert skipped is not None and skipped.prefiltered
+    assert skipped.reasoning.startswith("Skipped:")
+    assert "0.0" not in skipped.reasoning
+
+
+def test_short_description_is_not_judged_on_skills():
+    from job_agent.config import DiscoveryConfig
+
+    profile = _make_profile(search={"keywords": ["Software Developer"]})
+    p = _make_posting(title="Software Developer", description="Great team.")
+    assert JobMatcher(MagicMock()).prefilter(p, profile) is None  # goes to the AI
+    strict = JobMatcher(
+        MagicMock(), discovery=DiscoveryConfig(skip_short_descriptions=True)
+    )
+    skipped = strict.prefilter(p, profile)
+    assert skipped.reasoning == "Skipped: description too short or missing"
+    off = JobMatcher(MagicMock(), discovery=DiscoveryConfig(skill_prefilter=False))
+    p = _make_posting(title="Software Developer", description=_LONG)
+    assert off.prefilter(p, profile) is None

@@ -148,7 +148,10 @@ def test_bulk_approve_selected_jobs():
     with app.test_client() as client:
         resp = client.post(
             "/queue/bulk-action",
-            json={"action": "approve", "job_ids": job_ids[:2]},
+            json={
+                "action": "approve",
+                "job_ids": [job_ids[0], str(job_ids[1]), True, "x"],
+            },
         )
         data = resp.get_json()
         assert resp.status_code == 200
@@ -248,3 +251,26 @@ def test_bulk_action_invalid_action():
         assert resp.status_code == 400
 
     reset_engine()
+
+
+@pytest.mark.parametrize(
+    ("path", "ctype"),
+    [
+        ("/favicon.ico", "image/x-icon"),
+        ("/static/favicon.svg", "image/svg+xml"),
+        ("/static/favicon-32.png", "image/png"),
+        ("/static/apple-touch-icon.png", "image/png"),
+    ],
+)
+def test_favicon_assets(test_client, path, ctype):
+    response = test_client.get(path)
+    assert response.status_code == 200
+    assert response.content_type.startswith(ctype)
+
+
+def test_base_has_icon_links_and_chip_mark(test_client):
+    html = test_client.get("/").get_data(as_text=True)
+    assert 'rel="icon" type="image/svg+xml"' in html
+    assert 'rel="apple-touch-icon"' in html
+    assert 'name="theme-color"' in html
+    assert "bi bi-cpu" in html
