@@ -384,7 +384,10 @@ def _set_status(
             ok = True
         else:
             # Atomic compare-and-set so we never race the apply worker.
-            ok = repo.transition_status(job_id, status, allowed_from)
+            # Only from the status we just read, so the undo data stays accurate.
+            ok = repo.transition_status(
+                job_id, status, allowed_from & frozenset({previous})
+            )
         if not ok:
             session.rollback()
             session.refresh(job)

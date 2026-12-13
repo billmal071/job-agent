@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -379,17 +379,21 @@ class AgentRunRepository:
             self.session.flush()
         return run
 
-    def mark_orphaned_running(self) -> int:
-        """Mark RUNNING runs left behind by a killed process as FAILED."""
+    def mark_orphaned_running(self, older_than: timedelta | None = None) -> int:
+        """Mark RUNNING runs left behind by a killed process as FAILED.
+
+        ``older_than`` spares recent runs that another live process may own.
+        """
+        stmt = update(AgentRun).where(AgentRun.status == RunStatus.RUNNING)
+        if older_than is not None:
+            cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - older_than
+            stmt = stmt.where(AgentRun.started_at < cutoff)
         result = self.session.execute(
-            update(AgentRun)
-            .where(AgentRun.status == RunStatus.RUNNING)
-            .values(
+            stmt.values(
                 status=RunStatus.FAILED,
                 finished_at=datetime.now(timezone.utc),
                 error_message="Interrupted: process stopped before the run finished",
-            )
-            .execution_options(synchronize_session=False)
+            ).execution_options(synchronize_session=False)
         )
         self.session.flush()
         return result.rowcount or 0

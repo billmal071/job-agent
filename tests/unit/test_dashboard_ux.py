@@ -161,12 +161,19 @@ def test_orphaned_running_runs_marked_failed(env):
     s.close()
     # create_app runs the same cleanup at startup
     s = get_session(settings)
-    s.add(AgentRun(status=RunStatus.RUNNING))
+    s.add(
+        AgentRun(
+            status=RunStatus.RUNNING,
+            started_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            - timedelta(hours=2),
+        )
+    )
+    s.add(AgentRun(status=RunStatus.RUNNING))  # recent: spared
     s.commit()
     s.close()
     create_app(settings)
     s = get_session(settings)
-    assert s.query(AgentRun).filter(AgentRun.status == RunStatus.RUNNING).count() == 0
+    assert s.query(AgentRun).filter(AgentRun.status == RunStatus.RUNNING).count() == 1
     s.close()
 
 

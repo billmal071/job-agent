@@ -30,7 +30,8 @@
     txt.textContent = message;
     el.appendChild(txt);
     var ttl = 3500;
-    function dismiss() { el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
+    var timer = null;
+    function dismiss() { clearTimeout(timer); el.classList.add('out'); setTimeout(function () { el.remove(); }, 250); }
     if (undo && undo.url && window.htmx) {
       ttl = 8000;
       var btn = document.createElement('button');
@@ -39,17 +40,21 @@
       btn.textContent = 'Undo';
       btn.addEventListener('click', function () {
         btn.disabled = true;
+        clearTimeout(timer);
         htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
           .then(function () {
             var f = document.getElementById('filters');
             if (f) htmx.trigger(f, 'feedrefresh');
+            dismiss();
+          }, function () {
+            btn.disabled = false;
+            timer = setTimeout(dismiss, ttl);
           });
-        dismiss();
       });
       el.appendChild(btn);
     }
     box.appendChild(el);
-    setTimeout(dismiss, ttl);
+    timer = setTimeout(dismiss, ttl);
   }
   document.body.addEventListener('toast', function (e) {
     var d = e.detail || {};

@@ -61,6 +61,12 @@ def apply_approved():
     settings = current_app.config["SETTINGS"]
     profile_path = _resolve_profile_path(request.form.get("profile"), settings)
 
+    if task_runner.is_running("Apply Approved"):
+        return (
+            '<div id="action-status"><div class="alert alert-warning">'
+            "Apply Approved is already running.</div></div>"
+        )
+
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
     task_id = task_runner.run("Apply Approved", _apply_approved, settings, profile_path)

@@ -537,6 +537,9 @@ def run_pipeline(
         else:
             approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
             if approved_jobs:
+                approved_plats = {j.platform.value for j in approved_jobs}
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "applying approved jobs")
                 _process_approved_queue(
                     approved_jobs=approved_jobs,
                     settings=settings,
@@ -549,6 +552,8 @@ def run_pipeline(
                     profile=profile,
                     stats=stats,
                 )
+                for plat_name in approved_plats & set(plat_status):
+                    emit(plat_name, "done")
 
         log.info("pipeline_complete", **stats)
         return stats

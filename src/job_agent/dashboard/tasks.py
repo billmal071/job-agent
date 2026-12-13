@@ -58,6 +58,14 @@ class TaskRunner:
         thread.start()
         return task_id
 
+    def is_running(self, name: str) -> bool:
+        """True if a task with this name is still running."""
+        with self._lock:
+            return any(
+                t.name == name and t.status == TaskStatus.RUNNING
+                for t in self._tasks.values()
+            )
+
     def report(self, data: dict) -> None:
         """Update progress for the task running on the calling thread (no-op elsewhere)."""
         task_id = getattr(_current, "task_id", None)
