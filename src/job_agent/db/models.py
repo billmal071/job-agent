@@ -30,6 +30,13 @@ class Platform(PyEnum):
     ZIPRECRUITER = "ziprecruiter"
     DICE = "dice"
     WELLFOUND = "wellfound"
+    GREENHOUSE = "greenhouse"
+    LEVER = "lever"
+    ASHBY = "ashby"
+    REMOTIVE = "remotive"
+    ARBEITNOW = "arbeitnow"
+    REMOTEOK = "remoteok"
+    WEWORKREMOTELY = "weworkremotely"
 
 
 class JobStatus(PyEnum):

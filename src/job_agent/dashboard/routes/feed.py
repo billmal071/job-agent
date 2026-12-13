@@ -21,6 +21,7 @@ from job_agent.db.models import (
 )
 from job_agent.db.repository import JobRepository
 from job_agent.db.session import get_session
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.json_helpers import parse_json_list
 from job_agent.utils.logging import get_logger
 
@@ -284,6 +285,13 @@ PLATFORM_NAMES = {
     "ziprecruiter": "ZipRecruiter",
     "dice": "Dice",
     "wellfound": "Wellfound",
+    "greenhouse": "Greenhouse",
+    "lever": "Lever",
+    "ashby": "Ashby",
+    "remotive": "Remotive",
+    "arbeitnow": "Arbeitnow",
+    "remoteok": "RemoteOK",
+    "weworkremotely": "We Work Remotely",
 }
 
 
@@ -307,6 +315,9 @@ def _register_helpers(state) -> None:
     state.app.jinja_env.filters["timeago"] = _timeago
     state.app.jinja_env.filters["reltime"] = _reltime
     state.app.jinja_env.filters["score_class"] = _score_class
+    state.app.jinja_env.tests["api_job"] = lambda job: is_api_platform(
+        job.platform.value
+    )
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
@@ -433,7 +444,25 @@ def _set_status(
 
 @bp.route("/feed/<int:job_id>/apply", methods=["POST"])
 def apply(job_id: int):
-    """Approve a job; the apply step picks up approved jobs."""
+    """Approve a job; the apply step picks up approved jobs.
+
+    API-source jobs have no automated applicator, so the UI opens the original
+    posting for a manual apply and the job is kept as QUEUED (never APPROVED,
+    which would strand it).
+    """
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        job = JobRepository(session).get_by_id(job_id)
+        is_api = job is not None and is_api_platform(job.platform.value)
+    finally:
+        session.close()
+    if is_api:
+        return _set_status(
+            job_id,
+            JobStatus.QUEUED,
+            "Opened for manual apply",
+            APPLY_FROM_STATUSES,
+        )
     return _set_status(
         job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
     )
