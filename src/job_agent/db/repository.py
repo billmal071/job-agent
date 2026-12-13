@@ -386,7 +386,9 @@ class AgentRunRepository:
             .where(AgentRun.status == RunStatus.RUNNING)
             .values(
                 status=RunStatus.FAILED,
-                finished_at=datetime.now(timezone.utc),
+                # The real end time is unknown. Using "now" would stretch the run
+                # over however long the process stayed down (months, in practice).
+                finished_at=AgentRun.started_at,
                 error_message="Interrupted: process stopped before the run finished",
             )
             .execution_options(synchronize_session=False)
