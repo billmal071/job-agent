@@ -189,8 +189,9 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
 def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None:
     """Skip stored new jobs that fail the current region/seniority filters.
 
-    Also repairs duplicated "X\\nX" title/company/location text. Jobs you already
-    acted on (queued/applied/skipped/saved) are never touched. Idempotent.
+    Also repairs duplicated "X\\nX" title/company/location text. Filter
+    reapplication excludes jobs you already acted on (queued/applied/skipped/
+    saved); text repair covers every status. Idempotent.
     """
     from job_agent.config import load_profile
     from job_agent.orchestrator.pipeline_steps import (
