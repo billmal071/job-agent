@@ -143,3 +143,58 @@ def test_no_log_line_contains_key():
         root.setLevel(old_level)
     assert lines
     assert all(KEY not in line for line in lines)
+
+
+def _seed_requeue_db(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from job_agent.db.models import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 't.db'}")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    jobs = JobRepository(session)
+    matches = MatchResultRepository(session)
+    specs = [
+        ("bad", JobStatus.SKIPPED, 0.5, ["match_error"]),
+        ("lowscore", JobStatus.SKIPPED, 0.2, []),
+        ("half", JobStatus.SKIPPED, 0.5, []),
+        ("queued", JobStatus.QUEUED, 0.5, ["match_error"]),
+    ]
+    ids = {}
+    for ext, status, score, flags in specs:
+        j = jobs.create(
+            external_id=ext,
+            platform=Platform.LINKEDIN,
+            title=ext,
+            company="Co",
+            url="http://x",
+            status=status,
+        )
+        matches.create(job_id=j.id, score=score, red_flags=flags)
+        ids[ext] = j.id
+    session.commit()
+    return session, ids
+
+
+def test_requeue_match_errors_dry_run_changes_nothing(tmp_path):
+    from job_agent.orchestrator.pipeline_steps import requeue_match_errors
+
+    session, ids = _seed_requeue_db(tmp_path)
+    assert requeue_match_errors(session) == {"found": 1, "requeued": 0}
+    assert JobRepository(session).get_by_id(ids["bad"]).status == JobStatus.SKIPPED
+
+
+def test_requeue_match_errors_apply_resets_only_target(tmp_path):
+    from job_agent.orchestrator.pipeline_steps import requeue_match_errors
+
+    session, ids = _seed_requeue_db(tmp_path)
+    assert requeue_match_errors(session, apply=True) == {"found": 1, "requeued": 1}
+    jobs = JobRepository(session)
+    assert jobs.get_by_id(ids["bad"]).status == JobStatus.DISCOVERED
+    assert jobs.get_by_id(ids["bad"]).match_result is None
+    assert jobs.get_by_id(ids["lowscore"]).status == JobStatus.SKIPPED
+    assert jobs.get_by_id(ids["half"]).status == JobStatus.SKIPPED
+    assert jobs.get_by_id(ids["queued"]).status == JobStatus.QUEUED
+    assert requeue_match_errors(session) == {"found": 0, "requeued": 0}

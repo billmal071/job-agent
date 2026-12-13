@@ -26,7 +26,7 @@ PROVIDER_OLLAMA = "ollama"
 # Default models per provider
 DEFAULT_MODELS = {
     PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
-    PROVIDER_GEMINI: "gemini-3.8-flash",  # overridden by settings.gemini_model
+    PROVIDER_GEMINI: "gemini-flash-latest",  # overridden by settings.gemini_model
     PROVIDER_GROQ: "llama-3.3-70b-versatile",
     PROVIDER_OPENROUTER: "google/gemini-2.0-flash-exp:free",
     PROVIDER_OLLAMA: "llama3.1",

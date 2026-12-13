@@ -156,7 +156,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     # Gemini model id (also used for the Groq fallback). Google retires model
     # ids regularly; override with JOB_AGENT_GEMINI_MODEL when needed.
-    gemini_model: str = "gemini-3.8-flash"
+    gemini_model: str = "gemini-flash-latest"
     groq_api_key: str = ""
     openrouter_api_key: str = ""
 
