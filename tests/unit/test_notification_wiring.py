@@ -259,3 +259,109 @@ def test_settings_page_shows_status_and_test_button():
             r = client.post("/settings/notifications/test")
             assert r.status_code == 302
             assert post.call_count == 1
+
+
+def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
+    """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from job_agent.db.models import JobStatus, Platform
+    from job_agent.orchestrator import pipeline
+
+    settings = _settings()
+    settings.agent.dry_run = False
+    jobs = {}
+
+    def _mk(i):
+        return SimpleNamespace(
+            id=i,
+            external_id=f"e{i}",
+            platform=Platform.LINKEDIN,
+            title=f"Job {i}",
+            company="Co",
+            url=f"https://x/{i}",
+            description="d",
+            status=JobStatus.DISCOVERED,
+            match_result=None,
+            match_attempts=0,
+        )
+
+    postings = [
+        (
+            SimpleNamespace(
+                external_id=f"e{i}",
+                platform=Platform.LINKEDIN,
+                description="d",
+                url=f"https://x/{i}",
+            ),
+            False,
+        )
+        for i in range(len(decisions))
+    ]
+    for i in range(len(decisions)):
+        jobs[f"e{i}"] = _mk(i)
+
+    repo = MagicMock()
+    repo.get_by_external_id.side_effect = lambda ext, plat: jobs[ext]
+    repo.list_by_status.return_value = []
+    order = iter(decisions)
+
+    monkeypatch.setattr(pipeline, "load_profile", lambda p: {"search": {}})
+    monkeypatch.setattr(pipeline, "get_session", lambda s: MagicMock())
+    monkeypatch.setattr(pipeline, "JobRepository", lambda s: repo)
+    for name in (
+        "MatchResultRepository",
+        "ApplicationRepository",
+        "AIClient",
+        "JobMatcher",
+        "ResumeTailor",
+        "CoverLetterGenerator",
+    ):
+        monkeypatch.setattr(pipeline, name, MagicMock())
+    pipeline.AIClient.return_value.call_count = 0
+    monkeypatch.setattr(pipeline, "build_candidate_summary", lambda p: "")
+    monkeypatch.setattr(
+        pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())
+    )
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(pipeline, "_login_driver", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_discover_postings", lambda *a, **k: postings)
+    monkeypatch.setattr(
+        pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
+    )
+    monkeypatch.setattr(pipeline, "decide_job", lambda *a, **k: next(order))
+    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", lambda j: [])
+    monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
+    if isinstance(apply_result, Exception):
+
+        def _apply(**k):
+            raise apply_result
+    else:
+
+        def _apply(**k):
+            return apply_result
+
+    monkeypatch.setattr(pipeline, "apply_to_job", _apply)
+
+    sent = MagicMock()
+    with patch("job_agent.notifications.notify_all", sent):
+        pipeline.run_pipeline(settings, "p.yaml", "linkedin")
+    return sent
+
+
+def test_run_pipeline_sends_one_digest_for_queued_matches(monkeypatch):
+    sent = _run_pipeline_with_decisions(monkeypatch, ["queue"] * 3, True)
+    queued = [c for c in sent.call_args_list if c.args[3] == "queued"]
+    assert len(queued) == 1
+    assert len(sent.call_args_list) == 1
+
+
+def test_run_pipeline_failure_sends_rate_limited_alert(monkeypatch):
+    n = service.MAX_FAILURE_ALERTS_PER_FLUSH + 3
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, ["auto_apply"] * n, RuntimeError("boom")
+    )
+    failed = [c for c in sent.call_args_list if c.args[3] == "failed"]
+    # capped individual alerts plus one "suppressed" summary
+    assert len(failed) == service.MAX_FAILURE_ALERTS_PER_FLUSH + 1
