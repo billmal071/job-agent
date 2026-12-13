@@ -147,6 +147,20 @@ def test_ai_budget_is_global_across_platforms(env):
     assert by_plat[Platform.GREENHOUSE] == 2 and by_plat[Platform.LEVER] == 2
 
 
+def test_unused_share_flows_back_to_capped_platform(env):
+    settings, profile, drivers, ai = env
+    settings.matching.max_ai_calls_per_run = 6
+    gh, lv = Platform.GREENHOUSE, Platform.LEVER
+    drivers["greenhouse"] = FakeDriver(gh, [_posting(gh, i) for i in range(10)])
+    drivers["lever"] = FakeDriver(lv, [_posting(lv, 0)])
+    stats = pipeline.run_pipeline(settings, profile)
+    # greenhouse is capped at 3, lever uses 1; the 2 left go back to greenhouse
+    assert ai.calls == 6
+    assert stats["matched"] == 6
+    scored = [j for j in _jobs(settings) if j.status != JobStatus.DISCOVERED]
+    assert sum(1 for j in scored if j.platform == gh) == 5
+
+
 # -- Skips without AI ----------------------------------------------------------
 
 

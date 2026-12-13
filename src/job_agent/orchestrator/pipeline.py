@@ -716,8 +716,31 @@ def run_pipeline(
             prefetched, prefetch_errors = prefetch_api_sources(
                 settings, platforms_to_run
             )
-        for plat_idx, plat in enumerate(platforms_to_run):
-            if plat in prefetch_errors:
+        # Work list: one sweep over the platforms, then (appended below) a
+        # catch-up sweep for platforms that ran out of their budget share
+        # while other platforms left budget unused.
+        work: list[tuple[str, int, bool]] = [
+            (p, len(platforms_to_run) - i, False)
+            for i, p in enumerate(platforms_to_run)
+        ]
+        quota_hit: list[str] = []
+        first_sweep = len(work)
+        work_idx = 0
+        extended = False
+        while True:
+            if work_idx == first_sweep and not extended:
+                extended = True
+                if quota_hit and budget.remaining > 0:
+                    # Budget left over while some platforms were capped: score
+                    # their unscored jobs with it instead of leaving it idle.
+                    work.extend(
+                        (p, len(quota_hit) - i, True) for i, p in enumerate(quota_hit)
+                    )
+            if work_idx >= len(work):
+                break
+            plat, plats_left, catchup = work[work_idx]
+            work_idx += 1
+            if plat in prefetch_errors and not catchup:
                 msg = f"{plat}: feed unavailable ({prefetch_errors[plat]})"
                 warnings.append(msg)
                 stats["notes"].append(msg)
@@ -741,12 +764,16 @@ def run_pipeline(
                     continue
 
                 # Discover postings
-                emit(plat, "searching for jobs")
+                emit(
+                    plat,
+                    "catching up on unscored jobs" if catchup else "searching for jobs",
+                )
                 # This platform's slice of the shared per-run AI budget.
-                match_cap = budget.share(len(platforms_to_run) - plat_idx)
+                match_cap = budget.share(plats_left)
                 postings_with_flags = _discover_postings(
                     driver,
-                    search,
+                    # Catch-up: stored unscored jobs only, no fresh search.
+                    {"keywords": [], "locations": [""]} if catchup else search,
                     job_repo,
                     platform=Platform(plat),
                     db_retry_limit=match_cap,
@@ -849,6 +876,8 @@ def run_pipeline(
                         )
                         job.status = JobStatus.DISCOVERED
                         session.commit()
+                        if plat not in quota_hit and not catchup:
+                            quota_hit.append(plat)
                         continue
 
                     # Match (failed attempts count toward the cap)
