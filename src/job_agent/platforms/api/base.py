@@ -38,7 +38,9 @@ def is_api_platform(name: str) -> bool:
 
 
 _WORLDWIDE = ("worldwide", "anywhere", "global", "world")
-_RESTRICTED_ANYWHERE_RE = re.compile(r"\banywhere\s+(in|within)\s+(the\s+)?(?!world)")
+_RESTRICTED_ANYWHERE_RE = re.compile(
+    r"\banywhere\s+(?:in|within|outside(?:\s+of)?|except|excluding|but)\s+(the\s+)?(?!world)"
+)
 _ESCAPED_TAG_RE = re.compile(
     r"&lt;(/?(?:p|div|br|li|ul|ol|h[1-6]|span|strong|em|b|i|u|a|table|tr|td)\b.*?)&gt;",
     re.IGNORECASE | re.DOTALL,

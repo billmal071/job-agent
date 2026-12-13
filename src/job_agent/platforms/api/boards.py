@@ -44,8 +44,19 @@ class _BoardSource(ApiJobSource):
 _REMOTE_RE = re.compile(r"\bremote\b(?!\s+(?:sensing|control|access))", re.IGNORECASE)
 
 
+_NOT_REMOTE_RE = re.compile(
+    r"\b(?:not|non|no|never|isn'?t|aren'?t|without)[\s\-]+(?:fully\s+|100%\s+)?remote\b",
+    re.IGNORECASE,
+)
+
+
 def _is_remote(*texts: str) -> bool:
-    return any(_REMOTE_RE.search(t or "") for t in texts)
+    # Check explicit negations ("On-site (not remote)") before the positive match.
+    return any(
+        _REMOTE_RE.search(cleaned)
+        for t in texts
+        if (cleaned := _NOT_REMOTE_RE.sub("", t or ""))
+    )
 
 
 def _ashby_remote(j: dict, loc: str) -> bool:
