@@ -10,7 +10,7 @@ from job_agent.config import Settings
 from job_agent.db.models import RunStatus
 from job_agent.db.repository import AgentRunRepository
 from job_agent.db.session import get_session
-from job_agent.orchestrator.pipeline import run_pipeline
+from job_agent.orchestrator.pipeline import run_outcome, run_pipeline
 from job_agent.utils.logging import bind_contextvars, clear_contextvars, get_logger
 
 log = get_logger(__name__)
@@ -76,9 +76,11 @@ class OrchestratorEngine:
                 on_progress=on_progress,
             )
 
+            outcome, message = run_outcome(stats)
             run_repo.finish(
                 agent_run.id,
-                RunStatus.COMPLETED,
+                RunStatus.FAILED if outcome == "failed" else RunStatus.COMPLETED,
+                error_message=message,
                 jobs_discovered=stats["discovered"],
                 jobs_matched=stats["matched"],
                 jobs_applied=stats["applied"],

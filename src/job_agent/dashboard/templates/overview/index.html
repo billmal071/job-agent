@@ -161,7 +161,9 @@
                     <tr>
                         <td class="mono" style="font-size: 0.8rem;">{{ run.started_at|reltime }}</td>
                         <td>
-                            {% if run.status.value == 'completed' %}
+                            {% if run.status.value == 'completed' and (run.error_message or '').startswith('Completed with') %}
+                            <span class="badge badge-amber" title="{{ run.error_message }}">{{ run.error_message.split(';')[0] }}</span>
+                            {% elif run.status.value == 'completed' %}
                             <span class="badge badge-green">{{ run.status.value }}</span>
                             {% elif run.status.value == 'running' %}
                             <span class="badge badge-blue">{{ run.status.value }}</span>

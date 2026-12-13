@@ -9,6 +9,7 @@ from typing import Any
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.prompts import JOB_MATCH_TEMPLATE
+from job_agent.config import DiscoveryConfig
 from job_agent.platforms.base import JobPosting
 from job_agent.utils.logging import get_logger, scrub_secrets
 
@@ -71,14 +72,23 @@ class MatchScore:
     # True when the AI call or response parsing failed. Such a result carries no
     # real score and must not be stored or used to decide the job's fate.
     error: bool = False
+    # True when a cheap pre-filter decided the outcome without an AI call. The
+    # job is marked SKIPPED with ``reasoning`` as the reason; no score is stored.
+    prefiltered: bool = False
 
 
 class JobMatcher:
     """Scores jobs against candidate profiles using AI."""
 
-    def __init__(self, ai_client: AIClient, thinking_effort: str | None = None):
+    def __init__(
+        self,
+        ai_client: AIClient,
+        thinking_effort: str | None = None,
+        discovery: DiscoveryConfig | None = None,
+    ):
         self.ai = ai_client
         self.thinking_effort = thinking_effort
+        self.discovery = discovery or DiscoveryConfig()
 
     @staticmethod
     def _tokenize(text: str) -> set[str]:
@@ -99,16 +109,30 @@ class JobMatcher:
         return False
 
     @staticmethod
-    def _has_skill_overlap(description: str, skills: list[str]) -> bool:
-        """Check if the description mentions any of the given skills."""
-        desc_lower = description.lower()
+    def _has_skill_overlap(text: str, skills: list[str]) -> bool:
+        """Whole-word (plural tolerant) check that the text mentions any skill."""
+        low = text.lower()
         for skill in skills:
-            if skill.lower() in desc_lower:
+            s = skill.strip().lower()
+            if not s:
+                continue
+            if re.search(rf"(?<![a-z0-9]){re.escape(s)}(?:e?s)?(?![a-z0-9+#])", low):
                 return True
         return False
 
     def match(self, job: JobPosting, profile: dict[str, Any]) -> MatchScore:
         """Score a job posting against a candidate profile."""
+        skipped = self.prefilter(job, profile)
+        if skipped is not None:
+            return skipped
+        return self._score(job, profile)
+
+    def prefilter(self, job: JobPosting, profile: dict[str, Any]) -> MatchScore | None:
+        """Cheap checks that need no AI call.
+
+        Returns a ``prefiltered`` MatchScore whose ``reasoning`` is the skip
+        reason, or None when the job should go to the AI.
+        """
         # Check exclusions first (no need to call AI)
         exclusions = profile.get("exclusions", {})
         excluded_companies = [c.lower() for c in exclusions.get("companies", [])]
@@ -117,8 +141,9 @@ class JobMatcher:
         if job.company.lower() in excluded_companies:
             return MatchScore(
                 score=0.0,
-                reasoning=f"Company '{job.company}' is in the exclusion list.",
+                reasoning=f"Skipped: company '{job.company}' is in the exclusion list",
                 red_flags=["excluded_company"],
+                prefiltered=True,
             )
 
         desc_lower = job.description.lower()
@@ -128,8 +153,9 @@ class JobMatcher:
             if re.search(pattern, title_lower) or re.search(pattern, desc_lower):
                 return MatchScore(
                     score=0.0,
-                    reasoning=f"Excluded keyword '{kw}' found in posting.",
+                    reasoning=f"Skipped: excluded keyword '{kw}' found in posting",
                     red_flags=["excluded_keyword"],
+                    prefiltered=True,
                 )
 
         # Pre-filter: title must share tokens with at least one search keyword
@@ -145,31 +171,49 @@ class JobMatcher:
             )
             return MatchScore(
                 score=0.0,
-                reasoning=f"Title '{job.title}' has no relevance to search keywords.",
+                reasoning=f"Skipped: title '{job.title}' does not match search keywords",
                 red_flags=["title_mismatch"],
+                prefiltered=True,
             )
 
-        # Pre-filter: description must mention at least one required or preferred skill
-        skills_config = profile.get("skills", {})
-        all_skills = skills_config.get("required", []) + skills_config.get(
-            "preferred", []
-        )
-        if (
-            all_skills
-            and job.description
-            and not self._has_skill_overlap(job.description, all_skills)
-        ):
-            log.info(
-                "prefilter_skill_skip",
-                job_title=job.title,
-                reason="no skill overlap",
+        # Pre-filter: the posting text (title + description + tags) must mention
+        # at least one required or preferred skill. Too-thin descriptions cannot
+        # be judged this way, so they go to the AI (or are skipped by config).
+        cfg = self.discovery
+        description = job.description or ""
+        if len(description.strip()) < cfg.min_description_chars:
+            if cfg.skip_short_descriptions:
+                return MatchScore(
+                    score=0.0,
+                    reasoning="Skipped: description too short or missing",
+                    red_flags=["short_description"],
+                    prefiltered=True,
+                )
+        elif cfg.skill_prefilter:
+            skills_config = profile.get("skills", {})
+            all_skills = (skills_config.get("required") or []) + (
+                skills_config.get("preferred") or []
             )
-            return MatchScore(
-                score=0.0,
-                reasoning="No required or preferred skills found in job description.",
-                red_flags=["no_skill_overlap"],
-            )
+            tags = " ".join(str(t) for t in (job.extra or {}).get("tags", []))
+            text = f"{job.title}\n{description}\n{tags}"
+            if all_skills and not self._has_skill_overlap(text, all_skills):
+                log.info(
+                    "prefilter_skill_skip",
+                    job_title=job.title,
+                    reason="no skill overlap",
+                )
+                return MatchScore(
+                    score=0.0,
+                    reasoning="Skipped: none of your required or preferred skills "
+                    "appear in the posting",
+                    red_flags=["no_skill_overlap"],
+                    prefiltered=True,
+                )
+        return None
 
+    def _score(self, job: JobPosting, profile: dict[str, Any]) -> MatchScore:
+        """Ask the AI to score a job that passed the pre-filters."""
+        exclusions = profile.get("exclusions", {})
         # Build prompt
         skills = profile.get("skills", {})
         search = profile.get("search", {})

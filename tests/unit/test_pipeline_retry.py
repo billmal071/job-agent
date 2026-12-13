@@ -17,7 +17,12 @@ def _now():
 
 def _posting(i, desc=""):
     return SimpleNamespace(
-        external_id=f"e{i}", platform=Platform.LINKEDIN, description=desc
+        external_id=f"e{i}",
+        platform=Platform.LINKEDIN,
+        title=f"t{i}",
+        company="c",
+        location="",
+        description=desc,
     )
 
 
@@ -124,7 +129,14 @@ def test_api_discovery_reaches_past_stored_prefix(db_session):
     from job_agent.db.models import Platform as P
 
     def p(i):
-        return SimpleNamespace(external_id=f"a{i}", platform=P.REMOTIVE, description="")
+        return SimpleNamespace(
+            external_id=f"a{i}",
+            platform=P.REMOTIVE,
+            title=f"t{i}",
+            company="c",
+            location="",
+            description="",
+        )
 
     for i in range(30):
         db_session.add(

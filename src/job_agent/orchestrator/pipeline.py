@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +13,7 @@ from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.browser.manager import BrowserManager
-from job_agent.config import Settings, load_profile
+from job_agent.config import DiscoveryConfig, Settings, load_profile
 from job_agent.db.models import (
     ApplicationStatus,
     Job,
@@ -28,7 +29,9 @@ from job_agent.db.repository import (
 )
 from job_agent.db.session import get_session
 from job_agent.platforms.api.base import is_api_platform
+from job_agent.orchestrator.prefilter import prefilter_posting
 from job_agent.orchestrator.pipeline_steps import (
+    skip_job,
     apply_to_job,
     build_candidate_summary,
     decide_job,
@@ -40,12 +43,76 @@ from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
 from job_agent.platforms.linkedin.driver import LinkedInDriver
 from job_agent.utils.crypto import decrypt
+from job_agent.utils.job_text import dedupe_key, detect_regions
 from job_agent.utils.logging import bind_contextvars, get_logger
 
 log = get_logger(__name__)
 
 
 _API_PLATFORM_ENUMS = [p for p in Platform if is_api_platform(p.value)]
+
+
+class AIBudget:
+    """Per-run AI call budget shared by every platform.
+
+    Fairness: each platform may use at most its equal share of what is left
+    (``ceil(remaining / platforms_left)``), so one busy source cannot starve
+    the others; whatever a platform leaves unused rolls over to later ones.
+    """
+
+    def __init__(self, total: int):
+        self.total = max(0, int(total))
+        self.used = 0
+        # Set when the AI circuit breaker trips; later platforms skip AI.
+        self.tripped = False
+        # Consecutive failed AI calls across platforms (reset by a success).
+        self.fail_streak = 0
+
+    @property
+    def remaining(self) -> int:
+        return 0 if self.tripped else max(0, self.total - self.used)
+
+    def share(self, platforms_left: int) -> int:
+        return math.ceil(self.remaining / max(1, platforms_left))
+
+    def charge(self, n: int) -> None:
+        self.used += max(0, n)
+
+
+def run_outcome(stats: dict) -> tuple[str, str]:
+    """Classify a finished run: ("completed" | "failed", message).
+
+    Every AI call failing means the run did nothing useful: FAILED. Partial
+    failures stay COMPLETED but carry "Completed with N errors".
+    """
+    errors = int(stats.get("errors", 0))
+    attempts = int(stats.get("ai_attempts", 0))
+    trips = int(stats.get("circuit_breaker_trips", 0))
+    note = (
+        "; AI circuit breaker tripped, remaining jobs left unscored for retry"
+        if trips
+        else ""
+    )
+    if attempts > 0 and errors >= attempts:
+        return (
+            "failed",
+            f"AI provider unavailable: {errors}/{attempts} calls failed{note}",
+        )
+    if errors > 0 or trips:
+        plural = "error" if errors == 1 else "errors"
+        return "completed", f"Completed with {errors} {plural}{note}"
+    return "completed", ""
+
+
+def _job_extras(posting: JobPosting) -> dict:
+    """Derived Job columns: region restriction and dedupe key."""
+    region = getattr(posting, "region", "") or ", ".join(
+        detect_regions(posting.location)
+    )
+    return {
+        "region": region,
+        "dedupe_key": dedupe_key(posting.title, posting.company, posting.location),
+    }
 
 
 def _open_browser(platform_name: str, settings: Settings):
@@ -137,13 +204,26 @@ def _discover_postings(
     job_repo: JobRepository,
     platform: Platform | None = None,
     db_retry_limit: int = 0,
+    discovery: DiscoveryConfig | None = None,
+    seen_keys: set[str] | None = None,
+    counters: dict | None = None,
 ) -> list[tuple[JobPosting, bool]]:
     """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail).
 
     When ``platform`` and ``db_retry_limit`` are given, unscored DISCOVERED jobs
     stored for that platform (e.g. reset by ``requeue-match-errors``) are also
     retried even if they no longer appear in the current search results.
+
+    With ``discovery.dedupe`` (default) near-duplicate postings (company +
+    normalised title + location) are dropped: within this call, against
+    ``seen_keys`` (shared across platforms by the caller) and against stored
+    jobs. Drops are tallied in ``counters["duplicates"]``.
     """
+    dedupe = (discovery or DiscoveryConfig()).dedupe
+    if seen_keys is None:
+        seen_keys = set()
+    if counters is None:
+        counters = {}
     results: list[tuple[JobPosting, bool]] = []
     retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
@@ -199,9 +279,26 @@ def _discover_postings(
                         posting.description = existing.description
                     retries.append((existing.match_attempts or 0, posting))
                     seen_ids.add(key)
+                    seen_keys.add(
+                        dedupe_key(posting.title, posting.company, posting.location)
+                    )
                     continue
                 if new_this_query >= 25:
                     continue
+                if dedupe:
+                    dkey = dedupe_key(posting.title, posting.company, posting.location)
+                    if dkey in seen_keys or job_repo.find_by_dedupe_key(
+                        dkey, exclude=(posting.external_id, posting.platform)
+                    ):
+                        counters["duplicates"] = counters.get("duplicates", 0) + 1
+                        seen_ids.add(key)
+                        log.info(
+                            "duplicate_posting_skipped",
+                            title=posting.title,
+                            company=posting.company,
+                        )
+                        continue
+                    seen_keys.add(dkey)
                 new_this_query += 1
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
@@ -427,8 +524,14 @@ def discover_jobs(
             for posting in postings:
                 if not job_repo.exists(posting.external_id, posting.platform):
                     # Check cross-platform duplicate
-                    duplicate_of = job_repo.find_cross_platform_duplicate(
-                        posting.title, posting.company, posting.platform
+                    extras = _job_extras(posting)
+                    duplicate_of = (
+                        job_repo.find_by_dedupe_key(
+                            extras["dedupe_key"],
+                            exclude=(posting.external_id, posting.platform),
+                        )
+                        if settings.discovery.dedupe
+                        else None
                     )
                     job = job_repo.create(
                         external_id=posting.external_id,
@@ -442,6 +545,7 @@ def discover_jobs(
                         easy_apply=posting.easy_apply,
                         remote=posting.remote,
                         duplicate_of_id=duplicate_of.id if duplicate_of else None,
+                        **extras,
                     )
                     if duplicate_of:
                         job.status = JobStatus.REJECTED
@@ -490,7 +594,15 @@ def run_pipeline(
         "queued": 0,
         "skipped": 0,
         "errors": 0,
+        # AI match calls attempted / circuit-breaker trips / near-duplicates
+        # dropped; used to classify the run (see run_outcome).
+        "ai_attempts": 0,
+        "circuit_breaker_trips": 0,
+        "duplicates": 0,
     }
+    budget = AIBudget(settings.matching.max_ai_calls_per_run)
+    seen_keys: set[str] = set()
+    dup_counters: dict = {}
 
     platforms_to_run = []
     if platform_name:
@@ -527,14 +639,16 @@ def run_pipeline(
     match_repo = MatchResultRepository(session)
     app_repo = ApplicationRepository(session)
     ai_client = AIClient(settings)
-    matcher = JobMatcher(ai_client, settings.matching.thinking_effort)
+    matcher = JobMatcher(
+        ai_client, settings.matching.thinking_effort, settings.discovery
+    )
     resume_tailor = ResumeTailor(ai_client, settings)
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     candidate_summary = build_candidate_summary(profile)
     alerts = AlertCollector(settings)
 
     try:
-        for plat in platforms_to_run:
+        for plat_idx, plat in enumerate(platforms_to_run):
             emit(plat, "starting browser")
             with _open_browser(plat, settings) as browser, ExitStack() as stack:
                 bind_contextvars(platform=plat)
@@ -552,20 +666,24 @@ def run_pipeline(
 
                 # Discover postings
                 emit(plat, "searching for jobs")
-                match_cap = settings.matching.max_ai_calls_per_run
+                # This platform's slice of the shared per-run AI budget.
+                match_cap = budget.share(len(platforms_to_run) - plat_idx)
                 postings_with_flags = _discover_postings(
                     driver,
                     search,
                     job_repo,
                     platform=Platform(plat),
                     db_retry_limit=match_cap,
+                    discovery=settings.discovery,
+                    seen_keys=seen_keys,
+                    counters=dup_counters,
                 )
+                stats["duplicates"] = dup_counters.get("duplicates", 0)
                 total_found = len(postings_with_flags)
                 emit(plat, f"found {total_found} new")
                 done_count = 0
 
                 match_attempts_run = 0
-                match_failures_run = 0
                 ai_calls_start = ai_client.call_count
 
                 for posting, needs_detail in postings_with_flags:
@@ -605,13 +723,30 @@ def run_pipeline(
                             easy_apply=posting.easy_apply,
                             remote=posting.remote,
                             profile_name=profile.get("name", ""),
+                            **_job_extras(posting),
                         )
-                    elif posting.description and not job.description:
-                        job.description = posting.description
-                    elif not posting.description and job.description:
-                        posting.description = job.description
+                    else:
+                        if posting.description and not job.description:
+                            job.description = posting.description
+                        elif not posting.description and job.description:
+                            posting.description = job.description
+                        if getattr(job, "dedupe_key", "") is None:
+                            job.dedupe_key = _job_extras(posting)["dedupe_key"]
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
+
+                    # Cheap rules first: seniority/region, then exclusions,
+                    # title and skill checks. No AI call or budget is spent.
+                    skip = prefilter_posting(posting, profile, settings.discovery)
+                    reason = skip.reason if skip else ""
+                    if skip is None:
+                        pre = matcher.prefilter(posting, profile)
+                        reason = pre.reasoning if pre else ""
+                    if reason:
+                        skip_job(job, reason)
+                        stats["skipped"] += 1
+                        session.commit()
+                        continue
 
                     # Check if AI match budget is exhausted
                     # Failed match attempts never bump call_count; other AI calls
@@ -632,6 +767,7 @@ def run_pipeline(
 
                     # Match (failed attempts count toward the cap)
                     match_attempts_run += 1
+                    stats["ai_attempts"] += 1
                     score = match_job(
                         job=job,
                         posting=posting,
@@ -642,22 +778,27 @@ def run_pipeline(
                     if score.error:
                         # Leave unscored/DISCOVERED; retried later with backoff.
                         stats["errors"] += 1
-                        match_failures_run += 1
                         job.match_attempts = (job.match_attempts or 0) + 1
                         job.last_match_attempt_at = datetime.now(timezone.utc).replace(
                             tzinfo=None
                         )
                         session.commit()
-                        if match_failures_run >= 3 and (
-                            match_failures_run == match_attempts_run
-                        ):
+                        budget.fail_streak += 1
+                        if budget.fail_streak >= 3:
                             log.error(
                                 "match_circuit_breaker_open",
-                                failures=match_failures_run,
+                                failures=budget.fail_streak,
+                            )
+                            stats["circuit_breaker_trips"] += 1
+                            budget.tripped = True
+                            warnings.append(
+                                f"{plat}: AI circuit breaker tripped "
+                                f"({budget.fail_streak} consecutive failures)"
                             )
                             break
                         continue
                     stats["matched"] += 1
+                    budget.fail_streak = 0
 
                     # Decide
                     pending: tuple[str, str] | None = None
@@ -730,6 +871,10 @@ def run_pipeline(
                     done_count += 1
                     emit(plat, f"matching {done_count}/{total_found}")
 
+                # Charge what this platform really used against the shared budget.
+                budget.charge(
+                    max(match_attempts_run, ai_client.call_count - ai_calls_start)
+                )
                 emit(plat, f"done ({total_found} new)")
 
         # Process approved jobs from the review queue (skip in discover-only mode)
@@ -759,6 +904,9 @@ def run_pipeline(
                 for plat_name in approved_plats & set(plat_status):
                     emit(plat_name, "done")
 
+        status, message = run_outcome(stats)
+        if status == "failed":
+            alerts.add_run_failure("AI provider unavailable", message)
         log.info("pipeline_complete", **stats)
         return stats
 

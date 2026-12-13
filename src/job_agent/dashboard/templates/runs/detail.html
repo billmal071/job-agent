@@ -19,7 +19,8 @@
         <h2>Run #{{ run.id }}</h2>
         <p class="page-sub">{{ run.started_at|reltime }}{% if took %}, took {{ took }}{% endif %}</p>
     </div>
-    {% if run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
+    {% if run.status.value == 'completed' and (run.error_message or '').startswith('Completed with') %}<span class="badge badge-amber">{{ run.error_message.split(';')[0] }}</span>
+    {% elif run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
     {% elif run.status.value == 'running' %}<span class="badge badge-blue">Running</span>
     {% elif run.status.value == 'failed' %}{% if (run.error_message or '').startswith('Interrupted') %}<span class="badge badge-amber">Interrupted</span>{% else %}<span class="badge badge-red">Failed</span>{% endif %}
     {% elif run.status.value == 'cancelled' %}<span class="badge badge-amber">Cancelled</span>

@@ -28,6 +28,13 @@ from job_agent.utils.logging import get_logger
 log = get_logger(__name__)
 
 
+def skip_job(job: Job, reason: str) -> None:
+    """Mark a job SKIPPED without an AI score, recording why (shown in the feed)."""
+    job.status = JobStatus.SKIPPED
+    job.skip_reason = (reason or "Skipped")[:255]
+    log.info("job_prefilter_skipped", job_id=job.id, reason=job.skip_reason)
+
+
 def match_job(
     *,
     job: Job,
@@ -44,6 +51,10 @@ def match_job(
     score = matcher.match(posting, profile)
     if getattr(score, "error", False) is True:
         log.warning("job_match_error_unscored", job_id=job.id, title=job.title)
+        return score
+    if getattr(score, "prefiltered", False) is True:
+        # Decided by a cheap rule, not the AI: no fake score is stored.
+        skip_job(job, score.reasoning)
         return score
     match_repo.create(
         job_id=job.id,

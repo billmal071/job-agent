@@ -61,7 +61,8 @@
                     <td class="num run-dur">{% if took %}{{ took }}{% elif run.status.value == 'running' %}<span class="badge badge-blue">Running</span>{% else %}<span class="dim" title="This run was interrupted, so its length is unknown">&ndash;</span>{% endif %}</td>
                     <td>{{ 'All at once' if run.platform == 'all' else (run.platform|platform_name if run.platform else '') }}</td>
                     <td>
-                        {% if run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
+                        {% if run.status.value == 'completed' and (run.error_message or '').startswith('Completed with') %}<span class="badge badge-amber" title="{{ run.error_message }}">{{ run.error_message.split(';')[0] }}</span>
+                        {% elif run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
                         {% elif run.status.value == 'running' %}<span class="badge badge-blue">Running</span>
                         {% elif run.status.value == 'failed' %}{% if (run.error_message or '').startswith('Interrupted') %}<span class="badge badge-amber" title="{{ run.error_message }}">Interrupted</span>{% else %}<span class="badge badge-red" title="{{ run.error_message }}">Failed</span>{% endif %}
                         {% elif run.status.value == 'cancelled' %}<span class="badge badge-amber">Cancelled</span>

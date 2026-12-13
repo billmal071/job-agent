@@ -118,6 +118,16 @@ class AlertCollector:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._alerts: list[JobAlert] = []
+        # (title, detail) of a whole-run failure; at most one per collector.
+        self._run_failure: tuple[str, str] | None = None
+
+    def add_run_failure(self, title: str, detail: str = "") -> None:
+        """Record that the whole run failed (e.g. AI provider unavailable).
+
+        Sent as a single "failed" alert on flush, however often it is called.
+        """
+        if self._run_failure is None:
+            self._run_failure = (title[:120], detail[:500])
 
     def add(self, alert: JobAlert) -> None:
         self._alerts.append(alert)
@@ -135,6 +145,16 @@ class AlertCollector:
         """Build (event_type, title, body) messages from collected alerts."""
         base = dashboard_base_url(self.settings)
         out: list[tuple[str, str, str]] = []
+
+        if self._run_failure is not None:
+            title, detail = self._run_failure
+            out.append(
+                (
+                    "failed",
+                    f"Run failed: {title}",
+                    f"{detail}\n\nDashboard: {base}/runs/".strip(),
+                )
+            )
 
         queued = [a for a in self._alerts if a.kind == "queued"]
         if queued:
@@ -166,7 +186,7 @@ class AlertCollector:
 
     def flush(self) -> None:
         """Send collected alerts. Never raises; bounded by FLUSH_TIMEOUT_SECONDS."""
-        if not self._alerts:
+        if not self._alerts and self._run_failure is None:
             return
         try:
             messages = self._messages()
@@ -175,6 +195,7 @@ class AlertCollector:
             return
         finally:
             self._alerts = []
+            self._run_failure = None
 
         if not messages:
             return

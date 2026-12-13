@@ -21,6 +21,27 @@ matching:
   # caps it. Ignored by other providers.
   thinking_effort: "low"
 
+discovery:
+  # Cheap filters run before an AI call is spent. Skipped jobs are marked
+  # SKIPPED with the reason shown in the feed (no fake AI score).
+  # Drop near-duplicate postings (company + normalised title + location).
+  dedupe: true
+  # Skip Staff+/Principal/Director/VP roles far above the profile's
+  # search.experience_level (no-op if the profile does not set it).
+  seniority_filter: true
+  # title rank >= profile rank + margin is skipped (mid skips Staff+,
+  # senior skips Principal+, lead skips Director+).
+  seniority_margin: 3
+  # Skip region-restricted roles ("US only", "Asia only", ...) when the
+  # profile's search.country / search.work_authorization is not eligible.
+  # No-op if the profile sets neither.
+  region_filter: true
+  # Skip when the posting mentions none of the profile's skills.
+  skill_prefilter: true
+  min_description_chars: 200
+  # Also skip jobs with a missing/too-short description (default: send to AI).
+  skip_short_descriptions: false
+
 resume:
   # Path to master resume (PDF or Markdown)
   master_resume: "config/resumes/master.pdf"

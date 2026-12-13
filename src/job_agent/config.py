@@ -31,6 +31,31 @@ class MatchingConfig(BaseModel):
     thinking_effort: str = "low"
 
 
+class DiscoveryConfig(BaseModel):
+    """Cheap filters applied before an AI call is spent."""
+
+    # Drop near-duplicate postings (company + normalised title + location),
+    # within a run, across platforms and against stored jobs.
+    dedupe: bool = True
+    # Skip Staff+/Principal/Director/VP roles far above profile
+    # search.experience_level (needs that profile field).
+    seniority_filter: bool = True
+    # A title is skipped when its level rank >= profile rank + margin
+    # (entry/junior 0, mid 1, senior 2, lead 3; staff 4, principal 5,
+    # director 6, vp 7, c-level 8). Margin 3: mid skips Staff+, senior skips
+    # Principal+.
+    seniority_margin: int = 3
+    # Skip region-restricted roles (e.g. "US only", "Asia only") when the
+    # profile's search.country / search.work_authorization is not eligible.
+    region_filter: bool = True
+    # Skip when the job text mentions none of the profile's skills.
+    skill_prefilter: bool = True
+    # Descriptions shorter than this are too thin for the skill pre-filter.
+    min_description_chars: int = 200
+    # Also skip (without AI) jobs whose description is missing/too short.
+    skip_short_descriptions: bool = False
+
+
 class ResumeConfig(BaseModel):
     master_resume: str = "config/resumes/master.pdf"
     cover_letter_tone: str = "professional"
@@ -248,6 +273,7 @@ class Settings(BaseSettings):
     agent: AgentConfig = AgentConfig()
     matching: MatchingConfig = MatchingConfig()
     resume: ResumeConfig = ResumeConfig()
+    discovery: DiscoveryConfig = DiscoveryConfig()
     platforms: PlatformsConfig = PlatformsConfig()
     browser: BrowserConfig = BrowserConfig()
     notifications: NotificationsConfig = NotificationsConfig()
