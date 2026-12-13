@@ -100,7 +100,13 @@ class OrchestratorEngine:
             clear_contextvars()
             session.close()
 
-    def start(self, profile_path: str, platform: str | None = None) -> None:
+    def start(
+        self,
+        profile_path: str,
+        platform: str | None = None,
+        *,
+        discover_only: bool = False,
+    ) -> None:
         """Start the scheduled pipeline."""
         log.info(
             "scheduler_starting",
@@ -114,6 +120,7 @@ class OrchestratorEngine:
             "interval",
             minutes=self.settings.agent.schedule_interval,
             args=[profile_path, platform],
+            kwargs={"discover_only": discover_only},
             id="pipeline",
             next_run_time=datetime.now(timezone.utc),  # Run immediately first
         )

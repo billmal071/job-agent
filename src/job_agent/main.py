@@ -77,6 +77,11 @@ def cmd_add_credential(ctx: click.Context, platform: str, username: str) -> None
     type=click.Choice([p.value for p in Platform]),
 )
 @click.option("--dry-run", is_flag=True, help="Discover and match only, don't apply.")
+@click.option(
+    "--discover-only",
+    is_flag=True,
+    help="Discover and score jobs only; skip auto-apply and the approved queue.",
+)
 @click.option("--once", is_flag=True, help="Run once instead of on schedule.")
 @click.pass_context
 def cmd_run(
@@ -84,6 +89,7 @@ def cmd_run(
     profile: str,
     platform: str | None,
     dry_run: bool,
+    discover_only: bool,
     once: bool,
 ) -> None:
     """Run the job agent pipeline."""
@@ -97,10 +103,15 @@ def cmd_run(
     engine = OrchestratorEngine(settings)
     if once:
         engine.run_once(
-            profile_path=profile, platform=platform, skip_activity_check=True
+            profile_path=profile,
+            platform=platform,
+            skip_activity_check=True,
+            discover_only=discover_only,
         )
     else:
-        engine.start(profile_path=profile, platform=platform)
+        engine.start(
+            profile_path=profile, platform=platform, discover_only=discover_only
+        )
 
 
 @cli.command("notify-test")
