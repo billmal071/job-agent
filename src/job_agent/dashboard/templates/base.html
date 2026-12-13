@@ -12,6 +12,8 @@
     <meta name="theme-color" content="#0e1119" media="(prefers-color-scheme: dark)">
 
     <!-- Everything is self-hosted: fonts, icons and htmx make no third-party requests. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='vendor/fonts/hanken-grotesk-latin-400-normal.woff2') }}">
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='vendor/fonts/newsreader-latin-600-normal.woff2') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
@@ -56,8 +58,9 @@
                         <a class="nav-link {% if p == '/' or p.startswith('/queue') or p.startswith('/jobs') %}active{% endif %}" href="/" {% if p == '/' %}aria-current="page"{% endif %}>
                             <span class="nav-icon"><i class="bi bi-stars"></i></span>
                             Jobs
-                            {% if queue_count is defined and queue_count > 0 %}
-                            <span class="nav-badge">{{ queue_count }}</span>
+                            {% set nav_count = nav_queue_count() %}
+                            {% if nav_count > 0 %}
+                            <span class="nav-badge">{{ nav_count }}<span class="sr-only"> queued</span></span>
                             {% endif %}
                         </a>
                     </li>
@@ -74,7 +77,7 @@
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if p.startswith('/analytics') or p.startswith('/overview') %}active{% endif %}" href="/analytics">
+                        <a class="nav-link {% if p.startswith('/analytics') %}active{% endif %}" href="/analytics">
                             <span class="nav-icon"><i class="bi bi-graph-up"></i></span>
                             Analytics
                         </a>

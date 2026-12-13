@@ -76,12 +76,14 @@
         </div>
     </div>
     <div class="filter-row filter-extra-row">
-        <fieldset class="chips">
+        <fieldset class="chips" data-roving aria-describedby="chips-hint">
             <legend class="sr-only">Platforms</legend>
+            <span id="chips-hint" class="sr-only">Use the arrow keys to move between platforms and Space to toggle one.</span>
             {% for p in platforms %}
-            <label class="chip">
+            {% set n = platform_counts.get(p.value, 0) %}
+            <label class="chip{{ ' chip-empty' if n == 0 }}"{% if n == 0 %} title="No {{ p|platform_name }} jobs yet. Run discovery (or set it up in Settings) to fetch some."{% endif %}>
                 <input type="checkbox" name="platform" value="{{ p.value }}" {{ 'checked' if p.value in f.platforms }}>
-                <span>{{ p|platform_name }}</span>
+                <span>{{ p|platform_name }} <span class="chip-count">{{ "{:,}".format(n) }}{% if n == 0 %}<span class="sr-only"> jobs, none yet</span>{% endif %}</span></span>
             </label>
             {% endfor %}
             <label class="chip chip-saved">

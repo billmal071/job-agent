@@ -22,13 +22,13 @@
         <form method="post" action="/settings/generate-profile" enctype="multipart/form-data">
             <div class="form-grid">
                 <div>
-                    <label class="form-label">CV / Resume File</label>
-                    <input type="file" name="cv_file" class="form-control" accept=".pdf,.docx" required>
+                    <label class="form-label" for="s-cv-file">CV / Resume File</label>
+                    <input type="file" id="s-cv-file" name="cv_file" class="form-control" accept=".pdf,.docx" required>
                     <div class="text-sm text-muted" style="margin-top: 0.25rem;">PDF or DOCX format</div>
                 </div>
                 <div>
-                    <label class="form-label">Profile Name</label>
-                    <input type="text" name="profile_name" class="form-control" placeholder="e.g. senior-python" value="">
+                    <label class="form-label" for="s-profile-name">Profile Name</label>
+                    <input type="text" id="s-profile-name" name="profile_name" class="form-control" placeholder="e.g. senior-python" value="">
                     <div class="text-sm text-muted" style="margin-top: 0.25rem;">Saved to config/profiles/&lt;name&gt;.yaml</div>
                 </div>
             </div>
@@ -58,45 +58,45 @@
         <div class="card-body">
             <form method="post" action="/settings/ai-provider">
                 <div style="margin-bottom: 1rem;">
-                    <label class="form-label">Active Provider</label>
+                    <label class="form-label" for="ai-provider-select">Active Provider</label>
                     <select name="ai_provider" class="form-select" id="ai-provider-select">
                         {% for p in ai_config.providers %}
                         <option value="{{ p }}" {% if ai_config.provider == p %}selected{% endif %}>
-                            {{ p | capitalize }}{% if p == 'ollama' %} (Local){% endif %}
+                            {{ provider_labels.get(p, p | capitalize) }}{% if p == 'ollama' %} (Local){% endif %}
                         </option>
                         {% endfor %}
                     </select>
                 </div>
 
                 <div class="ai-key-group" data-provider="gemini">
-                    <label class="form-label">Gemini API Key
+                    <label class="form-label" for="s-gemini-api-key">Gemini API Key
                         <a href="https://aistudio.google.com/apikey" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
-                    <input type="password" name="gemini_api_key" class="form-control"
+                    <input type="password" id="s-gemini-api-key" name="gemini_api_key" class="form-control"
                            placeholder="{{ ai_config.gemini_key or 'Not set' }}">
                 </div>
 
                 <div class="ai-key-group" data-provider="groq">
-                    <label class="form-label">Groq API Key
+                    <label class="form-label" for="s-groq-api-key">Groq API Key
                         <a href="https://console.groq.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get free key</a>
                     </label>
-                    <input type="password" name="groq_api_key" class="form-control"
+                    <input type="password" id="s-groq-api-key" name="groq_api_key" class="form-control"
                            placeholder="{{ ai_config.groq_key or 'Not set' }}">
                 </div>
 
                 <div class="ai-key-group" data-provider="openrouter">
-                    <label class="form-label">OpenRouter API Key
+                    <label class="form-label" for="s-openrouter-api-key">OpenRouter API Key
                         <a href="https://openrouter.ai/keys" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key</a>
                     </label>
-                    <input type="password" name="openrouter_api_key" class="form-control"
+                    <input type="password" id="s-openrouter-api-key" name="openrouter_api_key" class="form-control"
                            placeholder="{{ ai_config.openrouter_key or 'Not set' }}">
                 </div>
 
                 <div class="ai-key-group" data-provider="anthropic">
-                    <label class="form-label">Anthropic API Key
+                    <label class="form-label" for="s-anthropic-api-key">Anthropic API Key
                         <a href="https://console.anthropic.com" target="_blank" class="text-sm" style="margin-left: 0.5rem;">Get key (paid)</a>
                     </label>
-                    <input type="password" name="anthropic_api_key" class="form-control"
+                    <input type="password" id="s-anthropic-api-key" name="anthropic_api_key" class="form-control"
                            placeholder="{{ ai_config.anthropic_key or 'Not set' }}">
                 </div>
 
@@ -176,7 +176,7 @@
             <div class="form-label mb-2">Add / Update Credentials</div>
             <form method="post" action="/settings/credentials">
                 <div style="display: grid; gap: 0.5rem;">
-                    <select name="platform" class="form-select" required>
+                    <select aria-label="Platform" name="platform" class="form-select" required>
                         <option value="linkedin">LinkedIn</option>
                         <option value="indeed">Indeed</option>
                         <option value="glassdoor">Glassdoor</option>
@@ -184,8 +184,8 @@
                         <option value="dice">Dice</option>
                         <option value="wellfound">Wellfound</option>
                     </select>
-                    <input type="text" name="username" class="form-control" placeholder="Username or email" required>
-                    <input type="password" name="password" class="form-control" placeholder="Password" required>
+                    <input type="text" aria-label="Username" name="username" class="form-control" placeholder="Username or email" required>
+                    <input type="password" aria-label="Password" name="password" class="form-control" placeholder="Password" required>
                     <button type="submit" class="btn btn-primary btn-sm">
                         <i class="bi bi-lock"></i> Save credentials
                     </button>
@@ -203,14 +203,14 @@
     <div class="card-body">
         <form method="post" action="/settings/thresholds">
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Auto-Apply Threshold</label>
-                <input type="number" name="auto_apply_threshold" class="form-control"
+                <label class="form-label" for="s-auto-apply-threshold">Auto-Apply Threshold</label>
+                <input type="number" id="s-auto-apply-threshold" name="auto_apply_threshold" class="form-control"
                        value="{{ thresholds.auto_apply }}" min="0" max="1" step="0.05">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Jobs scoring above this are applied to automatically.</div>
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Review Queue Threshold</label>
-                <input type="number" name="review_threshold" class="form-control"
+                <label class="form-label" for="s-review-threshold">Review Queue Threshold</label>
+                <input type="number" id="s-review-threshold" name="review_threshold" class="form-control"
                        value="{{ thresholds.review }}" min="0" max="1" step="0.05">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Jobs scoring above this go to the review queue.</div>
             </div>
@@ -229,24 +229,24 @@
     <div class="card-body">
         <form method="post" action="/settings/email">
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Gmail Address</label>
-                <input type="email" name="smtp_user" class="form-control"
+                <label class="form-label" for="s-smtp-user">Gmail Address</label>
+                <input type="email" id="s-smtp-user" name="smtp_user" class="form-control"
                        placeholder="{{ email_config.smtp_user_masked or 'your-email@gmail.com' }}">
                 {% if email_config.smtp_user %}
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.smtp_user_masked }}</div>
                 {% endif %}
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">App Password</label>
-                <input type="password" name="smtp_password" class="form-control"
+                <label class="form-label" for="s-smtp-password">App Password</label>
+                <input type="password" id="s-smtp-password" name="smtp_password" class="form-control"
                        placeholder="{{ '••••••••' if email_config.smtp_password_set else 'Not set' }}">
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">
                     Use a Gmail App Password (Google Account &gt; Security &gt; 2-Step Verification &gt; App Passwords)
                 </div>
             </div>
             <div style="margin-bottom: 1rem;">
-                <label class="form-label">Notification Email</label>
-                <input type="email" name="notification_email" class="form-control"
+                <label class="form-label" for="s-notification-email">Notification Email</label>
+                <input type="email" id="s-notification-email" name="notification_email" class="form-control"
                        placeholder="{{ email_config.notification_email or 'notifications@example.com' }}">
                 {% if email_config.notification_email %}
                 <div class="text-sm text-muted" style="margin-top: 0.25rem;">Currently: {{ email_config.notification_email }}</div>

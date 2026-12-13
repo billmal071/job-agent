@@ -195,8 +195,35 @@
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
     if (dScrim) dScrim.classList.remove('open');
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    if (lastFocus && lastFocus.isConnected && lastFocus.focus) {
+      lastFocus.focus();
+    } else {
+      // The opener is gone (card removed/re-rendered): land on the selected card.
+      var back = document.querySelector('.job-card.active') || document.querySelector('.job-card');
+      if (back) back.focus({ preventScroll: true });
+    }
   }
+  // Modal behaviour: keep Tab (and stray focus) inside the open drawer.
+  function drawerFocusables() {
+    return Array.prototype.slice.call(drawer.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(function (el) { return el.offsetParent !== null || el === document.activeElement; });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab' || !drawer || !drawer.classList.contains('open')) return;
+    var list = drawerFocusables();
+    if (!list.length) { e.preventDefault(); drawer.focus(); return; }
+    var first = list[0], last = list[list.length - 1], a = document.activeElement;
+    if (!drawer.contains(a)) { e.preventDefault(); first.focus(); return; }
+    if (e.shiftKey && (a === first || a === drawer)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && a === last) { e.preventDefault(); first.focus(); }
+  });
+  document.addEventListener('focusin', function (e) {
+    if (!drawer || !drawer.classList.contains('open')) return;
+    var t = e.target;
+    if (drawer.contains(t) || (t.closest && t.closest('#toasts'))) return;
+    drawer.focus();
+  });
   if (drawer) {
     document.getElementById('drawer-close').addEventListener('click', closeDrawer);
     dScrim.addEventListener('click', closeDrawer);
@@ -353,20 +380,41 @@
     }
   });
 
+  // ---- Roving tabindex: a chip group is one Tab stop, arrow keys move within it ----
+  function initRoving(group) {
+    var items = Array.prototype.slice.call(group.querySelectorAll('input[type="checkbox"]'));
+    if (!items.length) return;
+    function setTab(cur) { items.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
+    setTab(items.filter(function (i) { return i.checked; })[0] || items[0]);
+    group.addEventListener('focusin', function (e) { if (items.indexOf(e.target) >= 0) setTab(e.target); });
+    group.addEventListener('keydown', function (e) {
+      var i = items.indexOf(e.target);
+      if (i < 0) return;
+      var n = items.length, next = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = items[(i + 1) % n];
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = items[(i - 1 + n) % n];
+      else if (e.key === 'Home') next = items[0];
+      else if (e.key === 'End') next = items[n - 1];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+  }
+  document.querySelectorAll('[data-roving]').forEach(initRoving);
+
   // ---- Keyboard navigation ----
   function cards() { return Array.prototype.slice.call(document.querySelectorAll('.job-card:not(.leaving)')); }
-  function setActive(card) {
+  function setActive(card, noFocus) {
     cards().forEach(function (c) { c.classList.remove('active'); });
     if (!card) return;
     card.classList.add('active');
-    card.focus({ preventScroll: true });
+    if (!noFocus) card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   // Move selection; if the drawer is open, reload it so it matches the target of a/s.
   function moveActive(card) {
     if (!card) return;
     var changed = !card.classList.contains('active');
-    setActive(card);
+    // With the drawer open, focus stays inside it (it is modal).
+    setActive(card, drawer && drawer.classList.contains('open'));
     if (changed && drawer && drawer.classList.contains('open') && window.htmx) {
       htmx.ajax('GET', '/feed/' + card.dataset.jobId + '/panel', { target: '#drawer-body', swap: 'innerHTML' });
     }

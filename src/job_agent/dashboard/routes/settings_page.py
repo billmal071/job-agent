@@ -23,6 +23,15 @@ from job_agent.utils.crypto import encrypt
 
 bp = Blueprint("settings_page", __name__)
 
+PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "groq": "Groq",
+    "ollama": "Ollama",
+}
+
 _ENV_PATH = Path(".env")
 _ENV_EXAMPLE_PATH = Path(".env.example")
 
@@ -147,6 +156,7 @@ def index():
             api_sources=api_sources,
             thresholds=thresholds,
             ai_config=ai_config,
+            provider_labels=PROVIDER_LABELS,
             email_config=email_config,
             profiles=profiles,
         )

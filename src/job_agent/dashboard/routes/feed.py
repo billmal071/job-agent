@@ -388,6 +388,12 @@ def index():
         ):
             tpl = "feed/_items.html" if after else "feed/_results.html"
             return render_template(tpl, **ctx)
+        ctx["platform_counts"] = {
+            plat.value: n
+            for plat, n in session.execute(
+                select(Job.platform, func.count(Job.id)).group_by(Job.platform)
+            )
+        }
         ctx["stats"] = _stats(session)
         ctx["approved_count"] = approved_apply_count(session)
         ctx["profiles"] = _get_profiles()

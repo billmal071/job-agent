@@ -77,7 +77,31 @@ def create_app(settings: Settings | None = None) -> Flask:
     # Make settings available in templates
     @app.context_processor
     def inject_settings():
-        return {"settings": settings}
+        return {"settings": settings, "nav_queue_count": _nav_queue_count}
+
+    def _nav_queue_count() -> int:
+        """Jobs badge: queued + approved jobs (same number as Queued on the feed)."""
+        from sqlalchemy import func, select
+
+        from job_agent.dashboard.routes.feed import STATUS_GROUPS
+        from job_agent.db.models import Job
+        from job_agent.db.session import get_session
+
+        try:
+            session = get_session(settings)
+            try:
+                return (
+                    session.scalar(
+                        select(func.count(Job.id)).where(
+                            Job.status.in_(STATUS_GROUPS["queued"])
+                        )
+                    )
+                    or 0
+                )
+            finally:
+                session.close()
+        except Exception:  # DB not initialised yet: no badge rather than a 500
+            return 0
 
     @app.route("/favicon.ico")
     def favicon_ico():

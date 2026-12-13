@@ -215,3 +215,104 @@ def test_lost_task_poll_stops_with_message(page, server):
     page.wait_for_timeout(2500)
     assert len(hits) == n  # polling stopped
     assert json.dumps(page.errors) == "[]"
+
+
+# ---- Accessibility: drawer modal behaviour, chip tab stops, touch targets ----
+
+
+def open_drawer(page, base):
+    page.goto(base + "/")
+    page.wait_for_selector(".job-card")
+    opener = page.locator(".job-card .job-title").first
+    opener.focus()
+    opener.press("Enter")
+    page.wait_for_selector("#drawer.open")
+    page.wait_for_selector("#drawer-body .panel-actions")
+    return opener
+
+
+def test_drawer_traps_focus_and_returns_it(page, server):
+    base = server[0]
+    opener = open_drawer(page, base)
+    assert page.get_attribute("#drawer", "aria-modal") == "true"
+    for _ in range(25):  # more Tab presses than the drawer has stops
+        page.keyboard.press("Tab")
+        assert page.evaluate(
+            "document.getElementById('drawer').contains(document.activeElement)"
+        )
+    for _ in range(25):
+        page.keyboard.press("Shift+Tab")
+        assert page.evaluate(
+            "document.getElementById('drawer').contains(document.activeElement)"
+        )
+    page.evaluate(
+        "document.getElementById('f-q').focus()"
+    )  # stray focus is pulled back
+    assert page.evaluate(
+        "document.getElementById('drawer').contains(document.activeElement)"
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_function(
+        "!document.getElementById('drawer').classList.contains('open')"
+    )
+    assert opener.evaluate("el => el === document.activeElement")
+
+
+def test_platform_chips_are_one_tab_stop_with_arrow_navigation(page, server):
+    base = server[0]
+    page.goto(base + "/")
+    page.wait_for_selector(".job-card")
+    stops = page.evaluate(
+        "[...document.querySelectorAll('.chips input')].filter(i => i.tabIndex >= 0).length"
+    )
+    assert stops == 1
+    page.locator(".chips input").first.focus()
+    page.keyboard.press("ArrowRight")
+    names = page.evaluate("document.activeElement.value")
+    assert names == "indeed"
+    page.keyboard.press("End")
+    assert page.evaluate("document.activeElement.name") == "bookmarked"
+    page.keyboard.press("ArrowRight")  # wraps
+    assert page.evaluate("document.activeElement.value") == "linkedin"
+    page.keyboard.press("Space")
+    page.wait_for_function("location.search.includes('platform=linkedin')")
+    # Tab from the chip group lands outside it (not on the next chip)
+    page.keyboard.press("Tab")
+    assert page.evaluate("!document.activeElement.closest('.chips')")
+
+
+def test_touch_targets_are_44px_on_coarse_pointers(browser, server):
+    ctx = browser.new_context(
+        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+    )
+    pg = ctx.new_page()
+    pg.goto(server[0] + "/")
+    pg.wait_for_selector(".job-card")
+    pg.click("#filters-toggle")
+    sizes = pg.evaluate(
+        """() => [
+            '.job-card .act-apply', '.job-card .act-skip', '.job-card .save-btn',
+            '.job-card .icon-btn[aria-label="Open original posting"]', '.chip > span',
+        ].map(sel => {
+            const r = document.querySelector(sel).getBoundingClientRect();
+            return [sel, Math.round(r.width), Math.round(r.height)];
+        })"""
+    )
+    ctx.close()
+    for sel, w, h in sizes:
+        assert h >= 44 and w >= 44, (sel, w, h)
+
+
+def test_no_horizontal_overflow_at_phone_widths(browser, server):
+    base, settings, _ = server
+    session = get_session(settings)
+    job_id = session.query(Job).first().id
+    session.close()
+    for width, path in [(390, f"/jobs/{job_id}"), (320, "/settings/"), (320, "/")]:
+        ctx = browser.new_context(viewport={"width": width, "height": 800})
+        pg = ctx.new_page()
+        pg.goto(base + path)
+        pg.wait_for_timeout(300)
+        scroll = pg.evaluate("document.documentElement.scrollWidth")
+        ctx.close()
+        assert scroll <= width, (path, width, scroll)

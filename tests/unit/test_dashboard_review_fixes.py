@@ -377,3 +377,93 @@ def test_detail_page_manual_actions_for_api_job(env):
     jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
     html = c.get(f"/jobs/{jid}").data.decode()
     assert "Mark applied" in html and "/queue/approve/" not in html
+
+
+# ---- P2: polish ---------------------------------------------------------------
+
+
+def test_jobs_nav_badge_shows_on_every_page(env):
+    c, settings = env
+    add_job(settings, status=JobStatus.QUEUED, ext="q1")
+    add_job(settings, status=JobStatus.APPROVED, ext="q2")
+    for url in ("/", "/queue/", "/runs/", "/settings/", "/analytics/", "/jobs/"):
+        html = c.get(url).data.decode()
+        assert '<span class="nav-badge">2<' in html, url
+
+
+def test_no_nav_badge_when_nothing_queued(env):
+    c, _ = env
+    assert "nav-badge" not in c.get("/").data.decode()
+
+
+def test_overview_title_and_single_nav_highlight(env):
+    c, _ = env
+    html = c.get("/overview").data.decode()
+    assert "<h2>Overview</h2>" in html and "<h2>Dashboard</h2>" not in html
+    active = [
+        line
+        for line in html.splitlines()
+        if 'class="nav-link' in line and " active" in line
+    ]
+    assert len(active) == 1 and "/overview" in active[0]
+
+
+def test_settings_provider_labels_and_form_labels(env):
+    import re
+
+    c, _ = env
+    html = c.get("/settings/").data.decode()
+    select = html.split('id="ai-provider-select"')[1].split("</select>")[0]
+    assert "OpenRouter" in select and "Openrouter" not in select
+    ids = set(re.findall(r'<(?:input|select|textarea)\b[^>]*\bid="([^"]+)"', html))
+    fors = set(re.findall(r'<label\b[^>]*\bfor="([^"]+)"', html))
+    controls = [
+        m
+        for m in re.findall(r"<(?:input|select|textarea)\b[^>]*>", html)
+        if 'type="hidden"' not in m and 'type="checkbox"' not in m
+    ]
+    assert controls
+    for tag in controls:
+        cid = re.search(r'\bid="([^"]+)"', tag)
+        assert "aria-label=" in tag or (
+            cid and cid.group(1) in ids and cid.group(1) in fors
+        ), tag
+
+
+def test_font_preload_and_drawer_modal(env):
+    c, _ = env
+    html = c.get("/").data.decode()
+    assert 'rel="preload" as="font"' in html and "hanken-grotesk-latin-400" in html
+    assert 'aria-modal="true"' in html
+
+
+def test_platform_chips_show_counts_and_dim_empty(env):
+    c, settings = env
+    add_job(settings, Platform.LINKEDIN)
+    html = c.get("/").data.decode()
+    assert 'class="chip-count">1<' in html
+    assert 'class="chip chip-empty"' in html and "No Dice jobs yet" in html
+    assert "data-roving" in html
+
+
+def test_queue_shows_total_and_pages(env):
+    from job_agent.dashboard.routes.queue import QUEUE_PAGE
+
+    c, settings = env
+    session = get_session(settings)
+    for i in range(QUEUE_PAGE + 7):
+        session.add(
+            Job(
+                external_id=f"q{i}",
+                platform=Platform.LINKEDIN,
+                title=f"Q{i}",
+                company="C",
+                status=JobStatus.QUEUED,
+            )
+        )
+    session.commit()
+    session.close()
+    html = c.get("/queue/").data.decode()
+    assert f"Showing {QUEUE_PAGE} of {QUEUE_PAGE + 7}" in html
+    more = c.get(f"/queue/?n={QUEUE_PAGE * 2}").data.decode()
+    assert "Showing" not in more
