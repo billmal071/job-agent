@@ -68,3 +68,53 @@ def test_retry_restores_stored_description(db_session):
     posting, needs_detail = res[0]
     assert posting.description == "stored text"
     assert needs_detail is False
+
+
+def test_db_unscored_jobs_retried_when_absent_from_search(db_session):
+    _job(db_session, 1, attempts=2, ago_hours=5, desc="stored")  # absent from search
+    _job(db_session, 2, attempts=1, ago_hours=0)  # cooldown
+    _job(db_session, 3, desc="")  # no text and no url: unusable
+    driver = MagicMock()
+    driver.search_jobs.return_value = [_posting(9)]
+    res = _discover_postings(
+        driver,
+        {"keywords": ["k"], "locations": [""]},
+        JobRepository(db_session),
+        platform=Platform.LINKEDIN,
+        db_retry_limit=5,
+    )
+    assert [p.external_id for p, _ in res] == ["e9", "e1"]
+    assert res[1][0].description == "stored"
+    # bounded by the limit
+    res = _discover_postings(
+        driver,
+        {"keywords": ["k"], "locations": [""]},
+        JobRepository(db_session),
+        platform=Platform.LINKEDIN,
+        db_retry_limit=0,
+    )
+    assert [p.external_id for p, _ in res] == ["e9"]
+
+
+def test_old_schema_db_migrated_before_first_job_select(tmp_path):
+    from sqlalchemy import create_engine, select, text
+
+    from job_agent.db import session as dbs
+    from job_agent.db.models import Base
+
+    path = tmp_path / "old.db"
+    eng = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(eng)
+    with eng.begin() as c:
+        c.execute(text("ALTER TABLE jobs DROP COLUMN match_attempts"))
+        c.execute(text("ALTER TABLE jobs DROP COLUMN last_match_attempt_at"))
+    eng.dispose()
+
+    dbs.reset_engine()
+    try:
+        settings = SimpleNamespace(db_path=f"sqlite:///{path}")
+        dbs.init_db(settings)
+        with dbs.get_session(settings) as s:
+            assert s.scalars(select(Job)).all() == []
+    finally:
+        dbs.reset_engine()

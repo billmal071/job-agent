@@ -208,3 +208,107 @@ def test_rate_limit_wait_does_not_shorten_long_retry_after():
     resp = httpx.Response(429, headers={"retry-after": "99999"}, request=req)
     err = httpx.HTTPStatusError("429", request=req, response=resp)
     assert AIClient._rate_limit_wait(err, 0) == 300.0
+
+
+def test_retry_after_http_date_parsed_and_clamped():
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    req = httpx.Request("POST", "https://x")
+    future = format_datetime(
+        datetime.now(timezone.utc) + timedelta(seconds=60), usegmt=True
+    )
+    past = format_datetime(
+        datetime.now(timezone.utc) - timedelta(seconds=60), usegmt=True
+    )
+    for hdr, lo, hi in ((future, 55, 62), (past, 0, 1.01), ("-5", 0, 1.01)):
+        resp = httpx.Response(429, headers={"retry-after": hdr}, request=req)
+        err = httpx.HTTPStatusError("429", request=req, response=resp)
+        assert lo <= AIClient._rate_limit_wait(err, 0) <= hi
+    resp = httpx.Response(429, headers={"retry-after": "garbage"}, request=req)
+    err = httpx.HTTPStatusError("429", request=req, response=resp)
+    assert 2 <= AIClient._rate_limit_wait(err, 0) <= 3
+
+
+def test_no_rate_limit_sleep_after_final_attempt():
+    client = AIClient(_settings(ai_provider="groq", groq_api_key="gsk_x" * 5))
+    client._fallback_provider = "gemini"
+    client._fallback_model = "m"
+    req = httpx.Request("POST", "https://x")
+    resp = httpx.Response(429, headers={"retry-after": "300"}, request=req)
+    err = httpx.HTTPStatusError("429", request=req, response=resp)
+    with (
+        patch.object(client, "_complete_openai_compat", side_effect=err),
+        patch.object(client, "_complete_gemini", return_value="ok"),
+        patch("job_agent.ai.client.time.sleep") as sleep,
+    ):
+        assert client.complete("p", retries=1) == "ok"
+    assert all(c.args[0] < 100 for c in sleep.call_args_list)
+
+
+def _capture_logs(json_output: bool):
+    import io
+    import sys
+
+    from job_agent.utils.logging import get_logger, setup_logging
+
+    root = logging.getLogger()
+    old_handlers, old_level = root.handlers[:], root.level
+    buf = io.StringIO()
+    old_stderr = sys.stderr
+    sys.stderr = buf
+    try:
+        root.handlers = []
+        setup_logging("DEBUG", json_output=json_output)
+        register_secrets(KEY)
+        log = get_logger("t")
+        log.info("req", headers={"x-goog-api-key": KEY, "l": [KEY, {"k": KEY}]})
+        try:
+            raise RuntimeError(f"boom {KEY}")
+        except RuntimeError:
+            log.exception("request_failed")
+    finally:
+        sys.stderr = old_stderr
+        root.handlers = old_handlers
+        root.setLevel(old_level)
+    return buf.getvalue()
+
+
+def test_nested_fields_and_exception_text_redacted_json():
+    out = _capture_logs(json_output=True)
+    assert "request_failed" in out and "x-goog-api-key" in out
+    assert KEY not in out
+
+
+def test_nested_fields_and_exception_text_redacted_console():
+    out = _capture_logs(json_output=False)
+    assert "request_failed" in out and "RuntimeError" in out
+    assert KEY not in out
+
+
+def test_feed_effective_score_treats_legacy_flags_as_unscored(tmp_path):
+    from sqlalchemy import select
+
+    from job_agent.dashboard.routes.feed import _effective_score
+
+    session, ids = _seed_requeue_db(tmp_path)
+    jobs = JobRepository(session)
+    for ext, flags in (("parse", ["parse_error"]), ("dash", ["match-error"])):
+        j = jobs.create(
+            external_id=ext,
+            platform=Platform.LINKEDIN,
+            title=ext,
+            company="Co",
+            url="http://x",
+            status=JobStatus.DISCOVERED,
+        )
+        MatchResultRepository(session).create(job_id=j.id, score=0.5, red_flags=flags)
+        ids[ext] = j.id
+    session.commit()
+    from job_agent.db.models import MatchResult
+
+    rows = dict(session.execute(select(MatchResult.job_id, _effective_score())).all())
+    assert rows[ids["bad"]] is None
+    assert rows[ids["parse"]] is None
+    assert rows[ids["dash"]] == 0.5  # '_' is not a wildcard
+    assert rows[ids["half"]] == 0.5

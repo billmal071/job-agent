@@ -6,6 +6,8 @@ Supports: Anthropic Claude, Google Gemini, Groq, OpenRouter, Ollama (local).
 from __future__ import annotations
 
 import random
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 from typing import Any
 
@@ -222,11 +224,13 @@ class AIClient:
                         attempt=attempt + 1,
                         interval=self._min_call_interval,
                     )
-                    time.sleep(wait)
+                    if attempt < retries - 1:
+                        time.sleep(wait)
                 elif err_class == "server":
                     wait = 2**attempt
                     log.warning("ai_server_error", wait=wait, attempt=attempt + 1)
-                    time.sleep(wait)
+                    if attempt < retries - 1:
+                        time.sleep(wait)
                 else:
                     log.error(
                         "ai_api_error",
@@ -263,10 +267,19 @@ class AIClient:
         retry_after = None
         response = getattr(err, "response", None)
         if response is not None:
+            raw = response.headers.get("retry-after", "")
             try:
-                retry_after = float(response.headers.get("retry-after", ""))
+                retry_after = max(0.0, float(raw))
             except (TypeError, ValueError):
-                retry_after = None
+                try:
+                    when = parsedate_to_datetime(str(raw))
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    retry_after = max(
+                        0.0, (when - datetime.now(timezone.utc)).total_seconds()
+                    )
+                except (TypeError, ValueError, IndexError):
+                    retry_after = None
         base = 2 ** (attempt + 1)
         wait = retry_after if retry_after is not None else base
         return min(MAX_RETRY_AFTER, wait + random.uniform(0, 1))

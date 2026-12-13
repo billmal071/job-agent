@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
@@ -15,6 +17,7 @@ from job_agent.db.models import (
     ApplicationStatus,
     Job,
     JobStatus,
+    MatchResult,
     Platform,
 )
 from job_agent.db.repository import (
@@ -131,8 +134,15 @@ def _discover_postings(
     driver: PlatformDriver,
     search: dict,
     job_repo: JobRepository,
+    platform: Platform | None = None,
+    db_retry_limit: int = 0,
 ) -> list[tuple[JobPosting, bool]]:
-    """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail)."""
+    """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail).
+
+    When ``platform`` and ``db_retry_limit`` are given, unscored DISCOVERED jobs
+    stored for that platform (e.g. reset by ``requeue-match-errors``) are also
+    retried even if they no longer appear in the current search results.
+    """
     results: list[tuple[JobPosting, bool]] = []
     retries: list[tuple[int, JobPosting]] = []
     seen_ids: set = set()
@@ -186,6 +196,45 @@ def _discover_postings(
                     continue
                 seen_ids.add(key)
                 results.append((posting, not posting.description))
+
+    if platform is not None and db_retry_limit > 0:
+        stored = job_repo.session.scalars(
+            select(Job)
+            .outerjoin(MatchResult, MatchResult.job_id == Job.id)
+            .where(
+                Job.platform == platform,
+                Job.status == JobStatus.DISCOVERED,
+                MatchResult.id.is_(None),
+            )
+            .order_by(Job.match_attempts, Job.discovered_at)
+        ).all()
+        db_added = 0
+        for j in stored:
+            if db_added >= db_retry_limit:
+                break
+            if (j.external_id, j.platform) in seen_ids or _in_retry_cooldown(j):
+                continue
+            if not (j.description or j.url):
+                continue
+            retries.append(
+                (
+                    j.match_attempts or 0,
+                    JobPosting(
+                        external_id=j.external_id,
+                        platform=j.platform,
+                        title=j.title,
+                        company=j.company,
+                        location=j.location or "",
+                        description=j.description or "",
+                        url=j.url or "",
+                        salary=j.salary,
+                        easy_apply=bool(j.easy_apply),
+                        remote=bool(j.remote),
+                    ),
+                )
+            )
+            seen_ids.add((j.external_id, j.platform))
+            db_added += 1
 
     # Fresh jobs first; persistently failing retries go last (fewest attempts first)
     retries.sort(key=lambda r: r[0])
@@ -453,9 +502,15 @@ def run_pipeline(
                     continue
 
                 # Discover postings
-                postings_with_flags = _discover_postings(driver, search, job_repo)
-
                 match_cap = settings.matching.max_ai_calls_per_run
+                postings_with_flags = _discover_postings(
+                    driver,
+                    search,
+                    job_repo,
+                    platform=Platform(plat),
+                    db_retry_limit=match_cap,
+                )
+
                 match_attempts_run = 0
                 match_failures_run = 0
 
@@ -474,6 +529,15 @@ def run_pipeline(
                     job = job_repo.get_by_external_id(
                         posting.external_id, posting.platform
                     )
+                    if job is not None:
+                        # Another run may have scored/claimed this job since
+                        # discovery; re-read and skip if no longer pending.
+                        session.refresh(job)
+                        if (
+                            job.match_result is not None
+                            or job.status != JobStatus.DISCOVERED
+                        ):
+                            continue
                     if job is None:
                         job = job_repo.create(
                             external_id=posting.external_id,
