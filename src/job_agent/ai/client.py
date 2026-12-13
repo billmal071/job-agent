@@ -1,6 +1,6 @@
 """Multi-provider AI client with retry logic.
 
-Supports: Anthropic Claude, Google Gemini, Groq, OpenRouter, Ollama (local).
+Supports: Anthropic Claude, Google Gemini, Groq, OpenRouter, OpenAI, Ollama (local).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ PROVIDER_ANTHROPIC = "anthropic"
 PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
 PROVIDER_OPENROUTER = "openrouter"
+PROVIDER_OPENAI = "openai"
 PROVIDER_OLLAMA = "ollama"
 
 # Default models per provider
@@ -29,6 +30,7 @@ DEFAULT_MODELS = {
     PROVIDER_GEMINI: "gemini-flash-latest",  # overridden by settings.gemini_model
     PROVIDER_GROQ: "llama-3.3-70b-versatile",
     PROVIDER_OPENROUTER: "google/gemini-2.0-flash-exp:free",
+    PROVIDER_OPENAI: "gpt-6-luna",  # overridden by settings.openai_model
     PROVIDER_OLLAMA: "llama3.1",
 }
 
@@ -37,6 +39,7 @@ API_URLS = {
     PROVIDER_GEMINI: "https://generativelanguage.googleapis.com/v1beta",
     PROVIDER_GROQ: "https://api.groq.com/openai/v1",
     PROVIDER_OPENROUTER: "https://openrouter.ai/api/v1",
+    PROVIDER_OPENAI: "https://api.openai.com/v1",  # overridden by settings.openai_base_url
     PROVIDER_OLLAMA: "http://localhost:11434",  # overridden by settings.ollama_url
 }
 
@@ -44,29 +47,34 @@ API_URLS = {
 class AIClient:
     """Multi-provider AI client with retry and error handling.
 
-    Supports Anthropic Claude, Google Gemini, Groq, OpenRouter, and Ollama.
+    Supports Anthropic Claude, Google Gemini, Groq, OpenRouter, OpenAI, and Ollama.
     Configure via settings or environment variables:
-        - JOB_AGENT_AI_PROVIDER: anthropic|gemini|groq|openrouter|ollama
+        - JOB_AGENT_AI_PROVIDER: anthropic|gemini|groq|openrouter|openai|ollama
         - JOB_AGENT_ANTHROPIC_API_KEY: for Anthropic
         - JOB_AGENT_GEMINI_API_KEY: for Google Gemini
         - JOB_AGENT_GROQ_API_KEY: for Groq
         - JOB_AGENT_OPENROUTER_API_KEY: for OpenRouter
+        - JOB_AGENT_OPENAI_API_KEY (or OPENAI_API_KEY): for OpenAI
         - Ollama requires no API key (runs locally)
     """
 
     def __init__(self, settings: Settings):
         self.settings = settings
         self.provider = settings.ai_provider
-        default_model = (
-            settings.gemini_model
-            if self.provider == PROVIDER_GEMINI
-            else DEFAULT_MODELS.get(self.provider, DEFAULT_MODELS[PROVIDER_GEMINI])
-        )
+        if self.provider == PROVIDER_GEMINI:
+            default_model = settings.gemini_model
+        elif self.provider == PROVIDER_OPENAI:
+            default_model = settings.openai_model
+        else:
+            default_model = DEFAULT_MODELS.get(
+                self.provider, DEFAULT_MODELS[PROVIDER_GEMINI]
+            )
         self.model = settings.matching.model or default_model
         register_secrets(
             settings.gemini_api_key,
             settings.groq_api_key,
             settings.openrouter_api_key,
+            settings.openai_api_key,
             settings.anthropic_api_key,
         )
         self._http = httpx.Client(timeout=60)
@@ -115,13 +123,19 @@ class AIClient:
                     "OpenRouter API key required. Get one at https://openrouter.ai/keys\n"
                     "Set JOB_AGENT_OPENROUTER_API_KEY env var."
                 )
+        elif self.provider == PROVIDER_OPENAI:
+            if not settings.openai_api_key:
+                raise ValueError(
+                    "OpenAI API key required. Get one at https://platform.openai.com/api-keys\n"
+                    "Set JOB_AGENT_OPENAI_API_KEY (or OPENAI_API_KEY) env var."
+                )
         elif self.provider == PROVIDER_OLLAMA:
             pass  # No API key needed
         else:
             raise ValueError(
                 f"Unknown AI provider: {self.provider}. "
                 f"Supported: {PROVIDER_ANTHROPIC}, {PROVIDER_GEMINI}, {PROVIDER_GROQ}, "
-                f"{PROVIDER_OPENROUTER}, {PROVIDER_OLLAMA}"
+                f"{PROVIDER_OPENROUTER}, {PROVIDER_OPENAI}, {PROVIDER_OLLAMA}"
             )
 
         # Use configurable Ollama URL
@@ -177,6 +191,16 @@ class AIClient:
                     result = self._complete_openai_compat(
                         API_URLS[PROVIDER_OPENROUTER],
                         self.settings.openrouter_api_key,
+                        prompt,
+                        system,
+                        max_tokens,
+                        temperature,
+                    )
+                elif self.provider == PROVIDER_OPENAI:
+                    result = self._complete_openai_compat(
+                        self.settings.openai_base_url.rstrip("/")
+                        or API_URLS[PROVIDER_OPENAI],
+                        self.settings.openai_api_key,
                         prompt,
                         system,
                         max_tokens,
@@ -387,12 +411,16 @@ class AIClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
+        payload: dict[str, Any] = {"model": self.model, "messages": messages}
+        if self.provider == PROVIDER_OPENAI:
+            # Current OpenAI models take max_completion_tokens; reasoning models
+            # reject max_tokens and non-default temperature.
+            payload["max_completion_tokens"] = max_tokens
+            if self.model.lower().startswith(("gpt-4", "gpt-3")):
+                payload["temperature"] = temperature
+        else:
+            payload["max_tokens"] = max_tokens
+            payload["temperature"] = temperature
 
         resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()

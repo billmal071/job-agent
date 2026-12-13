@@ -19,7 +19,7 @@ _SECRET_PATTERNS = [
     # Well-known key shapes (Google, Groq, OpenRouter/OpenAI/Anthropic style)
     re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"),
     re.compile(r"\bgsk_[0-9A-Za-z]{16,}"),
-    re.compile(r"\bsk-[0-9A-Za-z_\-]{16,}"),
+    re.compile(r"\bsk-[0-9A-Za-z_\-]{16,}"),  # OpenAI sk-, sk-proj-, sk-or-, sk-ant-
 ]
 _known_secrets: set[str] = set()
 

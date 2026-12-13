@@ -302,3 +302,70 @@ class TestOllamaCompletion:
         with patch.object(client._http, "post", return_value=mock_response):
             with pytest.raises(RuntimeError, match="empty response"):
                 client._complete_ollama("prompt", "", 100, 0.3)
+
+
+class TestOpenAIProvider:
+    def _client(self, **kw):
+        return AIClient(
+            _settings(
+                ai_provider="openai", openai_api_key="sk-test1234567890abcdef", **kw
+            )
+        )
+
+    def test_missing_key_raises(self):
+        with pytest.raises(ValueError, match="OpenAI API key required"):
+            AIClient(_settings(ai_provider="openai", openai_api_key=""))
+
+    def test_model_configurable(self):
+        assert self._client(openai_model="m-x").model == "m-x"
+        assert self._client().model == DEFAULT_MODELS["openai"]
+
+    def test_env_aliases(self, monkeypatch):
+        monkeypatch.delenv("JOB_AGENT_OPENAI_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-std")
+        assert Settings(_env_file=None).openai_api_key == "sk-std"
+        monkeypatch.setenv("JOB_AGENT_OPENAI_API_KEY", "sk-prefixed")
+        assert Settings(_env_file=None).openai_api_key == "sk-prefixed"
+
+    def test_request_uses_bearer_header_and_base_url(self):
+        client = self._client(openai_base_url="https://proxy.example/v1/")
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "hi"}}]}
+        with patch.object(client._http, "post", return_value=resp) as post:
+            assert client.complete("p", system="s") == "hi"
+        url = post.call_args.args[0]
+        assert url == "https://proxy.example/v1/chat/completions"
+        assert "sk-" not in url
+        auth = post.call_args.kwargs["headers"]["Authorization"]
+        assert auth.startswith("Bearer sk-")
+        payload = post.call_args.kwargs["json"]
+        assert payload["max_completion_tokens"] == 4096
+        assert "max_tokens" not in payload and "temperature" not in payload
+
+    def test_legacy_model_keeps_temperature(self):
+        client = self._client(openai_model="gpt-4.1-mini")
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "hi"}}]}
+        with patch.object(client._http, "post", return_value=resp) as post:
+            client.complete("p")
+        assert post.call_args.kwargs["json"]["temperature"] == 0.3
+
+    @patch("job_agent.ai.client.time")
+    def test_rate_limit_retries_then_succeeds(self, mock_time):
+        mock_time.time.return_value = 0
+        client = self._client()
+        ok = MagicMock()
+        ok.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        with patch.object(
+            client._http, "post", side_effect=[Exception("429 rate limit"), ok]
+        ):
+            assert client.complete("p") == "ok"
+        assert mock_time.sleep.called
+
+    def test_key_scrubbed_from_logs(self):
+        from job_agent.utils.logging import scrub_secrets
+
+        self._client()
+        for key in ("sk-test1234567890abcdef", "sk-proj-AbC123_xyz-0987654321QWERT"):
+            out = scrub_secrets(f"401 Incorrect API key provided: {key}.")
+            assert key not in out

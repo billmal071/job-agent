@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -142,13 +142,14 @@ class DashboardConfig(BaseModel):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="JOB_AGENT_",
+        populate_by_name=True,
         env_nested_delimiter="__",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # AI provider: anthropic, gemini, groq, openrouter, ollama
+    # AI provider: anthropic, gemini, groq, openrouter, openai, ollama
     ai_provider: str = "gemini"
 
     # API keys from environment (set the one for your chosen provider)
@@ -159,6 +160,15 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-flash-latest"
     groq_api_key: str = ""
     openrouter_api_key: str = ""
+    # OpenAI: JOB_AGENT_OPENAI_API_KEY or the standard OPENAI_API_KEY.
+    openai_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("JOB_AGENT_OPENAI_API_KEY", "OPENAI_API_KEY"),
+    )
+    # Default is a current low-cost model; override as OpenAI retires ids.
+    openai_model: str = "gpt-6-luna"
+    # Override for Azure/proxy/compatible gateways (must expose /chat/completions).
+    openai_base_url: str = "https://api.openai.com/v1"
 
     flask_secret_key: str = "change-me"
     database_url: str = ""
