@@ -291,3 +291,73 @@ def requeue_match_errors(session, *, apply: bool = False) -> dict[str, int]:
             job.status = JobStatus.DISCOVERED
         session.commit()
     return {"found": len(rows), "requeued": len(rows) if apply else 0}
+
+
+# Statuses a user has not acted on yet; only these are ever re-filtered.
+_UNREVIEWED = (JobStatus.DISCOVERED, JobStatus.MATCHED)
+
+
+def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
+    """Collapse "X\\nX" duplicated title/company/location text (any status).
+
+    Idempotent. Recomputes the dedupe key of every repaired row.
+    """
+    from sqlalchemy import select
+
+    from job_agent.platforms.base import clean_text
+    from job_agent.utils.job_text import dedupe_key
+
+    repaired = 0
+    for job in session.execute(select(Job)).scalars():
+        changed = False
+        for attr in ("title", "company", "location"):
+            old = getattr(job, attr) or ""
+            if "\n" not in old and "\r" not in old:
+                continue
+            new = clean_text(old)
+            if new != old:
+                changed = True
+                if apply:
+                    setattr(job, attr, new)
+        if changed:
+            repaired += 1
+            if apply:
+                job.dedupe_key = dedupe_key(job.title, job.company, job.location)
+    if apply and repaired:
+        session.commit()
+    return {"repaired": repaired}
+
+
+def reapply_filters(
+    session, profile: dict, cfg, *, apply: bool = False
+) -> dict[str, int]:
+    """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
+
+    Only DISCOVERED/MATCHED, non-bookmarked jobs are considered; anything the
+    user acted on (queued/approved/applied/skipped/saved) is never touched.
+    Idempotent: matching jobs become SKIPPED and drop out of later runs.
+    """
+    from sqlalchemy import select
+
+    from job_agent.orchestrator.prefilter import prefilter_posting
+
+    rows = (
+        session.execute(
+            select(Job)
+            .where(Job.status.in_(_UNREVIEWED))
+            .where(Job.bookmarked.is_(False))
+        )
+        .scalars()
+        .all()
+    )
+    skipped = 0
+    for job in rows:
+        skip = prefilter_posting(job, profile, cfg)
+        if skip is None:
+            continue
+        skipped += 1
+        if apply:
+            skip_job(job, skip.reason)
+    if apply and skipped:
+        session.commit()
+    return {"checked": len(rows), "skipped": skipped}

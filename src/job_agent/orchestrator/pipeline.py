@@ -40,6 +40,8 @@ from job_agent.orchestrator.pipeline_steps import (
     get_matched_skills_for_job,
     match_job,
     cached_match,
+    reapply_filters,
+    repair_duplicated_text,
 )
 from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
@@ -709,6 +711,17 @@ def run_pipeline(
 
     prefetched, prefetch_errors = {}, {}
     try:
+        # Jobs stored before a filter existed are re-checked each run.
+        try:
+            repair_duplicated_text(session, apply=True)
+            refiltered = reapply_filters(
+                session, profile, settings.discovery, apply=True
+            )
+            if refiltered["skipped"]:
+                log.info("stale_jobs_refiltered", **refiltered)
+        except Exception as e:
+            session.rollback()
+            log.warning("reapply_filters_failed", error=str(e))
         # Keyless sources load their feeds concurrently up front.
         if any(is_api_platform(p) for p in platforms_to_run):
             for p in platforms_to_run:

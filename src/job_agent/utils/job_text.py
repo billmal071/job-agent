@@ -83,7 +83,10 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
         "LATAM": r"\blatam\b|\blatin america\b",
         "North America": r"\bnorth america\b",
         "Americas": r"\bamericas\b",
-        "Africa": r"\bafrica\b",
+        "Africa": (
+            r"\bafrica\b|\b(?:egypt|nigeria|ghana|kenya|south africa|morocco"
+            r"|tunisia|ethiopia|uganda|tanzania|rwanda|senegal)\b"
+        ),
         "Australia": r"\baustralia\b",
         "India": r"\bindia\b",
     }.items()

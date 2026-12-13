@@ -180,6 +180,39 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
         )
 
 
+@cli.command("reapply-filters")
+@click.option("--profile", "-p", required=True, help="Path to profile YAML.")
+@click.option(
+    "--dry-run", is_flag=True, help="Only print counts; change nothing in the DB."
+)
+@click.pass_context
+def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None:
+    """Skip stored new jobs that fail the current region/seniority filters.
+
+    Also repairs duplicated "X\\nX" title/company/location text. Jobs you already
+    acted on (queued/applied/skipped/saved) are never touched. Idempotent.
+    """
+    from job_agent.config import load_profile
+    from job_agent.orchestrator.pipeline_steps import (
+        reapply_filters,
+        repair_duplicated_text,
+    )
+
+    settings = ctx.obj["settings"]
+    init_db(settings)
+    prof = load_profile(profile)
+    session = get_session(settings)
+    try:
+        fixed = repair_duplicated_text(session, apply=not dry_run)
+        stats = reapply_filters(session, prof, settings.discovery, apply=not dry_run)
+    finally:
+        session.close()
+    prefix = "Dry run: would repair" if dry_run else "Repaired"
+    click.echo(f"{prefix} {fixed['repaired']} job(s) with duplicated text")
+    verb = "would skip" if dry_run else "skipped"
+    click.echo(f"Checked {stats['checked']} new job(s); {verb} {stats['skipped']}")
+
+
 @cli.command("search")
 @click.option(
     "--platform",

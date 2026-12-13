@@ -1,0 +1,123 @@
+"""reapply-filters: stale stored jobs are skipped, acted-on jobs untouched."""
+
+from __future__ import annotations
+
+import pytest
+from click.testing import CliRunner
+
+import job_agent.main as main_mod
+from job_agent.config import DiscoveryConfig, Settings
+from job_agent.db.models import Job, JobStatus, Platform
+from job_agent.db.session import get_session, init_db, reset_engine
+from job_agent.orchestrator.pipeline_steps import (
+    reapply_filters,
+    repair_duplicated_text,
+)
+
+PROFILE = {"search": {"country": "United States", "experience_level": "senior"}}
+
+
+@pytest.fixture
+def env(tmp_path):
+    reset_engine()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 't.db'}",
+        flask_secret_key="t",
+    )
+    init_db(settings)
+    s = get_session(settings)
+    yield s, settings, tmp_path
+    s.close()
+    reset_engine()
+
+
+def _job(i, status=JobStatus.MATCHED, location="Indore, India", **kw):
+    return Job(
+        external_id=f"x{i}",
+        platform=Platform.LINKEDIN,
+        title=kw.pop("title", "Backend Engineer"),
+        company=kw.pop("company", f"Co{i}"),
+        location=location,
+        status=status,
+        **kw,
+    )
+
+
+def test_skips_only_unreviewed_failing_jobs(env):
+    s, _, _ = env
+    jobs = {
+        "stale": _job(1),
+        "discovered": _job(2, JobStatus.DISCOVERED, "Luxor, Egypt"),
+        "ok": _job(3, location="Austin, TX, United States"),
+        "applied": _job(4, JobStatus.APPLIED),
+        "queued": _job(5, JobStatus.QUEUED),
+        "skipped": _job(6, JobStatus.SKIPPED),
+        "saved": _job(7, bookmarked=True),
+    }
+    s.add_all(jobs.values())
+    s.commit()
+
+    dry = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=False)
+    assert dry == {"checked": 3, "skipped": 2}
+    assert jobs["stale"].status == JobStatus.MATCHED
+
+    out = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
+    assert out["skipped"] == 2
+    assert jobs["stale"].status == JobStatus.SKIPPED
+    assert jobs["stale"].skip_reason
+    assert jobs["discovered"].status == JobStatus.SKIPPED
+    assert jobs["ok"].status == JobStatus.MATCHED
+    assert jobs["applied"].status == JobStatus.APPLIED
+    assert jobs["queued"].status == JobStatus.QUEUED
+    assert not jobs["skipped"].skip_reason
+    assert jobs["saved"].status == JobStatus.MATCHED
+
+    # idempotent
+    assert reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)["skipped"] == 0
+
+
+def test_unknown_profile_country_never_skips(env):
+    s, _, _ = env
+    s.add(_job(1))
+    s.commit()
+    out = reapply_filters(s, {"search": {}}, DiscoveryConfig(), apply=True)
+    assert out == {"checked": 1, "skipped": 0}
+
+
+def test_repair_duplicated_text(env):
+    s, _, _ = env
+    j = _job(
+        1, location="Austin, TX\nAustin, TX", title="Dev\nDev", company="Acme\nAcme"
+    )
+    s.add_all([j, _job(2)])
+    s.commit()
+    assert repair_duplicated_text(s, apply=False) == {"repaired": 1}
+    assert j.title == "Dev\nDev"
+    assert repair_duplicated_text(s, apply=True) == {"repaired": 1}
+    assert (j.title, j.company, j.location) == ("Dev", "Acme", "Austin, TX")
+    assert j.dedupe_key == "acme|dev|austin tx"
+    assert repair_duplicated_text(s, apply=True) == {"repaired": 0}
+
+
+def test_cli_dry_run_and_apply(env, monkeypatch):
+    s, settings, tmp_path = env
+    s.add(_job(1))
+    s.commit()
+    prof = tmp_path / "p.yaml"
+    prof.write_text("search:\n  country: United States\n  experience_level: senior\n")
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    monkeypatch.setattr(main_mod, "init_db", lambda st: None)
+    monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
+    runner = CliRunner()
+
+    res = runner.invoke(main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"])
+    assert res.exit_code == 0, res.output
+    assert "would skip 1" in res.output
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.MATCHED
+
+    res = runner.invoke(main_mod.cli, ["reapply-filters", "-p", str(prof)])
+    assert "skipped 1" in res.output
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED
