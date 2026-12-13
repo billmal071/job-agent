@@ -748,8 +748,22 @@ def run_pipeline(
                 emit(plat, f"skipped ({prefetch_errors[plat]})")
                 continue
             emit(plat, "starting browser")
-            with _open_browser(plat, settings) as browser, ExitStack() as stack:
+            with ExitStack() as stack:
                 bind_contextvars(platform=plat)
+                try:
+                    browser = stack.enter_context(_open_browser(plat, settings))
+                except Exception as exc:
+                    # E.g. a CDP Chrome that is not running: skip this platform
+                    # instead of aborting the whole run.
+                    reason = (str(exc).splitlines() or [type(exc).__name__])[0].rstrip(
+                        ": "
+                    )
+                    msg = f"{plat}: browser unavailable ({reason})"
+                    log.warning("platform_browser_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (browser unavailable)")
+                    continue
                 notice = getattr(browser, "fallback_notice", "")
                 if notice and notice not in warnings:
                     warnings.append(notice)
@@ -760,7 +774,18 @@ def run_pipeline(
                 stack.callback(driver.close)
 
                 emit(plat, "logging in")
-                if not _login_driver(driver, plat, session, ai_client, profile):
+                try:
+                    logged_in = _login_driver(driver, plat, session, ai_client, profile)
+                except Exception as exc:
+                    # One platform's login failure must not abort the others.
+                    reason = str(exc) or type(exc).__name__
+                    msg = f"{plat}: login failed ({reason})"
+                    log.warning("platform_login_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (login failed)")
+                    continue
+                if not logged_in:
                     emit(plat, "skipped (no credentials)")
                     continue
 
