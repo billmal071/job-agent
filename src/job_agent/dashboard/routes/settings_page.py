@@ -18,6 +18,7 @@ from flask import (
 from job_agent.db.session import get_session
 from job_agent.db.repository import CredentialRepository
 from job_agent.db.models import Platform
+from job_agent.notifications import channel_status, send_test_notifications
 from job_agent.utils.crypto import encrypt
 
 bp = Blueprint("settings_page", __name__)
@@ -131,6 +132,7 @@ def index():
             ai_config=ai_config,
             email_config=email_config,
             profiles=profiles,
+            notification_channels=channel_status(settings),
         )
     finally:
         session.close()
@@ -283,6 +285,32 @@ def update_email():
         settings.notification_email = notification_email
 
     flash("Email settings updated.", "success")
+    return redirect(url_for("settings_page.index"))
+
+
+@bp.route("/notifications/test", methods=["POST"])
+def send_test_alert():
+    """Send a labelled test alert to each enabled channel."""
+    settings = current_app.config["SETTINGS"]
+    try:
+        results = send_test_notifications(settings)
+    except Exception:
+        results = {}
+        flash("Test alert failed unexpectedly.", "danger")
+        return redirect(url_for("settings_page.index"))
+    if not results:
+        flash("No notification channels are enabled.", "warning")
+    else:
+        parts = []
+        for ch, ok in results.items():
+            parts.append(
+                f"{ch}: "
+                + ("not configured" if ok is None else "ok" if ok else "failed")
+            )
+        all_ok = all(v is True for v in results.values())
+        flash(
+            "Test alert sent. " + "; ".join(parts), "success" if all_ok else "warning"
+        )
     return redirect(url_for("settings_page.index"))
 
 

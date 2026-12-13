@@ -29,6 +29,7 @@ from job_agent.orchestrator.pipeline_steps import (
     get_matched_skills_for_job,
     match_job,
 )
+from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
 from job_agent.platforms.linkedin.driver import LinkedInDriver
 from job_agent.utils.crypto import decrypt
@@ -149,6 +150,7 @@ def _process_approved_queue(
     candidate_summary: str,
     profile: dict,
     stats: dict,
+    alerts: AlertCollector | None = None,
 ) -> None:
     """Process all APPROVED jobs grouped by platform, each with its own browser."""
     if not approved_jobs:
@@ -177,6 +179,7 @@ def _process_approved_queue(
 
                 for job in jobs:
                     bind_contextvars(job_id=job.id)
+                    pending: tuple[str, str] | None = None
                     if settings.agent.dry_run:
                         log.info("dry_run_approved", title=job.title)
                         job.status = JobStatus.APPLIED
@@ -209,6 +212,7 @@ def _process_approved_queue(
                             candidate_summary=candidate_summary,
                             matched_skills=matched_skills,
                         )
+                        pending = ("auto_applied" if success else "failed", "")
                         if success:
                             stats["applied"] += 1
                             log.info(
@@ -242,6 +246,7 @@ def _process_approved_queue(
                             error=str(e),
                         )
                         job.status = JobStatus.APPLY_FAILED
+                        pending = ("failed", type(e).__name__)
                         app_repo.create_or_update(
                             job_id=job.id,
                             resume_path="",
@@ -251,6 +256,8 @@ def _process_approved_queue(
                         )
 
                     session.commit()
+                    if alerts is not None and pending:
+                        alerts.add_job(pending[0], job, error=pending[1])
 
                 driver.close()
         except Exception as e:
@@ -368,6 +375,7 @@ def run_pipeline(
     resume_tailor = ResumeTailor(ai_client, settings)
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     candidate_summary = build_candidate_summary(profile)
+    alerts = AlertCollector(settings)
 
     try:
         for plat in platforms_to_run:
@@ -436,6 +444,7 @@ def run_pipeline(
                     stats["matched"] += 1
 
                     # Decide
+                    pending: tuple[str, str] | None = None
                     decision = decide_job(job, score, settings)
                     if discover_only and decision == "auto_apply":
                         decision = "queue"
@@ -453,6 +462,10 @@ def run_pipeline(
                                     app_repo=app_repo,
                                     candidate_summary=candidate_summary,
                                     matched_skills=matched_skills,
+                                )
+                                pending = (
+                                    "auto_applied" if success else "failed",
+                                    "",
                                 )
                                 if success:
                                     stats["applied"] += 1
@@ -473,6 +486,7 @@ def run_pipeline(
                                     error=str(e),
                                 )
                                 job.status = JobStatus.APPLY_FAILED
+                                pending = ("failed", type(e).__name__)
                                 app_repo.create_or_update(
                                     job_id=job.id,
                                     resume_path="",
@@ -484,10 +498,15 @@ def run_pipeline(
                             stats["applied"] += 1  # dry run counts
                     elif decision == "queue":
                         stats["queued"] += 1
+                        pending = ("queued", "")
                     else:
                         stats["skipped"] += 1
 
                     session.commit()
+                    if pending:
+                        alerts.add_job(
+                            pending[0], job, score=score.score, error=pending[1]
+                        )
 
                 driver.close()
 
@@ -508,6 +527,7 @@ def run_pipeline(
                     candidate_summary=candidate_summary,
                     profile=profile,
                     stats=stats,
+                    alerts=alerts,
                 )
 
         log.info("pipeline_complete", **stats)
@@ -518,6 +538,8 @@ def run_pipeline(
         log.error("pipeline_failed", error=str(e))
         raise
     finally:
+        # Alerts are sent after all commits; flush never raises.
+        alerts.flush()
         session.close()
 
 
@@ -533,6 +555,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
     profile = load_profile(profile_path) if profile_path else {}
     candidate_summary = build_candidate_summary(profile)
+    alerts = AlertCollector(settings)
 
     try:
         approved_jobs = job_repo.list_by_status(JobStatus.APPROVED)
@@ -565,6 +588,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
                     for job in jobs:
                         bind_contextvars(job_id=job.id)
+                        pending: tuple[str, str] | None = None
                         try:
                             posting = JobPosting(
                                 external_id=job.external_id,
@@ -589,6 +613,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 candidate_summary=candidate_summary,
                                 matched_skills=matched_skills,
                             )
+                            pending = ("auto_applied" if success else "failed", "")
                             if success:
                                 stats["applied"] += 1
                                 log.info(
@@ -624,9 +649,12 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             job.status = JobStatus.APPLY_FAILED
+                            pending = ("failed", type(e).__name__)
                             stats["failed"] += 1
 
                         session.commit()
+                        if pending:
+                            alerts.add_job(pending[0], job, error=pending[1])
 
                     driver.close()
             except Exception as e:
@@ -640,4 +668,5 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         log.error("apply_approved_failed", error=str(e))
         raise
     finally:
+        alerts.flush()
         session.close()

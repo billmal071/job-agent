@@ -105,6 +105,32 @@ def cmd_run(
         engine.start(profile_path=profile, platform=platform)
 
 
+@cli.command("notify-test")
+@click.pass_context
+def cmd_notify_test(ctx: click.Context) -> None:
+    """Send one clearly-labelled test message to each enabled channel."""
+    from job_agent.notifications import send_test_notifications
+
+    settings = ctx.obj["settings"]
+    results = send_test_notifications(settings)
+    if not results:
+        click.echo("No notification channels are enabled (see notifications.* config).")
+        return
+    failed = False
+    for channel, ok in results.items():
+        if ok is None:
+            status = "SKIPPED (enabled but not configured)"
+            failed = True
+        elif ok:
+            status = "OK"
+        else:
+            status = "FAILED"
+            failed = True
+        click.echo(f"{channel}: {status}")
+    if failed:
+        ctx.exit(1)
+
+
 @cli.command("apply-approved")
 @click.pass_context
 def cmd_apply_approved(ctx: click.Context) -> None:
