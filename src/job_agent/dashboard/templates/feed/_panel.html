@@ -1,6 +1,6 @@
 <header class="panel-head">
-    <div class="score score-{{ (match.score if (match and "match_error" not in (match.red_flags or "")) else None)|score_class }} score-lg">
-        {% if match and "match_error" not in (match.red_flags or "") %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none">Not scored</span>{% endif %}
+    <div class="score score-{{ (match.score if (match and "match_error" not in (match.red_flags or "") and "parse_error" not in (match.red_flags or "")) else None)|score_class }} score-lg">
+        {% if match and "match_error" not in (match.red_flags or "") and "parse_error" not in (match.red_flags or "") %}<span class="score-num">{{ (match.score * 100)|round|int }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none">Not scored</span>{% endif %}
     </div>
     <div>
         <h3>{{ job.title }}</h3>
