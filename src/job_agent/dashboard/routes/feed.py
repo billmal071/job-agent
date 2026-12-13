@@ -483,7 +483,9 @@ def skip(job_id: int):
 
 
 # States an undo may restore to / from (the two feed actions and their sources).
-UNDO_FROM_STATUSES = frozenset({JobStatus.APPROVED, JobStatus.SKIPPED})
+UNDO_FROM_STATUSES = frozenset(
+    {JobStatus.APPROVED, JobStatus.SKIPPED, JobStatus.QUEUED}
+)
 
 
 @bp.route("/feed/<int:job_id>/undo", methods=["POST"])

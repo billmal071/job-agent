@@ -19,19 +19,27 @@ class _BoardSource(ApiJobSource):
         self, query: str, location: str, remote: bool, limit: int
     ) -> list[JobPosting]:
         out: list[JobPosting] = []
+        attempted = failed = 0
         for slug in (s.strip() for s in self.config.companies):
             if not slug:
                 continue
+            attempted += 1
             try:
                 resp = self._get_cached(self.board_url(slug))
                 out.extend(self.parse(slug, resp.json()))
             except Exception as e:
+                failed += 1
                 log.warning(
                     "board_fetch_failed",
                     platform=self.platform.value,
                     slug=slug,
                     error=str(e),
                 )
+        if attempted and failed == attempted:
+            # Surface total failure so discovery does not report an empty success.
+            raise RuntimeError(
+                f"{self.platform.value}: all {attempted} configured boards failed"
+            )
         return out
 
     def board_url(self, slug: str) -> str:
