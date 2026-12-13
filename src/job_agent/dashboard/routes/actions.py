@@ -23,21 +23,43 @@ def _get_profiles() -> list[str]:
     )
 
 
-def _resolve_profile_path(profile_name: str | None = None) -> str:
-    """Resolve a profile name to its file path."""
+def default_profile_name(settings=None) -> str:
+    """Profile filename to preselect: the one used by the latest run, else the first."""
+    profiles = _get_profiles()
+    if not profiles:
+        return ""
+    if settings is not None:
+        try:
+            from job_agent.db.repository import AgentRunRepository
+            from job_agent.db.session import get_session
+
+            session = get_session(settings)
+            try:
+                for run in AgentRunRepository(session).get_latest(limit=20):
+                    name = Path(run.profile_name or "").name
+                    if name in profiles:
+                        return name
+            finally:
+                session.close()
+        except Exception:  # pragma: no cover - fall back to alphabetical
+            pass
+    return profiles[0]
+
+
+def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str:
+    """Resolve a profile name to its file path (default: last used, else first)."""
     profiles = _get_profiles()
     if profile_name and profile_name in profiles:
         return str(PROFILES_DIR / profile_name)
-    if profiles:
-        return str(PROFILES_DIR / profiles[0])
-    return ""
+    default = default_profile_name(settings)
+    return str(PROFILES_DIR / default) if default else ""
 
 
 @bp.route("/apply-approved", methods=["POST"])
 def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
-    profile_path = _resolve_profile_path(request.form.get("profile"))
+    profile_path = _resolve_profile_path(request.form.get("profile"), settings)
 
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
@@ -52,7 +74,7 @@ def run_pipeline():
     settings = current_app.config["SETTINGS"]
     profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name)
+    profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
         return '<div class="alert alert-danger">No profile found</div>', 400
@@ -66,6 +88,7 @@ def run_pipeline():
         profile_path,
         platform,
         skip_activity_check=True,
+        on_progress=task_runner.report,
     )
 
     return _status_snippet(task_id)
@@ -77,7 +100,7 @@ def discover_only():
     settings = current_app.config["SETTINGS"]
     profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name)
+    profile_path = _resolve_profile_path(profile_name, settings)
 
     if not profile_path:
         return '<div class="alert alert-danger">No profile found</div>', 400
@@ -92,6 +115,7 @@ def discover_only():
         platform,
         skip_activity_check=True,
         discover_only=True,
+        on_progress=task_runner.report,
     )
 
     return _status_snippet(task_id)
@@ -171,9 +195,27 @@ def _status_snippet(task_id: str) -> str:
         f'hx-trigger="every 2s" '
         f'hx-swap="outerHTML">'
         f'<div class="alert alert-info" style="display:flex;align-items:center;gap:0.5rem;">'
-        f'<span class="spinner"></span> Task started...'
+        f'<span class="spinner"></span> Starting &mdash; this can take a few minutes...'
         f"</div></div>"
     )
+
+
+def _progress_detail(progress: dict) -> str:
+    """Per-platform status lines and warnings for a running task."""
+    parts = []
+    platforms = progress.get("platforms") or {}
+    if platforms:
+        items = "".join(
+            f"<li><strong>{escape(str(name).title())}</strong>: {escape(str(text))}</li>"
+            for name, text in platforms.items()
+        )
+        parts.append(f'<ul class="run-platforms">{items}</ul>')
+    for warning in progress.get("warnings") or []:
+        parts.append(
+            f'<div class="alert alert-warning run-warning">'
+            f'<i class="bi bi-exclamation-triangle"></i> {escape(str(warning))}</div>'
+        )
+    return "".join(parts)
 
 
 def _render_status(info: dict) -> str:
@@ -183,8 +225,8 @@ def _render_status(info: dict) -> str:
 
     if status == "running":
         progress = info.get("progress", {})
-        phase = progress.get("phase", "")
-        phase_text = f" &mdash; {escape(phase)}" if phase else ""
+        detail_html = _progress_detail(progress)
+        phase_text = ""
         cancel_btn = (
             f' <button class="btn btn-ghost btn-sm" '
             f'hx-post="/actions/cancel/{escape(task_id)}" '
@@ -202,7 +244,7 @@ def _render_status(info: dict) -> str:
             f'<div class="alert alert-info" style="display:flex;align-items:center;gap:0.5rem;">'
             f'<span class="spinner"></span> {escape(info["name"])} running{phase_text}...'
             f"{cancel_btn}"
-            f"</div></div>"
+            f"</div>{detail_html}</div>"
         )
     elif status == "completed":
         result = info.get("result", {})
