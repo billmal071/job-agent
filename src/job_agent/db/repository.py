@@ -158,6 +158,20 @@ class JobRepository:
         stmt = select(Job.status, func.count(Job.id)).group_by(Job.status)
         return {status.value: count for status, count in self.session.execute(stmt)}
 
+    def find_by_dedupe_key(
+        self, key: str, exclude: tuple[str, Platform] | None = None
+    ) -> Job | None:
+        """Earliest stored job with this dedupe key (optionally excluding one posting)."""
+        stmt = select(Job).where(Job.dedupe_key == key)
+        if exclude is not None:
+            ext_id, platform = exclude
+            stmt = stmt.where(
+                ~((Job.external_id == ext_id) & (Job.platform == platform))
+            )
+        return self.session.scalars(
+            stmt.order_by(Job.discovered_at.asc()).limit(1)
+        ).first()
+
     def find_cross_platform_duplicate(
         self, title: str, company: str, platform: Platform
     ) -> Job | None:

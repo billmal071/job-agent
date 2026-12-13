@@ -94,6 +94,14 @@ class Job(Base):
     salary: Mapped[str | None] = mapped_column(String(255), nullable=True)
     easy_apply: Mapped[bool] = mapped_column(Boolean, default=False)
     remote: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Region restriction of a remote role ("Asia", "US, Canada"); "" = none.
+    region: Mapped[str] = mapped_column(String(255), default="", nullable=True)
+    # Why the pipeline skipped this job without an AI score (shown in the feed).
+    skip_reason: Mapped[str] = mapped_column(String(255), default="", nullable=True)
+    # company + normalised title + normalised location (see utils.job_text).
+    dedupe_key: Mapped[str | None] = mapped_column(
+        String(600), nullable=True, default=None, index=True
+    )
     status: Mapped[JobStatus] = mapped_column(
         Enum(JobStatus), default=JobStatus.DISCOVERED
     )

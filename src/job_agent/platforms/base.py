@@ -54,6 +54,8 @@ class JobPosting:
     salary: str | None = None
     easy_apply: bool = False
     remote: bool = False
+    # Region restriction (e.g. "Asia", "US, Canada"); "" = unrestricted.
+    region: str = ""
     extra: dict = field(default_factory=dict)
 
 

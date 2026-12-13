@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import re
-
 from job_agent.db.models import Platform
 from job_agent.platforms.api.base import ApiJobSource, html_to_text
 from job_agent.platforms.base import JobPosting
+from job_agent.utils.job_text import (
+    classify_remote,
+    detect_regions,
+    mentions_remote,
+)
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -49,38 +52,27 @@ class _BoardSource(ApiJobSource):
         raise NotImplementedError
 
 
-_REMOTE_RE = re.compile(r"\bremote\b(?!\s+(?:sensing|control|access))", re.IGNORECASE)
-
-
-_NOT_REMOTE_RE = re.compile(
-    r"\b(?:not|non|no|never|isn'?t|aren'?t|without)[\s\-]+(?:fully\s+|100%\s+)?remote\b",
-    re.IGNORECASE,
-)
-
-
 def _is_remote(*texts: str) -> bool:
-    # Check explicit negations ("On-site (not remote)") before the positive match.
-    return any(
-        _REMOTE_RE.search(cleaned)
-        for t in texts
-        if (cleaned := _NOT_REMOTE_RE.sub("", t or ""))
-    )
+    return mentions_remote(*texts)
+
+
+def _region(loc: str) -> str:
+    return ", ".join(detect_regions(loc))
 
 
 def _ashby_remote(j: dict, loc: str) -> bool:
     """workplaceType wins over isRemote (hybrid roles set isRemote too)."""
-    wt = str(j.get("workplaceType") or "").lower()
-    if wt:
-        return wt == "remote"
-    return bool(j.get("isRemote")) or _is_remote(loc)
+    structured = j.get("isRemote")
+    return classify_remote(
+        loc,
+        workplace_type=str(j.get("workplaceType") or ""),
+        structured_remote=bool(structured) if structured is not None else None,
+    )[0]
 
 
 def _lever_remote(j: dict, loc: str) -> bool:
     """Explicit workplaceType wins; fall back to the location heuristic."""
-    wt = str(j.get("workplaceType") or "").lower()
-    if wt and wt != "unspecified":
-        return wt == "remote"
-    return _is_remote(loc)
+    return classify_remote(loc, workplace_type=str(j.get("workplaceType") or ""))[0]
 
 
 class GreenhouseSource(_BoardSource):
@@ -105,6 +97,7 @@ class GreenhouseSource(_BoardSource):
                     description=self._attribute(html_to_text(j.get("content")), url),
                     url=url,
                     remote=_is_remote(loc, j.get("title", "")),
+                    region=_region(loc),
                     extra={"slug": slug, "source": self.source_name},
                 )
             )
@@ -153,6 +146,7 @@ class LeverSource(_BoardSource):
                     url=url,
                     salary=salary,
                     remote=_lever_remote(j, loc),
+                    region=_region(loc),
                     extra={
                         "slug": slug,
                         "source": self.source_name,
@@ -193,6 +187,7 @@ class AshbySource(_BoardSource):
                     url=url,
                     salary=comp or None,
                     remote=_ashby_remote(j, loc),
+                    region=_region(loc),
                     extra={
                         "slug": slug,
                         "source": self.source_name,

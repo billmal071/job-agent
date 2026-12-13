@@ -7,6 +7,7 @@ from defusedxml import ElementTree as ET
 from job_agent.db.models import Platform
 from job_agent.platforms.api.base import ApiJobSource, html_to_text
 from job_agent.platforms.base import JobPosting
+from job_agent.utils.job_text import classify_remote
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -30,19 +31,24 @@ class RemotiveSource(ApiJobSource):
         out = []
         for j in (data or {}).get("jobs", []):
             url = j.get("url", "")
+            loc = j.get("candidate_required_location", "") or ""
+            remote, regions = classify_remote(
+                loc, j.get("title", ""), remote_board=True
+            )
             out.append(
                 JobPosting(
                     external_id=str(j["id"]),
                     platform=self.platform,
                     title=j.get("title", ""),
                     company=j.get("company_name", ""),
-                    location=j.get("candidate_required_location", ""),
+                    location=loc,
                     description=self._attribute(
                         html_to_text(j.get("description")), url
                     ),
                     url=url,
                     salary=j.get("salary") or None,
-                    remote=True,
+                    remote=remote,
+                    region=", ".join(regions),
                     extra={
                         "tags": j.get("tags", []) + [j.get("category", "")],
                         "source": self.source_name,
@@ -77,18 +83,23 @@ class ArbeitnowSource(ApiJobSource):
         out = []
         for j in (data or {}).get("data", []):
             url = j.get("url", "")
+            loc = j.get("location", "") or ""
+            remote, regions = classify_remote(
+                loc, j.get("title", ""), structured_remote=bool(j.get("remote"))
+            )
             out.append(
                 JobPosting(
                     external_id=j["slug"],
                     platform=self.platform,
                     title=j.get("title", ""),
                     company=j.get("company_name", ""),
-                    location=j.get("location", ""),
+                    location=loc,
                     description=self._attribute(
                         html_to_text(j.get("description")), url
                     ),
                     url=url,
-                    remote=bool(j.get("remote")),
+                    remote=remote,
+                    region=", ".join(regions),
                     extra={"tags": j.get("tags", []), "source": self.source_name},
                 )
             )
@@ -113,19 +124,24 @@ class RemoteOKSource(ApiJobSource):
             salary = None
             if j.get("salary_min") and j.get("salary_max"):
                 salary = f"${j['salary_min']}-${j['salary_max']}"
+            loc = j.get("location", "") or "Remote"
+            remote, regions = classify_remote(
+                loc, j.get("position", ""), remote_board=True
+            )
             out.append(
                 JobPosting(
                     external_id=str(j["id"]),
                     platform=self.platform,
                     title=j.get("position", ""),
                     company=j.get("company", ""),
-                    location=j.get("location", "") or "Remote",
+                    location=loc,
                     description=self._attribute(
                         html_to_text(j.get("description")), url
                     ),
                     url=url,
                     salary=salary,
-                    remote=True,
+                    remote=remote,
+                    region=", ".join(regions),
                     extra={
                         "tags": j.get("tags", []),
                         "source": self.source_name,
@@ -167,6 +183,9 @@ class WeWorkRemotelySource(ApiJobSource):
             url = (item.findtext("link") or "").strip()
             guid = (item.findtext("guid") or url).strip()
             region = (item.findtext("region") or "").strip()
+            remote, regions = classify_remote(
+                region or "Remote", title, remote_board=True
+            )
             out.append(
                 JobPosting(
                     external_id=guid,
@@ -178,7 +197,8 @@ class WeWorkRemotelySource(ApiJobSource):
                         html_to_text(item.findtext("description")), url
                     ),
                     url=url,
-                    remote=True,
+                    remote=remote,
+                    region=", ".join(regions),
                     extra={
                         "tags": [category] if category else [],
                         "source": self.source_name,
