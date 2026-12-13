@@ -107,7 +107,7 @@ def test_cli_dry_run_and_apply(env, monkeypatch):
     prof = tmp_path / "p.yaml"
     prof.write_text("search:\n  country: United States\n  experience_level: senior\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
-    monkeypatch.setattr(main_mod, "init_db", lambda st: None)
+    monkeypatch.setattr(main_mod, "init_db", lambda st, **kw: None)
     monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
     runner = CliRunner()
 
@@ -158,3 +158,72 @@ def test_repair_resyncs_stale_keys_on_clean_rows(env):
     repair_duplicated_text(s, apply=True)
     s.expire_all()
     assert s.get(Job, j.id).dedupe_key == "acme|backend dev|austin"
+
+
+CA_PROFILE = {"search": {"country": "Canada"}}
+
+
+def test_dry_run_uses_normalized_text(env):
+    s, _, _ = env
+    s.add(_job(1, location="United\nStates"))
+    s.commit()
+    dry = reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=False)
+    assert dry["skipped"] == 1
+    assert s.query(Job).one().location == "United\nStates"
+    repair_duplicated_text(s, apply=True)
+    assert reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=True)["skipped"] == 1
+
+
+def test_stale_derived_region_is_refreshed(env):
+    s, _, _ = env
+    stale = _job(1, location="Remote excluding US", region="US")
+    explicit = _job(2, location="Remote", region="US")  # platform-supplied
+    s.add_all([stale, explicit])
+    s.commit()
+    out = reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=True)
+    assert out["skipped"] == 1
+    assert stale.status == JobStatus.MATCHED
+    assert explicit.status == JobStatus.SKIPPED
+
+
+def test_bookmark_after_selection_is_not_skipped(env, monkeypatch):
+    from sqlalchemy import update
+
+    import job_agent.orchestrator.pipeline_steps as ps
+
+    s, _, _ = env
+    j = _job(1)
+    s.add(j)
+    s.commit()
+    import job_agent.orchestrator.prefilter as pf
+
+    real = pf.prefilter_posting
+
+    def racing(posting, profile, cfg):
+        s.execute(update(Job).where(Job.id == j.id).values(bookmarked=True))
+        return real(posting, profile, cfg)
+
+    monkeypatch.setattr(pf, "prefilter_posting", racing)
+    out = ps.reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
+    assert out["skipped"] == 0
+    s.expire_all()
+    assert j.status == JobStatus.MATCHED and j.bookmarked
+
+
+def test_cli_dry_run_does_not_backfill(env, monkeypatch):
+    s, settings, tmp_path = env
+    j = _job(1, title="Dev\nDev", location="Austin, TX")
+    s.add(j)
+    s.commit()
+    j.dedupe_key = "stale-key"
+    s.commit()
+    prof = tmp_path / "p.yaml"
+    prof.write_text("search:\n  country: United States\n")
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
+    res = CliRunner().invoke(
+        main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"]
+    )
+    assert res.exit_code == 0, res.output
+    s.expire_all()
+    assert s.query(Job).one().dedupe_key == "stale-key"

@@ -336,6 +336,29 @@ def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
     return {"repaired": repaired}
 
 
+def _projected(job):
+    """Read-only view of a job as the real run would see it after text repair.
+
+    Text is normalized with clean_text, and a stale region derived from the
+    location by an older detector is recomputed. A stored region that the
+    location does not explain (platform-supplied) is preserved.
+    """
+    from types import SimpleNamespace
+
+    from job_agent.platforms.base import clean_text
+    from job_agent.utils.job_text import detect_regions, regions_in_text
+
+    location = clean_text(job.location or "")
+    region = job.region or ""
+    stored = [r.strip() for r in region.split(",") if r.strip()]
+    current = detect_regions(location)
+    if stored and stored != current and set(stored) <= set(regions_in_text(location)):
+        region = ", ".join(current)
+    return SimpleNamespace(
+        title=clean_text(job.title or ""), location=location, region=region
+    )
+
+
 def reapply_filters(
     session, profile: dict, cfg, *, apply: bool = False
 ) -> dict[str, int]:
@@ -362,7 +385,7 @@ def reapply_filters(
     )
     skipped = 0
     for job in rows:
-        skip = prefilter_posting(job, profile, cfg)
+        skip = prefilter_posting(_projected(job), profile, cfg)
         if skip is None:
             continue
         if apply:
@@ -370,7 +393,11 @@ def reapply_filters(
             # (e.g. queued) after the rows were read.
             res = session.execute(
                 update(Job)
-                .where(Job.id == job.id, Job.status.in_(_UNREVIEWED))
+                .where(
+                    Job.id == job.id,
+                    Job.status.in_(_UNREVIEWED),
+                    Job.bookmarked.is_(False),
+                )
                 .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
             )
             if res.rowcount == 0:

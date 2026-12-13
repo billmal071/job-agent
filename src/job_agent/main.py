@@ -200,7 +200,7 @@ def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None
     )
 
     settings = ctx.obj["settings"]
-    init_db(settings)
+    init_db(settings, backfill=not dry_run)
     prof = load_profile(profile)
     session = get_session(settings)
     try:

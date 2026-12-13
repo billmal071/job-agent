@@ -43,12 +43,16 @@ def get_session(settings: Settings | None = None) -> Session:
     return factory()
 
 
-def init_db(settings: Settings | None = None) -> None:
-    """Create all database tables and migrate missing columns."""
+def init_db(settings: Settings | None = None, *, backfill: bool = True) -> None:
+    """Create all database tables and migrate missing columns.
+
+    ``backfill=False`` skips the dedupe-key data rewrite (read-only dry runs).
+    """
     engine = get_engine(settings)
     Base.metadata.create_all(engine)
     _migrate(engine)
-    _backfill_dedupe_keys(engine)
+    if backfill:
+        _backfill_dedupe_keys(engine)
 
 
 def _migrate(engine) -> None:

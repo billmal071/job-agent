@@ -94,7 +94,17 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
 _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
 )
+_PAREN_EXCLUSION_RE = re.compile(
+    r"\([^()]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from"
+    r"|not in)\b[^()]*\)"
+)
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
+
+
+def regions_in_text(text: str) -> list[str]:
+    """Regions named anywhere in text, exclusions ignored (naive match)."""
+    low = (text or "").lower()
+    return [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
 
 
 def detect_regions(text: str) -> list[str]:
@@ -107,10 +117,13 @@ def detect_regions(text: str) -> list[str]:
     low = (text or "").lower()
     if not low.strip():
         return []
+    # A closed parenthesised exclusion is dropped on its own, keeping what
+    # follows: "US (except Alaska), Canada" -> US and Canada.
+    low = _PAREN_EXCLUSION_RE.sub(" ", low)
     excl = _EXCLUSION_RE.search(low)
     if excl:
-        # Only text before the exclusion states eligibility: "US (except
-        # Alaska)" -> US, but "excluding Nigeria" -> no restriction.
+        # An open-ended exclusion has an uncertain boundary, so only text
+        # before it states eligibility: "excluding Nigeria" -> none.
         low = low[: excl.start()]
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
     if found and _WORLDWIDE_RE.search(low):

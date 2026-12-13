@@ -178,11 +178,29 @@ class TestLinkedInLogin:
         auth.context.new_page.return_value = page
         with (
             patch.object(auth, "is_logged_in", return_value=False),
-            patch("job_agent.browser.auth.human_delay") as delay,
+            patch("job_agent.browser.auth.human_delay"),
         ):
             with pytest.raises(RuntimeError):
                 auth._login_linkedin("user", "pass")
-        assert delay.call_count < 100
+        assert page.wait_for_timeout.call_count < 100
+
+    def test_manual_wait_refreshes_url_via_playwright_wait(self):
+        """page.url only updates while Playwright processes events, so the
+        poll must use wait_for_timeout, not time.sleep."""
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        state = {"url": "https://www.linkedin.com/checkpoint/challenge/abc"}
+        type(page).url = property(lambda self: state["url"])
+        page.wait_for_timeout.side_effect = lambda ms: state.update(
+            url="https://www.linkedin.com/feed/"
+        )
+        with (
+            patch.object(auth, "is_logged_in", return_value=True),
+            patch("job_agent.browser.auth.human_delay"),
+        ):
+            assert auth._login_linkedin("user", "pass") is page
+        assert page.wait_for_timeout.called
 
     def test_session_needs_url_and_element(self):
         auth = _make_auth()
