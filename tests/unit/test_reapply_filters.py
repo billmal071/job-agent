@@ -121,3 +121,15 @@ def test_cli_dry_run_and_apply(env, monkeypatch):
     assert "skipped 1" in res.output
     s.expire_all()
     assert s.query(Job).one().status == JobStatus.SKIPPED
+
+
+def test_other_profiles_jobs_untouched(env):
+    s, _, _ = env
+    mine = _job(1, profile_name="me")
+    other = _job(2, profile_name="other")
+    s.add_all([mine, other])
+    s.commit()
+    prof = {**PROFILE, "name": "me"}
+    assert reapply_filters(s, prof, DiscoveryConfig(), apply=True)["skipped"] == 1
+    assert mine.status == JobStatus.SKIPPED
+    assert other.status == JobStatus.MATCHED

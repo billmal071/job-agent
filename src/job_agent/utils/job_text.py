@@ -91,6 +91,9 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
         "India": r"\bindia\b",
     }.items()
 }
+_EXCLUSION_RE = re.compile(
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
+)
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
 
 
@@ -104,6 +107,8 @@ def detect_regions(text: str) -> list[str]:
     low = (text or "").lower()
     if not low.strip():
         return []
+    if _EXCLUSION_RE.search(low):
+        return []  # "excluding Nigeria" lists exclusions, not eligibility
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
     if found and _WORLDWIDE_RE.search(low):
         return []

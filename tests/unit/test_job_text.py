@@ -234,3 +234,8 @@ def test_prefilter_posting_respects_config():
     assert prefilter_posting(p, profile, off).code == "region"
     none = DiscoveryConfig(seniority_filter=False, region_filter=False)
     assert prefilter_posting(p, profile, none) is None
+
+
+def test_detect_regions_countries_and_exclusions():
+    assert detect_regions("Luxor, Egypt") == ["Africa"]
+    assert detect_regions("Remote (excluding Nigeria)") == []

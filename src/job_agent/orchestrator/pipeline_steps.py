@@ -337,7 +337,7 @@ def reapply_filters(
     user acted on (queued/approved/applied/skipped/saved) is never touched.
     Idempotent: matching jobs become SKIPPED and drop out of later runs.
     """
-    from sqlalchemy import select
+    from sqlalchemy import select, update
 
     from job_agent.orchestrator.prefilter import prefilter_posting
 
@@ -346,6 +346,8 @@ def reapply_filters(
             select(Job)
             .where(Job.status.in_(_UNREVIEWED))
             .where(Job.bookmarked.is_(False))
+            # Jobs belong to the profile that discovered them.
+            .where(Job.profile_name.in_((profile.get("name", "") or "", "")))
         )
         .scalars()
         .all()
@@ -355,9 +357,19 @@ def reapply_filters(
         skip = prefilter_posting(job, profile, cfg)
         if skip is None:
             continue
-        skipped += 1
         if apply:
-            skip_job(job, skip.reason)
-    if apply and skipped:
+            # Conditional write: never clobber a status the user changed
+            # (e.g. queued) after the rows were read.
+            res = session.execute(
+                update(Job)
+                .where(Job.id == job.id, Job.status.in_(_UNREVIEWED))
+                .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
+            )
+            if res.rowcount == 0:
+                continue
+            log.info("job_prefilter_skipped", job_id=job.id, reason=skip.reason)
+        skipped += 1
+    if apply:
         session.commit()
+        session.expire_all()
     return {"checked": len(rows), "skipped": skipped}
