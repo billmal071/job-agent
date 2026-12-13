@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import sys
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -177,11 +179,20 @@ def test_orphaned_running_runs_marked_failed(env):
     s.close()
 
 
+@contextlib.contextmanager
+def _fake_camoufox(**kw):
+    """Inject a fake camoufox.pkgman so tests don't depend on the package."""
+    pkgman = MagicMock(camoufox_path=MagicMock(**kw))
+    pkg = MagicMock(pkgman=pkgman)
+    with patch.dict(sys.modules, {"camoufox": pkg, "camoufox.pkgman": pkgman}):
+        yield
+
+
 def test_camoufox_missing_falls_back_to_playwright(settings):
     from job_agent.browser.manager import BrowserManager
 
     mgr = BrowserManager(settings, use_camoufox=True)
-    with patch("camoufox.pkgman.camoufox_path", side_effect=FileNotFoundError):
+    with _fake_camoufox(side_effect=FileNotFoundError):
         assert mgr._camoufox_cached() is False
     assert mgr._use_camoufox is False
     assert "Camoufox" in mgr.fallback_notice
@@ -191,7 +202,7 @@ def test_camoufox_cached_does_not_fall_back(settings):
     from job_agent.browser.manager import BrowserManager
 
     mgr = BrowserManager(settings, use_camoufox=True)
-    with patch("camoufox.pkgman.camoufox_path", return_value=MagicMock()):
+    with _fake_camoufox(return_value=MagicMock()):
         assert mgr._camoufox_cached() is True
     assert mgr.fallback_notice == ""
 
