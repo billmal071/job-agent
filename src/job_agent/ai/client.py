@@ -47,6 +47,14 @@ API_URLS = {
 }
 
 
+# Groq reasoning models (gpt-oss) count reasoning tokens against max_tokens, so a
+# small cap can be spent entirely on reasoning and return empty content. We set
+# a low reasoning_effort and add headroom on top of the caller's answer budget.
+GROQ_REASONING_PREFIXES = ("openai/gpt-oss",)
+GROQ_REASONING_HEADROOM = 512
+GROQ_REASONING_EFFORTS = ("low", "medium", "high")
+
+
 # Upper bound on a single rate-limit sleep; honours a provider's Retry-After.
 MAX_RETRY_AFTER = 300.0
 
@@ -377,7 +385,7 @@ class AIClient:
         else:
             raise ValueError(f"Unknown provider: {prov}")
         return self._complete_openai_compat(
-            base, key, prompt, system, max_tokens, temperature, seed=seed
+            base, key, prompt, system, max_tokens, temperature, seed=seed, effort=effort
         )
 
     @staticmethod
@@ -524,6 +532,7 @@ class AIClient:
         max_tokens: int,
         temperature: float,
         seed: int | None = None,
+        effort: str | None = None,
     ) -> str:
         """Complete using OpenAI-compatible API (Groq, OpenRouter, etc.)."""
         url = f"{base_url}/chat/completions"
@@ -549,6 +558,14 @@ class AIClient:
             payload["temperature"] = temperature
         if seed is not None:
             payload["seed"] = seed
+        if base_url == API_URLS[PROVIDER_GROQ] and self.model.lower().startswith(
+            GROQ_REASONING_PREFIXES
+        ):
+            level = (effort or "").lower()
+            payload["reasoning_effort"] = (
+                level if level in GROQ_REASONING_EFFORTS else "low"
+            )
+            payload["max_tokens"] = max_tokens + GROQ_REASONING_HEADROOM
 
         resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()

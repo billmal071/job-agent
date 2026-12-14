@@ -89,7 +89,8 @@
                 res.addEventListener('htmx:afterSettle', function restore() {
                   res.removeEventListener('htmx:afterSettle', restore);
                   var c = document.querySelector('.job-card[data-job-id="' + keepId + '"]');
-                  if (c) { c.classList.add('active'); }
+                  // Never override a selection made while the refresh was in flight.
+                  if (c && !document.querySelector('.job-card.active')) { c.classList.add('active'); }
                 }, { once: true });
               }
               htmx.trigger(f, 'feedrefresh');
