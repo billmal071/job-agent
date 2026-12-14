@@ -9,7 +9,6 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from job_agent.config import Settings
@@ -202,21 +201,20 @@ class AlertCollector:
 
         from job_agent.notifications import notify_all
 
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="notify")
+        def _send_all() -> None:
+            for event_type, title, body in messages:
+                try:
+                    notify_all(self.settings, title, body, event_type)
+                except Exception as e:
+                    log.error("alert_send_failed", error=type(e).__name__)
+
+        # Daemon thread: a hung endpoint must not keep the process alive past
+        # the flush timeout (a ThreadPoolExecutor worker is joined at exit).
+        worker = threading.Thread(target=_send_all, name="notify", daemon=True)
         try:
-
-            def _send_all() -> None:
-                for event_type, title, body in messages:
-                    try:
-                        notify_all(self.settings, title, body, event_type)
-                    except Exception as e:
-                        log.error("alert_send_failed", error=type(e).__name__)
-
-            fut = pool.submit(_send_all)
-            done, _ = wait([fut], timeout=FLUSH_TIMEOUT_SECONDS)
-            if not done:
+            worker.start()
+            worker.join(timeout=FLUSH_TIMEOUT_SECONDS)
+            if worker.is_alive():
                 log.warning("alert_flush_timeout")
         except Exception as e:
             log.error("alert_flush_failed", error=type(e).__name__)
-        finally:
-            pool.shutdown(wait=False)

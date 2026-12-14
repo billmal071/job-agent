@@ -278,6 +278,50 @@ class TestOpenAICompatCompletion:
                 )
 
 
+class TestGroqReasoningModel:
+    def _post(self, model, effort=None, max_tokens=128):
+        client = AIClient(_settings(ai_provider="groq"))
+        client.model = model
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        with patch.object(client._http, "post", return_value=resp) as post:
+            client._complete_openai_compat(
+                "https://api.groq.com/openai/v1",
+                "k",
+                "p",
+                "",
+                max_tokens,
+                0.0,
+                effort=effort,
+            )
+        return post.call_args.kwargs["json"]
+
+    def test_gpt_oss_gets_low_effort_and_headroom(self):
+        payload = self._post("openai/gpt-oss-120b")
+        assert payload["reasoning_effort"] == "low"
+        assert payload["max_tokens"] == 128 + 512
+
+    def test_headroom_is_capped_at_model_limit(self):
+        assert (
+            self._post("openai/gpt-oss-120b", max_tokens=65536)["max_tokens"] == 65536
+        )
+
+    def test_effort_is_honoured_and_unknown_falls_back_to_low(self):
+        assert self._post("openai/gpt-oss-120b", "high")["reasoning_effort"] == "high"
+        assert self._post("openai/gpt-oss-120b", "off")["reasoning_effort"] == "low"
+
+    def test_non_reasoning_model_is_untouched(self):
+        payload = self._post("llama-3.1-8b-instant")
+        assert "reasoning_effort" not in payload
+        assert payload["max_tokens"] == 128
+
+    def test_dispatch_passes_effort_through(self):
+        client = AIClient(_settings(ai_provider="groq"))
+        with patch.object(client, "_complete_openai_compat", return_value="ok") as m:
+            client.complete("hi", effort="medium")
+        assert m.call_args.kwargs["effort"] == "medium"
+
+
 class TestOllamaCompletion:
     def test_parses_valid_response(self):
         s = _settings(ai_provider="ollama")

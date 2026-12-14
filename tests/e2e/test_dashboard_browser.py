@@ -128,6 +128,46 @@ def test_mark_applied_removes_card_and_undo_restores(page, server):
     assert status_of(settings, "Epsilon API Role") == JobStatus.QUEUED
 
 
+def test_undo_refresh_does_not_override_newer_selection(page, server):
+    base, settings, _ = server
+    page.goto(base + "/")
+    card = page.locator(".job-card", has_text="Epsilon API Role")
+    card.locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function(
+        "![...document.querySelectorAll('.job-card')]"
+        ".some(c => c.textContent.includes('Epsilon API Role'))"
+    )
+    # Make the first card the keyboard selection, then simulate the user
+    # selecting a different card while the undo refresh is in flight (this
+    # listener runs before the restore listener registered on click).
+    page.evaluate(
+        """() => {
+          const cards = () => [...document.querySelectorAll('.job-card')];
+          cards().forEach(c => c.classList.remove('active'));
+          cards()[0].classList.add('active');
+        }"""
+    )
+    page.evaluate(
+        """() => {
+          const res = document.getElementById('feed-results');
+          res.addEventListener('htmx:afterSettle', () => {
+            const cs = [...document.querySelectorAll('.job-card')];
+            cs.forEach(c => c.classList.remove('active'));
+            cs[cs.length - 1].classList.add('active');
+            window.__newer = cs[cs.length - 1].dataset.jobId;
+          }, { once: true });
+        }"""
+    )
+    page.click(".toast-undo")
+    page.wait_for_function("window.__newer")
+    page.wait_for_timeout(200)
+    active = page.eval_on_selector_all(
+        ".job-card.active", "els => els.map(e => e.dataset.jobId)"
+    )
+    assert active == [page.evaluate("window.__newer")]
+
+
 def test_queue_page_undo_without_filter_form(page, server):
     base, settings, _ = server
     page.goto(base + "/queue/")
