@@ -294,7 +294,9 @@ def requeue_match_errors(session, *, apply: bool = False) -> dict[str, int]:
 
 
 # Statuses a user has not acted on yet; only these are ever re-filtered.
-_UNREVIEWED = (JobStatus.DISCOVERED, JobStatus.MATCHED)
+# QUEUED is the pipeline's "awaiting your review" state (shown under To review),
+# not something the user chose, so it is still re-filterable.
+_UNREVIEWED = (JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED)
 
 
 def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
@@ -364,8 +366,9 @@ def reapply_filters(
 ) -> dict[str, int]:
     """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
 
-    Only DISCOVERED/MATCHED, non-bookmarked jobs are considered; anything the
-    user acted on (queued/approved/applied/skipped/saved) is never touched.
+    Only DISCOVERED/MATCHED/QUEUED (awaiting review), non-bookmarked jobs are
+    considered; anything the user acted on (approved/applied/skipped/saved) is
+    never touched.
     Idempotent: matching jobs become SKIPPED and drop out of later runs.
     """
     from sqlalchemy import select, update
