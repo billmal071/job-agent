@@ -167,8 +167,19 @@ def truncate_reason(text: str, limit: int = RUN_REASON_MAX) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
 
 
+def safe_url(value) -> str:
+    """Only http(s)/mailto links may reach an href or window.open.
+
+    Job URLs come from scraped third-party postings; ``javascript:`` or
+    ``data:`` values would otherwise run script on click.
+    """
+    url = str(value or "").strip()
+    return url if url.lower().startswith(("http://", "https://", "mailto:")) else ""
+
+
 def register(app) -> None:
     env = app.jinja_env
+    env.filters["safe_url"] = safe_url
     env.filters["clean_title"] = clean_title
     env.filters["reason_parts"] = reason_parts
     env.filters["duration"] = duration_label

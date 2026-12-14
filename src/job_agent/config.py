@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -264,13 +264,36 @@ class Settings(BaseSettings):
     discord_webhook_url: str = ""
 
     # Telegram
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
+    telegram_bot_token: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "JOB_AGENT_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"
+        ),
+    )
+    telegram_chat_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("JOB_AGENT_TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_ID"),
+    )
 
     # Discord bot (for interactive slash commands)
-    discord_bot_token: str = ""
-    discord_application_id: str = ""
-    discord_public_key: str = ""
+    discord_bot_token: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "JOB_AGENT_DISCORD_BOT_TOKEN", "DISCORD_BOT_TOKEN"
+        ),
+    )
+    discord_application_id: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "JOB_AGENT_DISCORD_APPLICATION_ID", "DISCORD_APPLICATION_ID"
+        ),
+    )
+    discord_public_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "JOB_AGENT_DISCORD_PUBLIC_KEY", "DISCORD_PUBLIC_KEY"
+        ),
+    )
 
     # Ollama
     ollama_url: str = "http://localhost:11434"
@@ -386,5 +409,25 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
 
 def load_profile(profile_path: str | Path) -> dict[str, Any]:
     """Load a job search profile from YAML."""
-    with open(profile_path) as f:
-        return yaml.safe_load(f) or {}
+    try:
+        with open(profile_path) as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+        problem = getattr(e, "problem", None) or "syntax error"
+        raise ValueError(f"Profile {profile_path} is not valid YAML{where}: {problem}")
+    if not data:
+        raise ValueError(f"Profile {profile_path} is empty; start from example.yaml")
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Profile {profile_path} must be a YAML mapping (key: value), "
+            f"got {type(data).__name__}"
+        )
+    for section in ("personal", "search", "skills"):
+        if data.get(section) is not None and not isinstance(data[section], dict):
+            raise ValueError(
+                f"Profile {profile_path}: '{section}' must be a mapping, "
+                f"got {type(data[section]).__name__}"
+            )
+    return data

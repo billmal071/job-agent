@@ -10,7 +10,7 @@
 {% set reason = ((job.skip_reason if (skipped_out and job.skip_reason) else (m.reasoning if m else (job.skip_reason or ''))))|reason_parts %}
 {% set st = status_tag(job, f.status) %}
 {% set title = job.title|clean_title %}
-<li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or ('queued' if api else 'approved') in vis) else '0' }}" data-keep-applied="{{ '1' if (not vis or 'applied' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url }}" tabindex="-1">
+<li class="job-card" data-job-id="{{ job.id }}" data-keep-apply="{{ '1' if (not vis or ('queued' if api else 'approved') in vis) else '0' }}" data-keep-applied="{{ '1' if (not vis or 'applied' in vis) else '0' }}" data-keep-skip="{{ '1' if (not vis or 'skipped' in vis) else '0' }}"{% if f.bookmarked %} data-saved-view="1"{% endif %} data-url="{{ job.url|safe_url }}" tabindex="-1">
     <div class="score score-{{ sc|score_class }}"{% if pct is not none %} style="--p: {{ pct }}"{% endif %} role="img" aria-label="{{ 'Match ' ~ pct ~ ' percent' if pct is not none else 'Not scored' }}">
         {% if pct is not none %}<span class="score-num">{{ pct }}</span><span class="score-pct">%</span>{% else %}<span class="score-num score-none" title="{{ 'Skipped before scoring' if job.skip_reason else 'AI scoring failed or pending; will retry' }}">Not scored</span>{% endif %}
     </div>
@@ -46,7 +46,7 @@
             <i class="bi bi-x-lg" aria-hidden="true"></i> Not applying
         </button>
         {% elif can_apply or can_skip %}
-        <button type="button" class="btn btn-success act-apply" data-job-action="apply" data-job-id="{{ job.id }}"{% if api %} data-open-url="{{ job.url }}" data-new-status="queued"{% endif %}
+        <button type="button" class="btn btn-success act-apply" data-job-action="apply" data-job-id="{{ job.id }}"{% if api %} data-open-url="{{ job.url|safe_url }}" data-new-status="queued"{% endif %}
                 hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="{{ 'Open and apply to' if api else 'Approve' }} {{ title }} at {{ job.company }}{{ '' if api else ' for apply' }}" title="{{ 'Open the posting and queue it for manual apply (a)' if api else 'Approve for apply (a). Applications are submitted by Apply approved.' }}">
             <i class="bi {{ 'bi-box-arrow-up-right' if api else 'bi-check2' }}" aria-hidden="true"></i> {{ 'Open &amp; apply'|safe if api else 'Approve' }}
         </button>
@@ -56,6 +56,6 @@
         </button>
         {% endif %}
         {% include "feed/_save_btn.html" %}
-        {% if job.url %}<a class="icon-btn" href="{{ job.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
+        {% if job.url %}<a class="icon-btn" href="{{ job.url|safe_url }}" target="_blank" rel="noopener noreferrer" aria-label="Open original posting" title="Open original (o)"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
     </div>
 </li>

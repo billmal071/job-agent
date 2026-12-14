@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from job_agent.ai.client import AIClient
@@ -11,6 +12,23 @@ from job_agent.platforms.base import JobPosting
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
+
+
+def _strip_code_fence(text: str) -> str:
+    """Remove a wrapping ```markdown fence some models add around the output."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    return text.strip()
+
+
+def safe_filename(value: str, limit: int = 60) -> str:
+    """Make a company/id string safe to use as a single file name."""
+    cleaned = re.sub(r"[^\w.-]+", "_", value, flags=re.UNICODE)
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip("._")
+    return cleaned[:limit] or "job"
 
 
 class ResumeTailor:
@@ -44,6 +62,12 @@ class ResumeTailor:
             max_tokens=4096,
             temperature=0.3,
         )
+
+        tailored = _strip_code_fence(tailored)
+        if not tailored:
+            # An empty/truncated answer would otherwise become a blank PDF that
+            # gets submitted to an employer.
+            raise ValueError("AI returned an empty tailored resume")
 
         log.info("resume_tailored", job_id=job.external_id, company=job.company)
         return tailored
@@ -236,7 +260,7 @@ class ResumeTailor:
             output_dir = str(self.settings.data_dir / "resumes")
 
         tailored_md = self.tailor(job, key_skills)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
         pdf_path = f"{output_dir}/{safe_name}.pdf"
 
         return self.generate_pdf(tailored_md, pdf_path)

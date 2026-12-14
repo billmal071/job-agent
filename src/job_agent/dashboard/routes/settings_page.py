@@ -76,7 +76,14 @@ def _write_env_var(key: str, value: str) -> None:
             new_lines.append("\n")
         new_lines.append(f"{upper_key}={value}\n")
 
+    # The file holds API keys and passwords: keep it owner-only.
+    if not _ENV_PATH.exists():
+        _ENV_PATH.touch(mode=0o600)
     _ENV_PATH.write_text("".join(new_lines))
+    try:
+        _ENV_PATH.chmod(0o600)
+    except OSError:
+        pass
 
 
 def _secret_status(value: str) -> str:

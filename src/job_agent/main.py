@@ -11,10 +11,68 @@ from job_agent.config import load_settings
 from job_agent.db.models import Platform
 from job_agent.db.session import get_session, init_db, schema_needs_migration
 from job_agent.utils.crypto import encrypt
-from job_agent.utils.logging import setup_logging
+from job_agent.utils.logging import scrub_secrets, setup_logging
 
 
-@click.group()
+def _describe_error(exc: BaseException) -> str:
+    """One-line, secret-free, user-facing description of an unexpected error."""
+    import httpx
+    import yaml
+    from pydantic import ValidationError
+    from sqlalchemy.exc import SQLAlchemyError
+
+    if isinstance(exc, FileNotFoundError):
+        msg = f"File not found: {exc.filename or exc}"
+    elif isinstance(exc, yaml.YAMLError):
+        msg = f"Invalid YAML: {exc}"
+    elif isinstance(exc, ValidationError):
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'value'}: {e['msg']}"
+            for e in exc.errors()
+        )
+        msg = f"Invalid configuration: {problems}"
+    elif isinstance(exc, SQLAlchemyError):
+        orig = str(getattr(exc, "orig", None) or exc)
+        low = orig.lower()
+        if "locked" in low or "busy" in low:
+            hint = "another process (dashboard or a running agent) is using it; retry shortly"
+        elif "not a database" in low or "malformed" in low or "corrupt" in low:
+            hint = "the file looks corrupt; restore a backup or move it aside"
+        else:
+            hint = "check ~/.job-agent/agent.db and JOB_AGENT_DATABASE_URL"
+        msg = f"Database error ({orig}): {hint}."
+    elif isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        host = exc.request.url.host
+        hint = " - check the API key" if code in (401, 403) else ""
+        msg = f"HTTP {code} from {host}{hint}"
+    elif isinstance(exc, httpx.HTTPError):
+        msg = f"Network error ({type(exc).__name__}): check your connection/proxy."
+    elif isinstance(exc, (ValueError, RuntimeError)) and str(exc):
+        msg = str(exc)
+    else:
+        msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    return scrub_secrets(msg)
+
+
+class _FriendlyGroup(click.Group):
+    """Turn unexpected exceptions into a one-line error unless --log-level DEBUG."""
+
+    def invoke(self, ctx: click.Context):  # type: ignore[override]
+        try:
+            return super().invoke(ctx)
+        except (click.ClickException, click.exceptions.Exit, click.Abort):
+            raise
+        except Exception as exc:
+            if ctx.params.get("log_level") == "DEBUG":
+                raise
+            raise click.ClickException(
+                _describe_error(exc)
+                + "\n(re-run with --log-level DEBUG for a traceback)"
+            ) from exc
+
+
+@click.group(cls=_FriendlyGroup)
 @click.option("--config", "-c", default=None, help="Path to config YAML override.")
 @click.option(
     "--log-level",
@@ -358,8 +416,8 @@ def cmd_bot_setup(ctx: click.Context) -> None:
         chat_id = click.prompt("  Your chat ID")
 
         click.echo("\n  Add these to your .env file:")
-        click.echo(f"    TELEGRAM_BOT_TOKEN={token}")
-        click.echo(f"    TELEGRAM_CHAT_ID={chat_id}")
+        click.echo(f"    JOB_AGENT_TELEGRAM_BOT_TOKEN={token}")
+        click.echo(f"    JOB_AGENT_TELEGRAM_CHAT_ID={chat_id}")
 
         env_path = Path(".env")
         if click.confirm("\n  Write to .env automatically?", default=True):
@@ -368,11 +426,11 @@ def cmd_bot_setup(ctx: click.Context) -> None:
                 existing = env_path.read_text()
                 for line in existing.splitlines():
                     if not line.startswith(
-                        ("TELEGRAM_BOT_TOKEN=", "TELEGRAM_CHAT_ID=")
+                        ("JOB_AGENT_TELEGRAM_BOT_TOKEN=", "JOB_AGENT_TELEGRAM_CHAT_ID=")
                     ):
                         lines.append(line)
-            lines.append(f"TELEGRAM_BOT_TOKEN={token}")
-            lines.append(f"TELEGRAM_CHAT_ID={chat_id}")
+            lines.append(f"JOB_AGENT_TELEGRAM_BOT_TOKEN={token}")
+            lines.append(f"JOB_AGENT_TELEGRAM_CHAT_ID={chat_id}")
             env_path.write_text("\n".join(lines) + "\n")
             click.echo("  Saved to .env\n")
         click.echo("  Start with: job-agent bot telegram\n")
@@ -393,9 +451,9 @@ def cmd_bot_setup(ctx: click.Context) -> None:
         pub_key = click.prompt("  Public Key")
 
         click.echo("\n  Add these to your .env file:")
-        click.echo(f"    DISCORD_BOT_TOKEN={bot_token}")
-        click.echo(f"    DISCORD_APPLICATION_ID={app_id}")
-        click.echo(f"    DISCORD_PUBLIC_KEY={pub_key}")
+        click.echo(f"    JOB_AGENT_DISCORD_BOT_TOKEN={bot_token}")
+        click.echo(f"    JOB_AGENT_DISCORD_APPLICATION_ID={app_id}")
+        click.echo(f"    JOB_AGENT_DISCORD_PUBLIC_KEY={pub_key}")
 
         env_path = Path(".env")
         if click.confirm("\n  Write to .env automatically?", default=True):
@@ -405,15 +463,15 @@ def cmd_bot_setup(ctx: click.Context) -> None:
                 for line in existing.splitlines():
                     if not line.startswith(
                         (
-                            "DISCORD_BOT_TOKEN=",
-                            "DISCORD_APPLICATION_ID=",
-                            "DISCORD_PUBLIC_KEY=",
+                            "JOB_AGENT_DISCORD_BOT_TOKEN=",
+                            "JOB_AGENT_DISCORD_APPLICATION_ID=",
+                            "JOB_AGENT_DISCORD_PUBLIC_KEY=",
                         )
                     ):
                         lines.append(line)
-            lines.append(f"DISCORD_BOT_TOKEN={bot_token}")
-            lines.append(f"DISCORD_APPLICATION_ID={app_id}")
-            lines.append(f"DISCORD_PUBLIC_KEY={pub_key}")
+            lines.append(f"JOB_AGENT_DISCORD_BOT_TOKEN={bot_token}")
+            lines.append(f"JOB_AGENT_DISCORD_APPLICATION_ID={app_id}")
+            lines.append(f"JOB_AGENT_DISCORD_PUBLIC_KEY={pub_key}")
             env_path.write_text("\n".join(lines) + "\n")
             click.echo("  Saved to .env\n")
 
@@ -462,12 +520,26 @@ def cmd_setup(ctx: click.Context) -> None:
     init_db(settings)
     click.echo(f"  Database created at: {settings.db_path}\n")
 
-    # Step 2: API key check
+    # Step 2: API key check (for the configured provider)
     click.echo("Step 2: Checking API key...")
-    if settings.anthropic_api_key:
-        click.echo("  Anthropic API key found in environment.\n")
+    provider = settings.ai_provider
+    key_attr = {
+        "anthropic": settings.anthropic_api_key,
+        "gemini": settings.gemini_api_key,
+        "groq": settings.groq_api_key,
+        "openrouter": settings.openrouter_api_key,
+        "openai": settings.openai_api_key,
+    }
+    if provider == "ollama":
+        click.echo("  Provider is ollama (local): no API key needed.\n")
+    elif key_attr.get(provider):
+        click.echo(f"  {provider} API key found.\n")
     else:
-        click.echo("  WARNING: ANTHROPIC_API_KEY not set in .env or environment.")
+        click.echo(
+            f"  WARNING: no API key for provider '{provider}'. Set "
+            f"JOB_AGENT_{provider.upper()}_API_KEY in .env or the environment "
+            "(or change JOB_AGENT_AI_PROVIDER)."
+        )
         click.echo("  Set it before running the agent.\n")
 
     # Step 3: Add credentials
@@ -498,7 +570,7 @@ def cmd_setup(ctx: click.Context) -> None:
         "  1. Create a profile: cp config/profiles/example.yaml config/profiles/myprofile.yaml"
     )
     click.echo("  2. Edit the profile with your preferences")
-    click.echo("  3. Add your master resume to config/resumes/master.md")
+    click.echo("  3. Add your master resume to config/resumes/master.pdf")
     click.echo("  4. Run: job-agent run --profile config/profiles/myprofile.yaml")
     click.echo("  5. Or start the dashboard: job-agent dashboard")
 

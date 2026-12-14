@@ -40,6 +40,56 @@ def _cleanup_orphaned_runs(settings: Settings) -> None:
         log.debug("orphaned_run_cleanup_skipped", error=str(e))
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# Signed server-to-server webhooks: no browser, no Origin header.
+_CSRF_EXEMPT_PREFIXES = ("/discord/",)
+
+
+def _install_request_guards(app: Flask, settings: Settings) -> None:
+    """CSRF / DNS-rebinding protection and security headers.
+
+    The dashboard has no login, so anything that can reach it can approve jobs,
+    trigger applications or change settings. Browsers attach ``Origin`` (and
+    ``Sec-Fetch-Site``) to cross-site writes, so a state-changing request whose
+    origin differs from the Host header is refused. Requests without either
+    header (curl, tests) are not browser-driven and stay allowed.
+    """
+    from urllib.parse import urlparse
+
+    from flask import abort
+
+    bind_host = (settings.dashboard.host or "").strip().lower()
+    loopback_only = bind_host in _LOOPBACK_HOSTS
+
+    @app.before_request
+    def _guard():
+        host = (request.host or "").rsplit(":", 1)[0].strip("[]").lower()
+        if loopback_only and host and host not in _LOOPBACK_HOSTS:
+            # DNS rebinding: a hostile page resolving its domain to 127.0.0.1.
+            abort(400, "Unexpected Host header")
+        if request.method not in _UNSAFE_METHODS:
+            return None
+        if request.path.startswith(_CSRF_EXEMPT_PREFIXES):
+            return None
+        if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            abort(403, "Cross-site request refused")
+        origin = request.headers.get("Origin") or request.headers.get("Referer")
+        if origin and origin != "null":
+            if urlparse(origin).netloc.lower() != request.host.lower():
+                abort(403, "Cross-origin request refused")
+        elif origin == "null":
+            abort(403, "Cross-origin request refused")
+        return None
+
+    @app.after_request
+    def _headers(resp):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        return resp
+
+
 def create_app(settings: Settings | None = None) -> Flask:
     """Create and configure the Flask application."""
     if settings is None:
@@ -63,6 +113,8 @@ def create_app(settings: Settings | None = None) -> Flask:
     else:
         app.config["SECRET_KEY"] = settings.flask_secret_key
     app.config["SETTINGS"] = settings
+
+    _install_request_guards(app, settings)
 
     # Custom Jinja2 filters
     def from_json(value):

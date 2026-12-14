@@ -30,7 +30,7 @@
         </div>
 
         {% if job.url %}
-        <a href="{{ job.url }}" target="_blank" class="btn btn-ghost btn-sm mb-3">
+        <a href="{{ job.url|safe_url }}" target="_blank" class="btn btn-ghost btn-sm mb-3">
             <i class="bi bi-box-arrow-up-right"></i> View on {{ job.platform|platform_name }}
         </a>
         {% endif %}
@@ -133,7 +133,7 @@
         </div>
         {% elif job is api_job and job.status.value == 'queued' %}
         <div style="display: grid; gap: 0.5rem;">
-            <button class="btn btn-success" data-open-url="{{ job.url }}"
+            <button class="btn btn-success" data-open-url="{{ job.url|safe_url }}"
                     hx-post="/feed/{{ job.id }}/apply" hx-swap="none"
                     hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
                 <i class="bi bi-box-arrow-up-right"></i> Open &amp; apply

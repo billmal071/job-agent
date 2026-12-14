@@ -145,7 +145,7 @@
                         <tr>
                             <td>
                                 {% if msg.recipient_profile_url and msg.message_type != 'email' %}
-                                <a href="{{ msg.recipient_profile_url }}" target="_blank" style="font-weight: 600;">{{ msg.recipient_name }}</a>
+                                <a href="{{ msg.recipient_profile_url|safe_url }}" target="_blank" style="font-weight: 600;">{{ msg.recipient_name }}</a>
                                 {% else %}
                                 <span style="font-weight: 600; color: var(--text-primary);">{{ msg.recipient_name }}</span>
                                 {% endif %}

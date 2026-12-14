@@ -115,7 +115,9 @@ Write a {{ tone }} cover letter for the following job application.
 - Show enthusiasm for the specific company and role
 - Highlight the most relevant matched skills
 - Include a clear call to action
-- Do NOT fabricate experiences, projects, or accomplishments not present in the candidate summary
+- Do NOT fabricate experiences, projects, employers, years of experience or accomplishments not present in the candidate summary
+- Do NOT use placeholders such as [Your Name], [Phone Number] or [Email Address]
+- End with "Sincerely," followed by{% if candidate_name %} the name "{{ candidate_name }}"{% else %} nothing (no name line){% endif %}
 - Output ONLY the cover letter text, no headers or formatting instructions
 """)
 
@@ -172,6 +174,7 @@ Answer the following job application screening question by selecting the best op
 - You MUST respond with EXACTLY one of the available options listed above
 - Do not add any explanation, just the exact option text
 - Pick the option that best represents the candidate's qualifications
+- Use ONLY facts stated in the candidate profile; for work authorization, visa sponsorship, citizenship or relocation, infer only from the candidate's stated country and locations
 - If none of the options are a perfect fit, pick the closest match
 - Output ONLY the exact option text, nothing else
 """)
@@ -241,7 +244,9 @@ Answer the following job application screening question based on the candidate's
 - Answer concisely and honestly
 - If it's a yes/no question, answer definitively
 - If it asks for years of experience, give a specific number
-- If it asks about salary expectations, use {{ salary_expectation }} as a guide
+{% if salary_expectation %}- If it asks about salary expectations, use {{ salary_expectation }} as a guide (the currency is not specified; do not assume one or convert)
+{% else %}- If it asks about salary expectations, answer "Negotiable" - never invent a figure
+{% endif %}- Use ONLY facts stated in the candidate profile. Never invent employers, years of experience, degrees, salary figures, visa/work-authorization status or citizenship
 - If the question asks about something not covered in the candidate profile, respond with "N/A"
 - Output ONLY the answer text
 """)

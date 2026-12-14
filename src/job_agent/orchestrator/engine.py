@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+import signal
+import threading
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
@@ -21,6 +24,7 @@ class OrchestratorEngine:
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._current_run_id: int | None = None
 
     def run_once(
         self,
@@ -40,6 +44,7 @@ class OrchestratorEngine:
             platform=platform or "all",
         )
         session.commit()
+        self._current_run_id = agent_run.id
 
         # Bind run context so all downstream logs include run_id
         bind_contextvars(run_id=agent_run.id, platform=platform or "all")
@@ -90,6 +95,16 @@ class OrchestratorEngine:
             session.commit()
             return stats
 
+        except (KeyboardInterrupt, SystemExit):
+            # Ctrl-C / SIGTERM mid-run: don't leave the row RUNNING forever.
+            session.rollback()
+            run_repo.finish(
+                agent_run.id,
+                RunStatus.CANCELLED,
+                error_message="Interrupted by signal before the run finished",
+            )
+            session.commit()
+            raise
         except Exception as e:
             run_repo.finish(
                 agent_run.id,
@@ -99,6 +114,7 @@ class OrchestratorEngine:
             session.commit()
             raise
         finally:
+            self._current_run_id = None
             clear_contextvars()
             session.close()
 
@@ -116,6 +132,8 @@ class OrchestratorEngine:
             profile=profile_path,
         )
 
+        self._recover_orphans()
+
         scheduler = BlockingScheduler()
         scheduler.add_job(
             self.run_once,
@@ -125,10 +143,71 @@ class OrchestratorEngine:
             kwargs={"discover_only": discover_only},
             id="pipeline",
             next_run_time=datetime.now(timezone.utc),  # Run immediately first
+            max_instances=1,
+            coalesce=True,
         )
 
+        stop_count = 0
+
+        def _on_signal(signum, _frame):
+            nonlocal stop_count
+            stop_count += 1
+            name = signal.Signals(signum).name
+            if stop_count == 1:
+                log.info("scheduler_stop_requested", signal=name)
+                # Stop scheduling; a run in progress is allowed to finish.
+                threading.Thread(
+                    target=scheduler.shutdown, kwargs={"wait": False}, daemon=True
+                ).start()
+            else:
+                log.warning("scheduler_forced_exit", signal=name)
+                self._cancel_current_run()
+                os._exit(130)
+
+        previous = {
+            sig: signal.signal(sig, _on_signal)
+            for sig in (signal.SIGINT, signal.SIGTERM)
+        }
         try:
             scheduler.start()
-        except (KeyboardInterrupt, SystemExit):
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
             log.info("scheduler_stopped")
-            scheduler.shutdown()
+
+    def _cancel_current_run(self) -> None:
+        """Mark this process's in-flight run CANCELLED (forced shutdown)."""
+        run_id = self._current_run_id
+        if run_id is None:
+            return
+        session = get_session(self.settings)
+        try:
+            AgentRunRepository(session).finish(
+                run_id,
+                RunStatus.CANCELLED,
+                error_message="Interrupted by forced shutdown",
+            )
+            session.commit()
+        except Exception as e:
+            log.warning("cancel_current_run_failed", error=str(e))
+        finally:
+            session.close()
+
+    def _recover_orphans(self, older_than: timedelta = timedelta(hours=2)) -> None:
+        """Mark RUNNING rows left by a killed process as FAILED.
+
+        There is no heartbeat, so age is the only signal; the threshold spares
+        a live run owned by another process (dashboard or ``run --once``).
+        """
+        session = get_session(self.settings)
+        try:
+            count = AgentRunRepository(session).mark_orphaned_running(
+                older_than=older_than
+            )
+            session.commit()
+            if count:
+                log.warning("orphaned_runs_marked_failed", count=count)
+        except Exception as e:
+            log.warning("orphaned_run_cleanup_failed", error=str(e))
+        finally:
+            session.close()

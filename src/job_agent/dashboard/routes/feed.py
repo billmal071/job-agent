@@ -10,6 +10,7 @@ from flask import Blueprint, current_app, make_response, render_template, reques
 from markupsafe import Markup
 from sqlalchemy import and_, case, func, or_, select
 
+from job_agent.ai.resume_tailor import safe_filename
 from job_agent.dashboard.routes.actions import (
     _get_profiles,
     default_profile_name,
@@ -737,7 +738,7 @@ def panel(job_id: int):
             return '<div class="empty-state"><p>Job not found</p></div>', 404
         match = job.match_result
         resume_dir = Path(settings.data_dir / "resumes")
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
         return render_template(
             "feed/_panel.html",
             job=job,

@@ -52,7 +52,7 @@ uv sync
 # Install Playwright browsers
 uv run playwright install chromium
 
-# Initialize the database
+# Initialize the database (or run the interactive wizard: uv run job-agent setup)
 uv run job-agent init-db
 
 # Start the dashboard
@@ -83,7 +83,8 @@ cp .env.example .env
 ```bash
 cp config/profiles/example.yaml config/profiles/myprofile.yaml
 # Edit myprofile.yaml with your preferences
-# Place your resume at config/resumes/master.pdf
+mkdir -p config/resumes
+cp /path/to/your-resume.pdf config/resumes/master.pdf
 ```
 
 ### Run the Pipeline
@@ -100,6 +101,12 @@ uv run job-agent run --profile config/profiles/myprofile.yaml
 
 # Apply to approved review queue jobs
 uv run job-agent apply-approved
+
+# Discover and score only (no auto-apply, no approved queue)
+uv run job-agent run --profile config/profiles/myprofile.yaml --once --discover-only
+
+# Send a test message to each enabled notification channel
+uv run job-agent notify-test
 
 # Search without applying
 uv run job-agent search --platform linkedin --query "Python Developer" --location "Remote"
@@ -184,8 +191,8 @@ Manage your job queue from your phone via interactive bot commands.
 uv run job-agent bot setup
 
 # Or set manually in .env:
-# TELEGRAM_BOT_TOKEN=your-token-from-botfather
-# TELEGRAM_CHAT_ID=your-chat-id
+# JOB_AGENT_TELEGRAM_BOT_TOKEN=your-token-from-botfather
+# JOB_AGENT_TELEGRAM_CHAT_ID=your-chat-id
 
 # Start the bot (long-polling, no public URL needed)
 uv run job-agent bot telegram
@@ -197,9 +204,9 @@ Discord uses slash commands via HTTP interactions — requires the dashboard to 
 
 ```bash
 # Set in .env:
-# DISCORD_BOT_TOKEN=your-bot-token
-# DISCORD_APPLICATION_ID=your-app-id
-# DISCORD_PUBLIC_KEY=your-public-key
+# JOB_AGENT_DISCORD_BOT_TOKEN=your-bot-token
+# JOB_AGENT_DISCORD_APPLICATION_ID=your-app-id
+# JOB_AGENT_DISCORD_PUBLIC_KEY=your-public-key
 
 # Register slash commands (instant for a specific guild)
 uv run job-agent bot discord-register --guild-id YOUR_GUILD_ID

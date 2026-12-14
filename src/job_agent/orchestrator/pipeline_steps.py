@@ -245,18 +245,34 @@ def generate_cold_email_draft(
 
 
 def build_candidate_summary(profile: dict) -> str:
-    """Build a candidate summary string from a profile dict."""
+    """Build a candidate summary string from a profile dict.
+
+    Only facts present in the profile go in: the AI prompts treat this as the
+    sole source of truth about the candidate.
+    """
     parts: list[str] = []
+    personal = profile.get("personal") or {}
+    if full_name := personal.get("full_name"):
+        parts.append(f"Name: {full_name}")
     if name := profile.get("name"):
         parts.append(f"Target Role: {name}")
-    search = profile.get("search", {})
+    search = profile.get("search") or {}
     if exp := search.get("experience_level"):
         parts.append(f"Experience Level: {exp}")
-    skills = profile.get("skills", {})
+    if country := search.get("country"):
+        parts.append(f"Country (based in): {country}")
+    if locs := search.get("locations"):
+        parts.append(f"Locations: {', '.join(str(x) for x in locs)}")
+    if remote := search.get("remote_preference"):
+        parts.append(f"Remote Preference: {remote}")
+    skills = profile.get("skills") or {}
     if req := skills.get("required"):
         parts.append(f"Required Skills: {', '.join(req)}")
     if pref := skills.get("preferred"):
         parts.append(f"Preferred Skills: {', '.join(pref)}")
+    if salary := search.get("salary_minimum"):
+        # The currency is not recorded in the profile: never assume dollars.
+        parts.append(f"Minimum Salary: {salary} (currency not specified)")
     return "\n".join(parts)
 
 

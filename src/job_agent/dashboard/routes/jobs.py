@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template, request, current_app, send_file
 
+from job_agent.ai.resume_tailor import safe_filename
 from job_agent.db.session import get_session
 from job_agent.db.repository import JobRepository
 from job_agent.db.models import JobStatus, Platform
@@ -185,7 +186,7 @@ def detail(job_id: int):
 
         # Check for existing tailored resume
         resume_dir = Path(settings.data_dir / "resumes")
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
         existing_pdf = resume_dir / f"{safe_name}.pdf"
         existing_md = resume_dir / f"{safe_name}.md"
 
@@ -246,7 +247,7 @@ def preview_resume(job_id: int):
         # Save markdown draft for editing
         resume_dir = Path(settings.data_dir / "resumes")
         resume_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
         md_path = resume_dir / f"{safe_name}.md"
         md_path.write_text(tailored_md)
 
@@ -285,7 +286,7 @@ def save_resume(job_id: int):
 
         resume_dir = Path(settings.data_dir / "resumes")
         resume_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
 
         # Save markdown
         md_path = resume_dir / f"{safe_name}.md"
@@ -320,7 +321,7 @@ def download_resume(job_id: int):
             return "Job not found", 404
 
         resume_dir = Path(settings.data_dir / "resumes")
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = safe_filename(f"{job.company}_{job.external_id}")
         pdf_path = resume_dir / f"{safe_name}.pdf"
 
         if not pdf_path.exists():

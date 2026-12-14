@@ -297,24 +297,9 @@ class BaseApplicator(ABC):
     @staticmethod
     def _build_candidate_summary(profile: dict) -> str:
         """Build a candidate summary string from a profile dict."""
-        parts: list[str] = []
-        if name := profile.get("name"):
-            parts.append(f"Target Role: {name}")
-        search = profile.get("search") or {}
-        if exp := search.get("experience_level"):
-            parts.append(f"Experience Level: {exp}")
-        if locs := search.get("locations"):
-            parts.append(f"Locations: {', '.join(locs)}")
-        if remote := search.get("remote_preference"):
-            parts.append(f"Remote Preference: {remote}")
-        skills = profile.get("skills") or {}
-        if req := skills.get("required"):
-            parts.append(f"Required Skills: {', '.join(req)}")
-        if pref := skills.get("preferred"):
-            parts.append(f"Preferred Skills: {', '.join(pref)}")
-        if salary := search.get("salary_minimum"):
-            parts.append(f"Minimum Salary: ${salary:,}")
-        return "\n".join(parts)
+        from job_agent.orchestrator.pipeline_steps import build_candidate_summary
+
+        return build_candidate_summary(profile)
 
     def _fill_field(self, field: FormField, answer: FieldAnswer) -> None:
         """Dispatch to the appropriate field filler based on type."""
