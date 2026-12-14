@@ -40,6 +40,8 @@ from job_agent.orchestrator.pipeline_steps import (
     get_matched_skills_for_job,
     match_job,
     cached_match,
+    reapply_filters,
+    repair_duplicated_text,
 )
 from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
@@ -709,6 +711,17 @@ def run_pipeline(
 
     prefetched, prefetch_errors = {}, {}
     try:
+        # Jobs stored before a filter existed are re-checked each run.
+        try:
+            repair_duplicated_text(session, apply=True)
+            refiltered = reapply_filters(
+                session, profile, settings.discovery, apply=True
+            )
+            if refiltered["skipped"]:
+                log.info("stale_jobs_refiltered", **refiltered)
+        except Exception as e:
+            session.rollback()
+            log.warning("reapply_filters_failed", error=str(e))
         # Keyless sources load their feeds concurrently up front.
         if any(is_api_platform(p) for p in platforms_to_run):
             for p in platforms_to_run:
@@ -748,8 +761,22 @@ def run_pipeline(
                 emit(plat, f"skipped ({prefetch_errors[plat]})")
                 continue
             emit(plat, "starting browser")
-            with _open_browser(plat, settings) as browser, ExitStack() as stack:
+            with ExitStack() as stack:
                 bind_contextvars(platform=plat)
+                try:
+                    browser = stack.enter_context(_open_browser(plat, settings))
+                except Exception as exc:
+                    # E.g. a CDP Chrome that is not running: skip this platform
+                    # instead of aborting the whole run.
+                    reason = (str(exc).splitlines() or [type(exc).__name__])[0].rstrip(
+                        ": "
+                    )
+                    msg = f"{plat}: browser unavailable ({reason})"
+                    log.warning("platform_browser_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (browser unavailable)")
+                    continue
                 notice = getattr(browser, "fallback_notice", "")
                 if notice and notice not in warnings:
                     warnings.append(notice)
@@ -760,7 +787,19 @@ def run_pipeline(
                 stack.callback(driver.close)
 
                 emit(plat, "logging in")
-                if not _login_driver(driver, plat, session, ai_client, profile):
+                try:
+                    logged_in = _login_driver(driver, plat, session, ai_client, profile)
+                except Exception as exc:
+                    # One platform's login failure must not abort the others.
+                    session.rollback()  # a failed credential query must not poison later platforms
+                    reason = str(exc) or type(exc).__name__
+                    msg = f"{plat}: login failed ({reason})"
+                    log.warning("platform_login_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (login failed)")
+                    continue
+                if not logged_in:
                     emit(plat, "skipped (no credentials)")
                     continue
 

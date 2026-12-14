@@ -9,7 +9,7 @@ import click
 
 from job_agent.config import load_settings
 from job_agent.db.models import Platform
-from job_agent.db.session import get_session, init_db
+from job_agent.db.session import get_session, init_db, schema_needs_migration
 from job_agent.utils.crypto import encrypt
 from job_agent.utils.logging import setup_logging
 
@@ -178,6 +178,47 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
         click.echo(
             f"Dry run: found {stats['found']} job(s) to requeue. Re-run with --apply."
         )
+
+
+@cli.command("reapply-filters")
+@click.option("--profile", "-p", required=True, help="Path to profile YAML.")
+@click.option(
+    "--dry-run", is_flag=True, help="Only print counts; change nothing in the DB."
+)
+@click.pass_context
+def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None:
+    """Skip stored new jobs that fail the current region/seniority filters.
+
+    Also repairs duplicated "X\\nX" title/company/location text. Filter
+    reapplication excludes jobs you already acted on (queued/applied/skipped/
+    saved); text repair covers every status. Idempotent.
+    """
+    from job_agent.config import load_profile
+    from job_agent.orchestrator.pipeline_steps import (
+        reapply_filters,
+        repair_duplicated_text,
+    )
+
+    settings = ctx.obj["settings"]
+    if dry_run:
+        # Dry run must not touch the DB at all: no create/migrate/backfill.
+        if schema_needs_migration(settings):
+            raise click.ClickException(
+                "Database schema needs migration; run without --dry-run first."
+            )
+    else:
+        init_db(settings)
+    prof = load_profile(profile)
+    session = get_session(settings)
+    try:
+        fixed = repair_duplicated_text(session, apply=not dry_run)
+        stats = reapply_filters(session, prof, settings.discovery, apply=not dry_run)
+    finally:
+        session.close()
+    prefix = "Dry run: would repair" if dry_run else "Repaired"
+    click.echo(f"{prefix} {fixed['repaired']} job(s) with duplicated text")
+    verb = "would skip" if dry_run else "skipped"
+    click.echo(f"Checked {stats['checked']} new job(s); {verb} {stats['skipped']}")
 
 
 @cli.command("search")

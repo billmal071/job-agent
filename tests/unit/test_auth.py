@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.browser.auth import AuthManager
+from job_agent.browser.auth import AuthManager, linkedin_url_is_app
 from job_agent.db.models import Platform
 
 
@@ -119,45 +119,30 @@ class TestLinkedInLogin:
         auth = _make_auth()
         page = _make_page(url="https://www.linkedin.com/login")
         auth.context.new_page.return_value = page
-
-        # URL changes from /login to /feed/ after form submission
-        url_seq = iter(
-            [
-                "https://www.linkedin.com/login",
-                "https://www.linkedin.com/login",
-                "https://www.linkedin.com/feed/",
-                "https://www.linkedin.com/feed/",
-                "https://www.linkedin.com/feed/",
-            ]
-        )
-        type(page).url = property(
-            lambda self: next(url_seq, "https://www.linkedin.com/feed/")
-        )
+        state = {"url": "https://www.linkedin.com/login"}
+        type(page).url = property(lambda self: state["url"])
 
         def locator_side_effect(selector):
             loc = MagicMock()
-            if "#username" in selector:
-                loc.count.return_value = 1
-                loc.is_visible.return_value = True
-            else:
-                loc.count.return_value = 0
-                loc.is_visible.return_value = False
+            loc.count.return_value = 1 if "#username" in selector else 0
+            loc.is_visible.return_value = "#username" in selector
             return loc
 
         page.locator.side_effect = locator_side_effect
 
-        # is_logged_in: False initially (not logged in), True after form submission
-        login_calls = iter([False, False, True, True])
+        def submit(*a, **k):
+            state["url"] = "https://www.linkedin.com/feed/"
+
         with (
             patch.object(
                 auth,
                 "is_logged_in",
-                side_effect=lambda plat, pg: next(login_calls, True),
+                side_effect=lambda plat, pg: "/feed" in state["url"],
             ),
             patch("job_agent.browser.auth.human_type") as mock_type,
+            patch("job_agent.browser.auth.human_click", side_effect=submit),
         ):
             auth._login_linkedin("user@example.com", "secret")
-            # human_type should have been called for username and password
             assert mock_type.call_count >= 2
 
     def test_login_fails_raises_error(self):
@@ -165,14 +150,95 @@ class TestLinkedInLogin:
         page = _make_page(url="https://www.linkedin.com/login")
         auth.context.new_page.return_value = page
 
-        locator = MagicMock()
-        locator.count.return_value = 0
-        locator.is_visible.return_value = False
-        page.locator.return_value = locator
-
         with patch.object(auth, "is_logged_in", return_value=False):
             with pytest.raises(RuntimeError, match="LinkedIn login failed"):
                 auth._login_linkedin("user", "pass")
+
+    def test_ad_tracking_url_on_challenge_is_not_success(self):
+        """Dogfood bug: an ad-tracker URL while on a challenge page must not
+        count as login success, even if a logged-in-looking element matches."""
+        auth = _make_auth()
+        page = _make_page(url="https://ad.doubleclick.net/feed/track")
+        auth.context.new_page.return_value = page
+        page.locator.return_value.count.return_value = 1  # element "present"
+        with pytest.raises(RuntimeError, match="no logged-in session"):
+            auth._login_linkedin("user", "pass")
+
+    def test_challenge_page_is_not_success(self):
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        page.locator.return_value.count.return_value = 1
+        with pytest.raises(RuntimeError, match="LinkedIn login failed"):
+            auth._login_linkedin("user", "pass")
+
+    def test_manual_wait_is_capped(self):
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        with (
+            patch.object(auth, "is_logged_in", return_value=False),
+            patch("job_agent.browser.auth.human_delay"),
+        ):
+            with pytest.raises(RuntimeError):
+                auth._login_linkedin("user", "pass")
+        assert page.wait_for_timeout.call_count < 100
+
+    def test_manual_wait_refreshes_url_via_playwright_wait(self):
+        """page.url only updates while Playwright processes events, so the
+        poll must use wait_for_timeout, not time.sleep."""
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        state = {"url": "https://www.linkedin.com/checkpoint/challenge/abc"}
+        type(page).url = property(lambda self: state["url"])
+        page.wait_for_timeout.side_effect = lambda ms: state.update(
+            url="https://www.linkedin.com/feed/"
+        )
+        with (
+            patch.object(auth, "is_logged_in", return_value=True),
+            patch("job_agent.browser.auth.human_delay"),
+        ):
+            assert auth._login_linkedin("user", "pass") is page
+        assert page.wait_for_timeout.called
+
+    def test_session_needs_url_and_element(self):
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/feed/")
+        with patch.object(auth, "is_logged_in", return_value=False):
+            assert auth._linkedin_authenticated(page) is False
+        with patch.object(auth, "is_logged_in", return_value=True):
+            assert auth._linkedin_authenticated(page) is True
+
+
+class TestLinkedInUrlIsApp:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://www.linkedin.com/feed/",
+            "https://www.linkedin.com/jobs/search/?keywords=x",
+            "https://linkedin.com/mynetwork/",
+        ],
+    )
+    def test_accepts(self, url):
+        assert linkedin_url_is_app(url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "",
+            "https://www.linkedin.com/login",
+            "https://www.linkedin.com/checkpoint/challenge/1",
+            "https://www.linkedin.com/uas/login",
+            "https://www.linkedin.com/authwall?x=/feed",
+            "https://ads.example.com/feed/",
+            "https://evil-linkedin.com/feed/",
+            "https://www.linkedin.com.evil.com/feed/",
+            "https://www.linkedin.com/",
+        ],
+    )
+    def test_rejects(self, url):
+        assert not linkedin_url_is_app(url)
 
 
 class TestSimplePlatformLogins:
