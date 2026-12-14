@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 
@@ -37,7 +38,13 @@ def env():
     reset_engine()
 
 
-def add_job(settings, platform=Platform.LINKEDIN, status=JobStatus.MATCHED, ext="x1"):
+def add_job(
+    settings,
+    platform=Platform.LINKEDIN,
+    status=JobStatus.MATCHED,
+    ext="x1",
+    opened=False,
+):
     session = get_session(settings)
     job = Job(
         external_id=ext,
@@ -46,6 +53,7 @@ def add_job(settings, platform=Platform.LINKEDIN, status=JobStatus.MATCHED, ext=
         company=f"Co {ext}",
         url=f"https://example.com/{ext}",
         status=status,
+        opened_at=datetime(2026, 1, 1) if opened else None,
     )
     session.add(job)
     session.flush()
@@ -126,13 +134,44 @@ def test_open_and_apply_undo_restores_status(env):
 
 def test_reopening_queued_api_job_offers_no_undo(env):
     c, settings = env
-    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED, opened=True)
     assert "undo" not in toast(c.post(f"/feed/{jid}/apply"))
+
+
+def test_pipeline_queued_api_job_offers_open_and_apply(env):
+    c, settings = env
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    html = c.get("/").data.decode()
+    assert "Open &amp; apply" in html and "Mark applied" not in html
+    assert 'data-open-url="https://example.com/x1"' in html
+    panel = c.get(f"/feed/{jid}/panel").data.decode()
+    assert "Open &amp; apply" in panel and "Mark applied" not in panel
+
+
+def test_open_and_apply_stamps_opened_at_then_shows_manual_state(env):
+    c, settings = env
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    assert c.post(f"/feed/{jid}/apply").status_code == 200
+    session = get_session(settings)
+    assert session.get(Job, jid).opened_at is not None
+    session.close()
+    assert "Mark applied" in c.get("/").data.decode()
+
+
+def test_undo_open_and_apply_clears_opened_at(env):
+    c, settings = env
+    jid = add_job(settings, Platform.GREENHOUSE)
+    t = toast(c.post(f"/feed/{jid}/apply"))
+    c.post(t["undo"]["url"], data={"status": "matched", "from": "queued"})
+    session = get_session(settings)
+    job = session.get(Job, jid)
+    assert job.status == JobStatus.MATCHED and job.opened_at is None
+    session.close()
 
 
 def test_queued_api_job_shows_persistent_manual_state(env):
     c, settings = env
-    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED, opened=True)
     html = c.get("/").data.decode()  # default "To review" filter
     assert "Manual apply" in html
     assert "Mark applied" in html and "Not applying" in html
@@ -191,7 +230,7 @@ def test_not_applying_skips_manual_job(env):
 
 def test_card_route_renders_fresh_card(env):
     c, settings = env
-    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED, opened=True)
     html = c.get(f"/feed/{jid}/card?status=review").data.decode()
     assert "Mark applied" in html and f'data-job-id="{jid}"' in html
     assert c.get("/feed/99999/card").status_code == 404
@@ -384,9 +423,16 @@ def test_job_detail_uses_responsive_grid(env):
 
 def test_detail_page_manual_actions_for_api_job(env):
     c, settings = env
-    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED, opened=True)
     html = c.get(f"/jobs/{jid}").data.decode()
     assert "Mark applied" in html and "/queue/approve/" not in html
+
+
+def test_detail_page_unopened_api_job_offers_open_and_apply(env):
+    c, settings = env
+    jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
+    html = c.get(f"/jobs/{jid}").data.decode()
+    assert "Open &amp; apply" in html and "/queue/approve/" not in html
 
 
 # ---- P2: polish ---------------------------------------------------------------

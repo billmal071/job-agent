@@ -61,6 +61,7 @@ _MIGRATIONS = [
     ("jobs", "region", "VARCHAR(255) DEFAULT ''"),
     ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
     ("jobs", "dedupe_key", "VARCHAR(600)"),
+    ("jobs", "opened_at", "DATETIME"),
     ("match_results", "content_hash", "VARCHAR(64)"),
 ]
 

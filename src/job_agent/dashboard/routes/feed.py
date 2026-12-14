@@ -132,8 +132,16 @@ def platform_counts(session, status: str = "all") -> dict[str, int]:
 
 
 def is_manual_job(job) -> bool:
-    """API-source job awaiting a manual apply."""
-    return is_api_platform(job.platform.value) and job.status in MANUAL_PENDING_STATUSES
+    """API-source job whose manual apply is under way.
+
+    A QUEUED API job the pipeline just surfaced has not been opened yet, so it
+    still offers "Open & apply"; it becomes manual once ``opened_at`` is set.
+    """
+    if not is_api_platform(job.platform.value):
+        return False
+    if job.status == JobStatus.QUEUED:
+        return job.opened_at is not None
+    return job.status in MANUAL_PENDING_STATUSES
 
 
 def _valid_platform(value: str) -> bool:
@@ -564,10 +572,15 @@ def apply(job_id: int):
             JobStatus.QUEUED,
             "Opened for manual apply",
             APPLY_FROM_STATUSES,
+            on_success=_stamp_opened,
         )
     return _set_status(
         job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
     )
+
+
+def _stamp_opened(session, job: Job) -> None:
+    job.opened_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @bp.route("/feed/<int:job_id>/mark-applied", methods=["POST"])
@@ -676,6 +689,10 @@ def undo(job_id: int):
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        if current == JobStatus.QUEUED:
+            job = repo.get_by_id(job_id)
+            if job is not None:
+                job.opened_at = None
         if current == JobStatus.APPLIED:
             app_repo = ApplicationRepository(session)
             app = app_repo.get_by_job_id(job_id)

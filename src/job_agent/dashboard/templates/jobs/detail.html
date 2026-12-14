@@ -87,7 +87,7 @@
                 <div class="form-label mb-1">Red Flags</div>
                 <div class="d-flex gap-1 flex-wrap">
                     {% for flag in red_flags %}
-                    <span class="badge badge-amber">{{ flag }}</span>
+                    <span class="badge badge-amber badge-wrap">{{ flag }}</span>
                     {% endfor %}
                 </div>
                 {% endif %}
@@ -125,6 +125,18 @@
             <button class="btn btn-success" hx-post="/feed/{{ job.id }}/mark-applied" hx-swap="none"
                     hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
                 <i class="bi bi-check2-all"></i> Mark applied
+            </button>
+            <button class="btn btn-ghost" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"
+                    hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
+                <i class="bi bi-x-circle"></i> Not applying
+            </button>
+        </div>
+        {% elif job is api_job and job.status.value == 'queued' %}
+        <div style="display: grid; gap: 0.5rem;">
+            <button class="btn btn-success" data-open-url="{{ job.url }}"
+                    hx-post="/feed/{{ job.id }}/apply" hx-swap="none"
+                    hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
+                <i class="bi bi-box-arrow-up-right"></i> Open &amp; apply
             </button>
             <button class="btn btn-ghost" hx-post="/feed/{{ job.id }}/skip" hx-swap="none"
                     hx-on::after-request="if (event.detail.successful) setTimeout(function () { location.reload(); }, 700)">
