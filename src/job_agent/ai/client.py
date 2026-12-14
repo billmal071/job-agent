@@ -52,6 +52,7 @@ API_URLS = {
 # a low reasoning_effort and add headroom on top of the caller's answer budget.
 GROQ_REASONING_PREFIXES = ("openai/gpt-oss",)
 GROQ_REASONING_HEADROOM = 512
+GROQ_MAX_OUTPUT_TOKENS = 65536
 GROQ_REASONING_EFFORTS = ("low", "medium", "high")
 
 
@@ -565,7 +566,10 @@ class AIClient:
             payload["reasoning_effort"] = (
                 level if level in GROQ_REASONING_EFFORTS else "low"
             )
-            payload["max_tokens"] = max_tokens + GROQ_REASONING_HEADROOM
+            payload["max_tokens"] = min(
+                max(max_tokens, GROQ_MAX_OUTPUT_TOKENS),
+                max_tokens + GROQ_REASONING_HEADROOM,
+            )
 
         resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()

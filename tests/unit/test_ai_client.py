@@ -301,6 +301,11 @@ class TestGroqReasoningModel:
         assert payload["reasoning_effort"] == "low"
         assert payload["max_tokens"] == 128 + 512
 
+    def test_headroom_is_capped_at_model_limit(self):
+        assert (
+            self._post("openai/gpt-oss-120b", max_tokens=65536)["max_tokens"] == 65536
+        )
+
     def test_effort_is_honoured_and_unknown_falls_back_to_low(self):
         assert self._post("openai/gpt-oss-120b", "high")["reasoning_effort"] == "high"
         assert self._post("openai/gpt-oss-120b", "off")["reasoning_effort"] == "low"
