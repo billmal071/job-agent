@@ -52,6 +52,7 @@ def test_skips_only_unreviewed_failing_jobs(env):
         "ok": _job(3, location="Austin, TX, United States"),
         "applied": _job(4, JobStatus.APPLIED),
         "queued": _job(5, JobStatus.QUEUED),
+        "approved": _job(8, JobStatus.APPROVED),
         "skipped": _job(6, JobStatus.SKIPPED),
         "saved": _job(7, bookmarked=True),
     }
@@ -59,17 +60,18 @@ def test_skips_only_unreviewed_failing_jobs(env):
     s.commit()
 
     dry = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=False)
-    assert dry == {"checked": 3, "skipped": 2}
+    assert dry == {"checked": 4, "skipped": 3}
     assert jobs["stale"].status == JobStatus.MATCHED
 
     out = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
-    assert out["skipped"] == 2
+    assert out["skipped"] == 3
     assert jobs["stale"].status == JobStatus.SKIPPED
     assert jobs["stale"].skip_reason
     assert jobs["discovered"].status == JobStatus.SKIPPED
     assert jobs["ok"].status == JobStatus.MATCHED
     assert jobs["applied"].status == JobStatus.APPLIED
-    assert jobs["queued"].status == JobStatus.QUEUED
+    assert jobs["queued"].status == JobStatus.SKIPPED
+    assert jobs["approved"].status == JobStatus.APPROVED
     assert not jobs["skipped"].skip_reason
     assert jobs["saved"].status == JobStatus.MATCHED
 
