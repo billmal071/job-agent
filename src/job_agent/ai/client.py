@@ -31,7 +31,7 @@ PROVIDER_OLLAMA = "ollama"
 DEFAULT_MODELS = {
     PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
     PROVIDER_GEMINI: "gemini-flash-latest",  # overridden by settings.gemini_model
-    PROVIDER_GROQ: "llama-3.3-70b-versatile",
+    PROVIDER_GROQ: "openai/gpt-oss-120b",  # llama-3.3-70b-versatile was retired
     PROVIDER_OPENROUTER: "google/gemini-2.0-flash-exp:free",
     PROVIDER_OPENAI: "gpt-6-luna",  # overridden by settings.openai_model
     PROVIDER_OLLAMA: "llama3.1",

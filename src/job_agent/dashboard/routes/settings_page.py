@@ -49,6 +49,8 @@ _PROVIDER_KEY_FIELDS = {
 
 def _write_env_var(key: str, value: str) -> None:
     """Update or append a key=value in the project .env file."""
+    if "\n" in value or "\r" in value:
+        raise ValueError("Value must be a single line")
     if _ENV_PATH.exists():
         lines = _ENV_PATH.read_text().splitlines(keepends=True)
     elif _ENV_EXAMPLE_PATH.exists():
@@ -233,6 +235,22 @@ def update_thresholds():
     auto_apply = request.form.get("auto_apply_threshold", type=float)
     review = request.form.get("review_threshold", type=float)
 
+    # Server-side bounds: the form's min/max are not enforced for direct posts.
+    for value in (auto_apply, review):
+        if value is not None and not (0.0 <= value <= 1.0):  # also rejects NaN
+            flash("Thresholds must be between 0 and 1.", "danger")
+            return redirect(url_for("settings_page.index"))
+    eff_auto = (
+        settings.matching.auto_apply_threshold if auto_apply is None else auto_apply
+    )
+    eff_review = settings.matching.review_threshold if review is None else review
+    if eff_review > eff_auto:
+        flash(
+            "The review threshold cannot be higher than the auto-apply threshold.",
+            "danger",
+        )
+        return redirect(url_for("settings_page.index"))
+
     if auto_apply is not None:
         settings.matching.auto_apply_threshold = auto_apply
         _write_env_var("JOB_AGENT_MATCHING__AUTO_APPLY_THRESHOLD", str(auto_apply))
@@ -252,6 +270,10 @@ def update_ai_provider():
     provider = request.form.get("ai_provider", "").strip().lower()
     if provider not in _AI_PROVIDERS:
         flash(f"Invalid AI provider: {provider}", "danger")
+        return redirect(url_for("settings_page.index"))
+
+    if any(("\n" in v or "\r" in v) for v in request.form.values()):
+        flash("Values must be a single line.", "danger")
         return redirect(url_for("settings_page.index"))
 
     # Collect API keys from form
@@ -293,6 +315,10 @@ def update_ai_provider():
 def update_email():
     """Update SMTP / email settings."""
     settings = current_app.config["SETTINGS"]
+
+    if any(("\n" in v or "\r" in v) for v in request.form.values()):
+        flash("Values must be a single line.", "danger")
+        return redirect(url_for("settings_page.index"))
 
     smtp_user = request.form.get("smtp_user", "").strip()
     smtp_password = request.form.get("smtp_password", "").strip()

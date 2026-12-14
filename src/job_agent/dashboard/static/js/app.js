@@ -79,7 +79,21 @@
         htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
           .then(function () {
             var f = document.getElementById('filters');
-            if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
+            if (f) {
+              // The refresh re-renders the list; keep the keyboard selection
+              // on the card that was active (the undone job when it is back).
+              var res = document.getElementById('feed-results');
+              var act = document.querySelector('.job-card.active');
+              var keepId = act ? act.dataset.jobId : null;
+              if (res && keepId) {
+                res.addEventListener('htmx:afterSettle', function restore() {
+                  res.removeEventListener('htmx:afterSettle', restore);
+                  var c = document.querySelector('.job-card[data-job-id="' + keepId + '"]');
+                  if (c) { c.classList.add('active'); }
+                }, { once: true });
+              }
+              htmx.trigger(f, 'feedrefresh');
+            } else location.reload();
             htmx.trigger(document.body, 'feedstats');
             dismiss();
           }, function () {
