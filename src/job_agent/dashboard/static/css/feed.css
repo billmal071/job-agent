@@ -227,6 +227,8 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
   margin-top: var(--sp-5); font-size: var(--fs-xs); color: var(--text-secondary);
   display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center;
 }
+/* Nothing to navigate: hide the key hints under an empty list. */
+.feed-results:has(.empty-state) ~ .shortcuts { display: none; }
 kbd {
   font-family: var(--font-mono); font-size: var(--fs-xs); padding: 0.05rem 0.4rem;
   border: 1px solid var(--border-hover); border-bottom-width: 2px; border-radius: 4px;
@@ -284,7 +286,7 @@ kbd {
 .pager { display: flex; justify-content: center; align-items: center; gap: var(--sp-3); padding: var(--sp-4); font-size: var(--fs-sm); color: var(--text-secondary); }
 .run-dur { font-variant-numeric: tabular-nums; }
 .dim { color: var(--text-muted); }
-.run-reason { font-size: var(--fs-sm); max-width: 24rem; margin-top: 0.2rem; overflow-wrap: anywhere; }
+.run-reason { font-size: var(--fs-sm); max-width: 24rem; margin-top: 0.2rem; white-space: normal; overflow-wrap: anywhere; }
 .cell-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); max-width: 22rem; }
 
 /* --- Responsive --- */

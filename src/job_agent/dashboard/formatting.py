@@ -101,7 +101,9 @@ def status_tag(job, status_filter: str | None) -> str:
         getattr(job, "platform", ""), "value", str(getattr(job, "platform", ""))
     )
     if is_api_platform(platform) and status in _MANUAL_LABELS:
-        return _MANUAL_LABELS[status]
+        # A pipeline-queued API job is only "worth a look" until opened.
+        if status != "queued" or getattr(job, "opened_at", None) is not None:
+            return _MANUAL_LABELS[status]
     if status in _IMPLIED_BY_FILTER.get(status_filter or "all", set()):
         return ""
     return status.replace("_", " ")

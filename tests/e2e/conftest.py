@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 
 import pytest
 
@@ -34,6 +35,8 @@ def seed(settings) -> None:
             url=f"https://example.com/{ext}",
             status=status,
             description="desc",
+            # A QUEUED API job counts as manual only once it was opened.
+            opened_at=datetime(2026, 1, 1) if status == JobStatus.QUEUED else None,
         )
         session.add(job)
         session.flush()

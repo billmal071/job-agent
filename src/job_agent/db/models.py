@@ -114,6 +114,11 @@ class Job(Base):
     last_match_attempt_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, default=None
     )
+    # When the user pressed "Open & apply" on an API-source job (their manual
+    # apply is then in progress). QUEUED alone only means "worth a look".
+    opened_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None
+    )
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow
