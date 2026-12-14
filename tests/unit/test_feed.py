@@ -270,7 +270,8 @@ def test_card_actions_disabled_when_server_would_409(client):
         return bool(re.search(rf'act-{cls}"[^>]*\sdisabled', card))
 
     assert disabled(by_id["1"], "apply") and not disabled(by_id["1"], "skip")
-    assert disabled(by_id["2"], "apply") and disabled(by_id["2"], "skip")
+    # Nothing left to do on an applied job: dead buttons are hidden, not greyed.
+    assert "act-apply" not in by_id["2"] and "act-skip" not in by_id["2"]
     assert not disabled(by_id["3"], "apply") and not disabled(by_id["3"], "skip")
     assert 'data-keep-apply="1"' in by_id["3"]
 
@@ -286,7 +287,7 @@ def test_panel_actions_disabled_when_not_actionable(client):
     c, settings = client
     _set_status(settings, 1, JobStatus.APPLIED)
     html = c.get("/feed/1/panel").data.decode()
-    assert html.count(" disabled") == 2
+    assert html.count(" disabled") == 0 and "data-job-action" not in html
     assert " disabled" not in c.get("/feed/3/panel").data.decode()
 
 

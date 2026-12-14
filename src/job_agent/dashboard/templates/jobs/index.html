@@ -102,6 +102,7 @@
                             </div>
                             {% endif %}
                             {% if reason.lead %}<div class="text-sm text-secondary cell-clip" title="{{ m.reasoning }}">{{ reason.lead }}</div>{% endif %}
+                            {% elif job.skip_reason %}<div class="text-sm text-secondary cell-clip" title="{{ job.skip_reason }}">{{ job.skip_reason }}</div>
                             {% else %}<span class="dim">&ndash;</span>{% endif %}
                         </td>
                         <td>
