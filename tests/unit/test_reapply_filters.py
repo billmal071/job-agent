@@ -60,7 +60,7 @@ def test_skips_only_unreviewed_failing_jobs(env):
     s.commit()
 
     dry = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=False)
-    assert dry == {"checked": 4, "skipped": 3}
+    assert (dry["checked"], dry["skipped"]) == (4, 3)
     assert jobs["stale"].status == JobStatus.MATCHED
 
     out = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
@@ -84,7 +84,7 @@ def test_unknown_profile_country_never_skips(env):
     s.add(_job(1))
     s.commit()
     out = reapply_filters(s, {"search": {}}, DiscoveryConfig(), apply=True)
-    assert out == {"checked": 1, "skipped": 0}
+    assert (out["checked"], out["skipped"]) == (1, 0)
 
 
 def test_repair_duplicated_text(env):

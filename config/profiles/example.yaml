@@ -15,6 +15,14 @@ search:
   experience_level: "senior"  # entry, mid, senior, lead
   remote_preference: "remote_first"  # onsite, hybrid, remote_only, remote_first
   salary_minimum: 150000
+  # Where you live/are authorised to work. On-site jobs in any other country
+  # (and remote roles tied to one, e.g. "Remote in Orlando, FL") are skipped
+  # before any AI call. Leave unset to disable the location rule.
+  country: "United States"
+  # Set true if you would relocate anywhere (disables the foreign-city rule)...
+  relocation_ok: false
+  # ...or opt in only specific countries:
+  relocation_countries: []   # e.g. ["Canada", "United Kingdom"]
 
 skills:
   required:

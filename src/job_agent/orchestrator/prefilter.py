@@ -11,7 +11,13 @@ import re
 from dataclasses import dataclass
 
 from job_agent.config import DiscoveryConfig
-from job_agent.utils.job_text import detect_regions
+from job_agent.utils.geo import canonical_country, resolve_location
+from job_agent.utils.job_text import (
+    _HYBRID_RE,
+    _WORLDWIDE_RE,
+    detect_regions,
+    mentions_remote,
+)
 
 
 @dataclass(frozen=True)
@@ -20,6 +26,8 @@ class Skip:
 
     code: str
     reason: str
+    # Country behind a "location" skip (for dry-run counts); "" otherwise.
+    country: str = ""
 
 
 # -- Seniority ---------------------------------------------------------------
@@ -182,6 +190,62 @@ def check_region(
     return Skip("region", f"Skipped: {where}-only role (not eligible)")
 
 
+# -- Foreign location --------------------------------------------------------
+
+
+def home_countries(profile: dict) -> list[str]:
+    """Canonical countries the candidate may work in: ``search.country``,
+    country entries of ``search.work_authorization`` and the opt-in
+    ``search.relocation_countries``. Empty = unknown (rule is a no-op)."""
+    search = (profile or {}).get("search", {}) or {}
+    own = [canonical_country(e) for e in _as_list(search.get("country"))]
+    if not any(own):
+        return []  # unknown/unrecognised home country: never guess
+    out: list[str] = []
+    for key in ("country", "work_authorization", "relocation_countries"):
+        for entry in _as_list(search.get(key)):
+            c = canonical_country(entry)
+            if c and c not in out:
+                out.append(c)
+    return out
+
+
+def check_foreign_location(location: str, remote: bool, profile: dict) -> Skip | None:
+    """Skip on-site jobs (and remote ones tied to a place) in another country.
+
+    Conservative: unknown/ambiguous locations, worldwide wording, any part
+    that could be a home country, and region-restricted remote roles (left to
+    ``check_region``) are all kept. Hybrid counts as on-site.
+    """
+    search = (profile or {}).get("search", {}) or {}
+    if search.get("relocation_ok"):
+        return None
+    home = home_countries(profile)
+    if not home or not (location or "").strip():
+        return None
+    if _WORLDWIDE_RE.search(location.lower()):
+        return None
+    remote_word = mentions_remote(location)
+    is_remote = (remote or remote_word) and not _HYBRID_RE.search(location)
+    if is_remote:
+        # Only a remote role explicitly tied to a place in its location text;
+        # "Remote - US" style region phrasing is check_region's job.
+        if not remote_word or detect_regions(location):
+            return None
+    parts = resolve_location(location)
+    if not parts:
+        return None
+    if any(set(cands) & set(home) for cands in parts):
+        return None
+    country = next((c[0] for c in parts if len(c) == 1), parts[0][0])
+    own = home[0]
+    if is_remote:
+        reason = f"Remote role tied to {country} (profile country: {own})"
+    else:
+        reason = f"On-site in {country} (profile country: {own})"
+    return Skip("location", reason, country)
+
+
 def prefilter_posting(posting, profile: dict, cfg: DiscoveryConfig) -> Skip | None:
     """Seniority then region checks for one posting (None = keep)."""
     search = (profile.get("search") or {}) if profile else {}
@@ -196,6 +260,14 @@ def prefilter_posting(posting, profile: dict, cfg: DiscoveryConfig) -> Skip | No
             getattr(posting, "location", "")
         )
         skip = check_region(regions, profile or {})
+        if skip:
+            return skip
+    if getattr(cfg, "foreign_location_filter", True):
+        skip = check_foreign_location(
+            getattr(posting, "location", "") or "",
+            bool(getattr(posting, "remote", False)),
+            profile or {},
+        )
         if skip:
             return skip
     return None

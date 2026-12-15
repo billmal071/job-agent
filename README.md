@@ -87,6 +87,15 @@ mkdir -p config/resumes
 cp /path/to/your-resume.pdf config/resumes/master.pdf
 ```
 
+**Location rule.** With `search.country` set, jobs that are on-site (or hybrid) in a
+different country, or remote but tied to a foreign place ("Remote in Orlando, FL"),
+are skipped before any AI call, with a reason like `On-site in Egypt (profile
+country: Nigeria)`. Unknown or ambiguous locations are never skipped. To opt out,
+set `search.relocation_ok: true`, or allow specific countries with
+`search.relocation_countries: ["Canada", "United Kingdom"]`. Disable globally with
+`discovery.foreign_location_filter: false`. `job-agent reapply-filters --dry-run`
+reports what it would skip by country.
+
 ### Run the Pipeline
 
 ```bash

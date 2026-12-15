@@ -277,6 +277,11 @@ def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None
     click.echo(f"{prefix} {fixed['repaired']} job(s) with duplicated text")
     verb = "would skip" if dry_run else "skipped"
     click.echo(f"Checked {stats['checked']} new job(s); {verb} {stats['skipped']}")
+    by_country = stats.get("by_country") or {}
+    if by_country:
+        click.echo(f"Foreign-location skips ({verb}), by country:")
+        for country, n in sorted(by_country.items(), key=lambda kv: (-kv[1], kv[0])):
+            click.echo(f"  {country}: {n}")
 
 
 @cli.command("search")

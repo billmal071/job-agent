@@ -48,6 +48,11 @@ class DiscoveryConfig(BaseModel):
     # Skip region-restricted roles (e.g. "US only", "Asia only") when the
     # profile's search.country / search.work_authorization is not eligible.
     region_filter: bool = True
+    # Skip on-site (incl. hybrid) jobs located in a country other than the
+    # profile's search.country, and remote roles tied to a foreign place
+    # ("Remote in Orlando, FL"). Opt countries in with the profile's
+    # search.relocation_ok / search.relocation_countries.
+    foreign_location_filter: bool = True
     # Skip when the job text mentions none of the profile's skills.
     skill_prefilter: bool = True
     # Descriptions shorter than this are too thin for the skill pre-filter.

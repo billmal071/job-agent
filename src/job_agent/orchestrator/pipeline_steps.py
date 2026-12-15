@@ -373,13 +373,14 @@ def _projected(job):
     if stored and stored != current and set(stored) <= set(regions_in_text(location)):
         region = ", ".join(current)
     return SimpleNamespace(
-        title=clean_text(job.title or ""), location=location, region=region
+        title=clean_text(job.title or ""),
+        location=location,
+        region=region,
+        remote=bool(getattr(job, "remote", False)),
     )
 
 
-def reapply_filters(
-    session, profile: dict, cfg, *, apply: bool = False
-) -> dict[str, int]:
+def reapply_filters(session, profile: dict, cfg, *, apply: bool = False) -> dict:
     """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
 
     Only DISCOVERED/MATCHED/QUEUED (awaiting review), non-bookmarked jobs are
@@ -403,6 +404,7 @@ def reapply_filters(
         .all()
     )
     skipped = 0
+    by_country: dict[str, int] = {}
     for job in rows:
         skip = prefilter_posting(_projected(job), profile, cfg)
         if skip is None:
@@ -423,7 +425,9 @@ def reapply_filters(
                 continue
             log.info("job_prefilter_skipped", job_id=job.id, reason=skip.reason)
         skipped += 1
+        if skip.country:
+            by_country[skip.country] = by_country.get(skip.country, 0) + 1
     if apply:
         session.commit()
         session.expire_all()
-    return {"checked": len(rows), "skipped": skipped}
+    return {"checked": len(rows), "skipped": skipped, "by_country": by_country}

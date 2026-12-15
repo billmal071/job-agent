@@ -36,6 +36,12 @@ discovery:
   # profile's search.country / search.work_authorization is not eligible.
   # No-op if the profile sets neither.
   region_filter: true
+  # Skip on-site (and hybrid) jobs located in a country other than the
+  # profile's search.country, plus remote roles tied to a foreign place
+  # ("Remote in Orlando, FL"). Unknown locations are never skipped. Opt
+  # countries in via the profile (search.relocation_ok /
+  # search.relocation_countries). No-op if the profile has no search.country.
+  foreign_location_filter: true
   # Skip when the posting mentions none of the profile's skills.
   skill_prefilter: true
   min_description_chars: 200
