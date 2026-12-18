@@ -62,11 +62,11 @@ def test_skips_only_unreviewed_failing_jobs(env):
     s.add_all(jobs.values())
     s.commit()
 
-    dry = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=False)
+    dry = reapply_filters(s, PROFILE, DiscoveryConfig(), profile_id="me", apply=False)
     assert dry == {"checked": 3, "skipped": 2}
     assert jobs["stale"].status == JobStatus.MATCHED
 
-    out = reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
+    out = reapply_filters(s, PROFILE, DiscoveryConfig(), profile_id="me", apply=True)
     assert out["skipped"] == 2
     assert jobs["stale"].status == JobStatus.SKIPPED
     assert jobs["stale"].skip_reason
@@ -78,7 +78,12 @@ def test_skips_only_unreviewed_failing_jobs(env):
     assert jobs["saved"].status == JobStatus.MATCHED
 
     # idempotent
-    assert reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)["skipped"] == 0
+    assert (
+        reapply_filters(s, PROFILE, DiscoveryConfig(), profile_id="me", apply=True)[
+            "skipped"
+        ]
+        == 0
+    )
 
 
 def test_unknown_profile_country_never_skips(env):
@@ -86,7 +91,7 @@ def test_unknown_profile_country_never_skips(env):
     s.add(_job(1))
     s.commit()
     out = reapply_filters(
-        s, {"name": "me", "search": {}}, DiscoveryConfig(), apply=True
+        s, {"name": "me", "search": {}}, DiscoveryConfig(), profile_id="me", apply=True
     )
     assert out == {"checked": 1, "skipped": 0}
 
@@ -110,7 +115,7 @@ def test_cli_dry_run_and_apply(env, monkeypatch):
     s, settings, tmp_path = env
     s.add(_job(1))
     s.commit()
-    prof = tmp_path / "p.yaml"
+    prof = tmp_path / "me.yaml"
     prof.write_text(
         "name: me\nsearch:\n  country: United States\n  experience_level: senior\n"
     )
@@ -138,7 +143,12 @@ def test_other_profiles_jobs_untouched(env):
     s.add_all([mine, other])
     s.commit()
     prof = {**PROFILE, "name": "me"}
-    assert reapply_filters(s, prof, DiscoveryConfig(), apply=True)["skipped"] == 1
+    assert (
+        reapply_filters(s, prof, DiscoveryConfig(), profile_id="me", apply=True)[
+            "skipped"
+        ]
+        == 1
+    )
     assert mine.status == JobStatus.SKIPPED
     assert other.status == JobStatus.MATCHED
 
@@ -175,11 +185,18 @@ def test_dry_run_uses_normalized_text(env):
     s, _, _ = env
     s.add(_job(1, location="United\nStates"))
     s.commit()
-    dry = reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=False)
+    dry = reapply_filters(
+        s, CA_PROFILE, DiscoveryConfig(), profile_id="me", apply=False
+    )
     assert dry["skipped"] == 1
     assert s.query(Job).one().location == "United\nStates"
     repair_duplicated_text(s, apply=True)
-    assert reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=True)["skipped"] == 1
+    assert (
+        reapply_filters(s, CA_PROFILE, DiscoveryConfig(), profile_id="me", apply=True)[
+            "skipped"
+        ]
+        == 1
+    )
 
 
 def test_stale_derived_region_is_refreshed(env):
@@ -188,7 +205,7 @@ def test_stale_derived_region_is_refreshed(env):
     explicit = _job(2, location="Remote", region="US")  # platform-supplied
     s.add_all([stale, explicit])
     s.commit()
-    out = reapply_filters(s, CA_PROFILE, DiscoveryConfig(), apply=True)
+    out = reapply_filters(s, CA_PROFILE, DiscoveryConfig(), profile_id="me", apply=True)
     assert out["skipped"] == 1
     assert stale.status == JobStatus.MATCHED
     assert explicit.status == JobStatus.SKIPPED
@@ -212,7 +229,7 @@ def test_bookmark_after_selection_is_not_skipped(env, monkeypatch):
         return real(posting, profile, cfg)
 
     monkeypatch.setattr(pf, "prefilter_posting", racing)
-    out = ps.reapply_filters(s, PROFILE, DiscoveryConfig(), apply=True)
+    out = ps.reapply_filters(s, PROFILE, DiscoveryConfig(), profile_id="me", apply=True)
     assert out["skipped"] == 0
     s.expire_all()
     assert j.status == JobStatus.MATCHED and j.bookmarked
@@ -225,7 +242,7 @@ def test_cli_dry_run_does_not_backfill(env, monkeypatch):
     s.commit()
     j.dedupe_key = "stale-key"
     s.commit()
-    prof = tmp_path / "p.yaml"
+    prof = tmp_path / "me.yaml"
     prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
@@ -247,7 +264,7 @@ def test_cli_dry_run_does_not_migrate_old_schema(env, monkeypatch):
     with get_engine(settings).begin() as conn:
         conn.execute(sqlalchemy.text("DROP INDEX IF EXISTS ix_jobs_dedupe_key"))
         conn.execute(sqlalchemy.text("ALTER TABLE jobs DROP COLUMN dedupe_key"))
-    prof = tmp_path / "p.yaml"
+    prof = tmp_path / "me.yaml"
     prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     res = CliRunner().invoke(
@@ -267,7 +284,7 @@ def test_cli_dry_run_does_not_create_missing_db(tmp_path, monkeypatch):
     settings = Settings(
         _env_file=None, database_url=f"sqlite:///{db}", flask_secret_key="t"
     )
-    prof = tmp_path / "p.yaml"
+    prof = tmp_path / "me.yaml"
     prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     res = CliRunner().invoke(

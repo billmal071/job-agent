@@ -62,15 +62,22 @@ def test_reapply_filters_scoped_to_requested_platforms(session):
     session.add_all([_job(1, Platform.LINKEDIN), _job(2, Platform.INDEED)])
     session.commit()
     cfg = DiscoveryConfig()
-    stats = reapply_filters(session, PROFILE, cfg, apply=True, platforms=["indeed"])
+    stats = reapply_filters(
+        session, PROFILE, cfg, profile_id="me", apply=True, platforms=["indeed"]
+    )
     assert stats["skipped"] == 1
     status = {j.platform: j.status for j in session.scalars(select(Job))}
     assert status[Platform.INDEED] == JobStatus.SKIPPED
     assert status[Platform.LINKEDIN] == JobStatus.MATCHED
-    empty = reapply_filters(session, PROFILE, cfg, apply=True, platforms=[])
+    empty = reapply_filters(
+        session, PROFILE, cfg, profile_id="me", apply=True, platforms=[]
+    )
     assert empty["checked"] == 0
     # The CLI path (no selector) still covers every platform.
-    assert reapply_filters(session, PROFILE, cfg, apply=True)["skipped"] == 1
+    assert (
+        reapply_filters(session, PROFILE, cfg, profile_id="me", apply=True)["skipped"]
+        == 1
+    )
 
 
 def test_dashboard_failed_outcome_never_shows_warning():

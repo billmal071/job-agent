@@ -186,6 +186,56 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
         )
 
 
+@cli.command("migrate-profile-names")
+@click.option(
+    "--profiles-dir",
+    type=click.Path(file_okay=False, exists=True),
+    default=None,
+    help="Directory of profile YAMLs (default: the dashboard's profiles dir).",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Only print the mapping; change nothing in the DB."
+)
+@click.pass_context
+def cmd_migrate_profile_names(
+    ctx: click.Context, profiles_dir: str | None, dry_run: bool
+) -> None:
+    """Re-key stored jobs from YAML display names to profile file ids.
+
+    A job's owner is the profile file stem (``williams`` for ``williams.yaml``).
+    Older rows hold the YAML ``name``; each is rewritten only when that name
+    belongs to exactly one profile file. Ambiguous or unknown names are left
+    alone and reported. Idempotent.
+    """
+    from job_agent.dashboard.routes.actions import profiles_dir as default_dir
+    from job_agent.db.profile_ids import migrate_profile_names
+
+    settings = ctx.obj["settings"]
+    if dry_run:
+        if schema_needs_migration(settings):
+            raise click.ClickException(
+                "Database schema needs migration; run without --dry-run first."
+            )
+    else:
+        init_db(settings)
+    directory = Path(profiles_dir) if profiles_dir else default_dir()
+    session = get_session(settings)
+    try:
+        report = migrate_profile_names(session, directory, apply=not dry_run)
+    finally:
+        session.close()
+    verb = "Would map" if dry_run else "Mapped"
+    for name, (target, n) in report["mapped"].items():
+        click.echo(f"{verb} {n} job(s): {name!r} -> {target!r}")
+    for name, (targets, n) in report["ambiguous"].items():
+        click.echo(
+            f"Ambiguous, left alone ({n} job(s)): {name!r} matches {', '.join(targets)}"
+        )
+    for name, n in report["unknown"].items():
+        click.echo(f"Unknown, left alone ({n} job(s)): {name!r}")
+    click.echo(f"{verb} {report['rows_mapped']} job(s) in total")
+
+
 @cli.command("reapply-filters")
 @click.option("--profile", "-p", required=True, help="Path to profile YAML.")
 @click.option(
@@ -207,7 +257,7 @@ def cmd_reapply_filters(
     reapplication excludes jobs you already acted on (queued/applied/skipped/
     saved); text repair covers every status. Idempotent.
     """
-    from job_agent.config import load_profile
+    from job_agent.config import load_profile, profile_id_from_path
     from job_agent.orchestrator.pipeline_steps import (
         reapply_filters,
         repair_duplicated_text,
@@ -230,6 +280,7 @@ def cmd_reapply_filters(
             session,
             prof,
             settings.discovery,
+            profile_id=profile_id_from_path(profile),
             apply=not dry_run,
             include_unassigned=include_unassigned,
         )

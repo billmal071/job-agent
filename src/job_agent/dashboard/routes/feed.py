@@ -15,6 +15,7 @@ from job_agent.dashboard.routes.actions import (
     default_profile_name,
     profiles_dir_display,
 )
+from job_agent.config import profile_id_from_path
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -573,8 +574,23 @@ def apply(job_id: int):
             "Opened for manual apply",
             APPLY_FROM_STATUSES,
         )
+
+    # Resolved before the write session opens (it uses its own session).
+    active = default_profile_name(current_app.config["SETTINGS"])
+    active_id = profile_id_from_path(active) if active else ""
+
+    def _assign_owner(session, job):
+        # A blank owner (e.g. from the standalone `search`) would never be
+        # picked up by a profile's run; give it the active profile's id.
+        if active_id and not (job.profile_name or "").strip():
+            job.profile_name = active_id
+
     return _set_status(
-        job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
+        job_id,
+        JobStatus.APPROVED,
+        "Approved to apply",
+        APPLY_FROM_STATUSES,
+        on_success=_assign_owner,
     )
 
 

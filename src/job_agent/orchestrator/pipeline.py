@@ -14,7 +14,13 @@ from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.browser.manager import BrowserManager
-from job_agent.config import DiscoveryConfig, Settings, load_profile
+from job_agent.config import (
+    DiscoveryConfig,
+    Settings,
+    known_profile_ids,
+    load_profile,
+    profile_id_from_path,
+)
 from job_agent.db.models import (
     ApplicationStatus,
     Job,
@@ -668,6 +674,7 @@ def run_pipeline(
     "warnings": [str]}`` snapshots so a UI can show per-platform status.
     """
     profile = load_profile(profile_path)
+    profile_id = profile_id_from_path(profile_path)
     search = profile.get("search", {})
     stats = {
         "discovered": 0,
@@ -756,6 +763,7 @@ def run_pipeline(
                     session,
                     profile,
                     settings.discovery,
+                    profile_id=profile_id,
                     apply=True,
                     platforms=platforms_to_run,
                 )
@@ -920,7 +928,7 @@ def run_pipeline(
                             salary=posting.salary,
                             easy_apply=posting.easy_apply,
                             remote=posting.remote,
-                            profile_name=profile.get("name", ""),
+                            profile_name=profile_id,
                             **_job_extras(posting),
                         )
                     else:
@@ -1106,7 +1114,7 @@ def run_pipeline(
                     JobStatus.APPROVED,
                     exclude_platforms=_API_PLATFORM_ENUMS,
                     platforms=queue_plats,
-                    profile_name=profile.get("name", "") or "",
+                    profile_name=profile_id,
                 )
                 if queue_plats
                 else []
@@ -1168,7 +1176,7 @@ def run_pipeline(
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
     """Apply to all APPROVED jobs from the review queue (skips discovery)."""
-    stats = {"applied": 0, "failed": 0, "skipped": 0}
+    stats = {"applied": 0, "failed": 0, "skipped": 0, "adopted": 0}
 
     session = get_session(settings)
     job_repo = JobRepository(session)
@@ -1184,6 +1192,31 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
         )
+        if profile_path:
+            # Scope to this profile's queue. Rows with a blank owner, or one
+            # that no longer matches any profile file (e.g. approved under a
+            # pre-migration display name), are adopted by this profile so they
+            # are recoverable; other known profiles' rows are left alone.
+            pid = profile_id_from_path(profile_path)
+            known = known_profile_ids(profile_path)
+            mine: list[Job] = []
+            for job in approved_jobs:
+                owner = job.profile_name or ""
+                if owner == pid:
+                    mine.append(job)
+                elif not owner or owner not in known:
+                    log.info(
+                        "approved_job_adopted",
+                        job_id=job.id,
+                        previous_owner=owner,
+                        profile=pid,
+                    )
+                    job.profile_name = pid
+                    stats["adopted"] += 1
+                    mine.append(job)
+            if stats["adopted"]:
+                session.commit()
+            approved_jobs = mine
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats

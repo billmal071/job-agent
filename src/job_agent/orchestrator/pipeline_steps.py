@@ -365,6 +365,7 @@ def reapply_filters(
     profile: dict,
     cfg,
     *,
+    profile_id: str,
     apply: bool = False,
     include_unassigned: bool = False,
     platforms=None,
@@ -387,12 +388,12 @@ def reapply_filters(
 
     from job_agent.orchestrator.prefilter import prefilter_posting
 
-    owner = profile.get("name", "") or ""
-    owners = {owner} if owner else set()
+    # Ownership is the profile *file* id, never the YAML display name.
+    owners = {profile_id} if profile_id else set()
     if include_unassigned:
         owners.add("")
     if not owners:
-        # A nameless profile owns nothing it could prove; touch nothing.
+        # No profile id: owns nothing it could prove; touch nothing.
         return {"checked": 0, "skipped": 0}
     scope = None
     if platforms is not None:

@@ -384,6 +384,23 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
     return Settings(**yaml_data)
 
 
+def profile_id_from_path(profile_path: str | Path) -> str:
+    """Stable profile id: the file stem (``williams`` for ``williams.yaml``).
+
+    The YAML display ``name`` is free text (copied profiles share it, edits
+    rename it), so job ownership is keyed on the file instead.
+    """
+    return Path(profile_path).stem
+
+
+def known_profile_ids(profile_path: str | Path) -> set[str]:
+    """Ids of every profile file next to ``profile_path``."""
+    d = Path(profile_path).resolve().parent
+    ids = {p.stem for p in d.glob("*.yaml")} | {p.stem for p in d.glob("*.yml")}
+    ids.add(profile_id_from_path(profile_path))
+    return ids
+
+
 def load_profile(profile_path: str | Path) -> dict[str, Any]:
     """Load a job search profile from YAML."""
     with open(profile_path) as f:

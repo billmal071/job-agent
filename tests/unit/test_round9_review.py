@@ -144,7 +144,7 @@ def test_queue_limited_to_requested_platform_and_profile(settings, monkeypatch):
     pipeline.run_pipeline(settings, "p.yaml", "linkedin")
     kwargs = repos["JobRepository"].return_value.list_by_status.call_args.kwargs
     assert kwargs["platforms"] == [Platform.LINKEDIN]
-    assert kwargs["profile_name"] == "me"
+    assert kwargs["profile_name"] == "p"
 
 
 def test_queue_failure_is_reported_not_marked_done(settings, monkeypatch):
@@ -244,7 +244,12 @@ def test_retried_undo_cannot_undo_a_later_automatic_skip():
         assert s.get(Job, jid).status == JobStatus.MATCHED
         # the automatic refilter now skips the restored row
         prof = {"name": "me", "search": {"country": "United States"}}
-        assert reapply_filters(s, prof, DiscoveryConfig(), apply=True)["skipped"] == 1
+        assert (
+            reapply_filters(s, prof, DiscoveryConfig(), profile_id="me", apply=True)[
+                "skipped"
+            ]
+            == 1
+        )
         # the retried Undo must not undo the policy decision
         assert c.post(undo["url"], data=form).status_code == 409
         s.expire_all()
@@ -292,11 +297,16 @@ def test_unassigned_rows_untouched_by_default(db):
     unassigned = _mk(1, "")
     s.add(unassigned)
     s.commit()
-    out = reapply_filters(s, _PROFILE, DiscoveryConfig(), apply=True)
+    out = reapply_filters(s, _PROFILE, DiscoveryConfig(), profile_id="me", apply=True)
     assert out == {"checked": 0, "skipped": 0}
     assert unassigned.status == JobStatus.MATCHED
     nameless = {"search": _PROFILE["search"]}  # cannot claim them either
-    assert reapply_filters(s, nameless, DiscoveryConfig(), apply=True)["checked"] == 0
+    assert (
+        reapply_filters(s, nameless, DiscoveryConfig(), profile_id="", apply=True)[
+            "checked"
+        ]
+        == 0
+    )
     assert unassigned.status == JobStatus.MATCHED
 
 
@@ -306,7 +316,12 @@ def test_unassigned_rows_need_explicit_flag(db):
     s.add_all([unassigned, other])
     s.commit()
     out = reapply_filters(
-        s, _PROFILE, DiscoveryConfig(), apply=True, include_unassigned=True
+        s,
+        _PROFILE,
+        DiscoveryConfig(),
+        profile_id="me",
+        apply=True,
+        include_unassigned=True,
     )
     assert out["skipped"] == 1
     assert unassigned.status == JobStatus.SKIPPED
