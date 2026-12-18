@@ -94,10 +94,12 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
 _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
 )
-_PAREN_EXCLUSION_RE = re.compile(
-    r"\(((?:[^()]|\([^()]*\))*?)\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
-    r"|apart from|not in)\b(?:[^()]|\([^()]*\))*\)"
-)
+# A closed parenthesised clause (one nesting level). The alternatives are
+# disjoint, so matching is linear; the keyword is looked for inside the clause
+# afterwards instead of inside the regex, where an unclosed "(" followed by
+# many keywords retried the whole suffix at every keyword (quadratic).
+_NESTED_RE = re.compile(r"\([^()]*\)")
+_PAREN_CLAUSE_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)")
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
 
 
@@ -109,12 +111,19 @@ def strip_exclusions(low: str) -> str:
     open-ended exclusion has an uncertain boundary, so everything from it on
     is dropped: "excluding Nigeria" -> "".
     """
-    # Group 1 may end in separators before the keyword; trim them (done here,
-    # not in the regex, where a second whitespace-consuming repeat backtracks
-    # quadratically on long runs of spaces).
-    low = _PAREN_EXCLUSION_RE.sub(
-        lambda m: "(" + m.group(1).rstrip(",; \t\n\r\f\v") + ")", low
-    )
+
+    def _clause(m: re.Match[str]) -> str:
+        content = m.group(1)
+        # Only a keyword outside nested parentheses makes this clause the
+        # exclusion; otherwise the nested clauses are judged on their own.
+        masked = _NESTED_RE.sub(lambda n: "\0" * len(n.group(0)), content)
+        kw = _EXCLUSION_RE.search(masked)
+        if kw is None:
+            return "(" + _PAREN_CLAUSE_RE.sub(_clause, content) + ")"
+        # Keep only the text before the keyword, minus trailing separators.
+        return "(" + content[: kw.start()].rstrip(",; \t\n\r\f\v") + ")"
+
+    low = _PAREN_CLAUSE_RE.sub(_clause, low)
     excl = _EXCLUSION_RE.search(low)
     return low[: excl.start()] if excl else low
 

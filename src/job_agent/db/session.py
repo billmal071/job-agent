@@ -77,7 +77,7 @@ def _sqlite_file_path(url) -> Path | None:
     if not db or db == ":memory:":
         return None
     uri = str(url.query.get("uri", "")).lower() in ("true", "1")
-    if uri or db.startswith("file:"):
+    if uri:
         parsed = urlparse(db)
         if parsed.scheme != "file":
             return Path(db)

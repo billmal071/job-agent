@@ -110,9 +110,10 @@ def cmd_run(
             skip_activity_check=True,
             discover_only=discover_only,
         )
-        if stats.get("failed_platforms") and not stats.get("searched_platforms"):
-            # Nothing was searched: scripts and cron must see a failure.
-            raise click.ClickException(run_outcome(stats)[1])
+        outcome, message = run_outcome(stats) if isinstance(stats, dict) else ("", "")
+        if outcome == "failed":
+            # Scripts and cron must see the same failure the run stored.
+            raise click.ClickException(message)
     else:
         engine.start(
             profile_path=profile, platform=platform, discover_only=discover_only

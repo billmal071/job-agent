@@ -749,11 +749,18 @@ def run_pipeline(
         # Jobs stored before a filter existed are re-checked each run.
         try:
             repair_duplicated_text(session, apply=True)
-            refiltered = reapply_filters(
-                session, profile, settings.discovery, apply=True
-            )
-            if refiltered["skipped"]:
-                log.info("stale_jobs_refiltered", **refiltered)
+            # Search Only must not mutate stored review state, and a run only
+            # judges the platforms it was asked to run (SKIPPED is permanent).
+            if not discover_only:
+                refiltered = reapply_filters(
+                    session,
+                    profile,
+                    settings.discovery,
+                    apply=True,
+                    platforms=platforms_to_run,
+                )
+                if refiltered["skipped"]:
+                    log.info("stale_jobs_refiltered", **refiltered)
         except Exception as e:
             session.rollback()
             log.warning("reapply_filters_failed", error=str(e))

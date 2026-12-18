@@ -15,6 +15,7 @@ from job_agent.db.models import (
     Job,
     JobStatus,
     OutreachStatus,
+    Platform,
 )
 from job_agent.db.repository import (
     ApplicationRepository,
@@ -366,6 +367,7 @@ def reapply_filters(
     *,
     apply: bool = False,
     include_unassigned: bool = False,
+    platforms=None,
 ) -> dict[str, int]:
     """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
 
@@ -377,6 +379,9 @@ def reapply_filters(
     profile_name, e.g. from the standalone ``search`` command) belong to no
     profile yet, and SKIPPED is irreversible for later runs, so they are left
     alone unless ``include_unassigned`` is set explicitly.
+
+    ``platforms`` (platform names or ``Platform`` members) limits the sweep to
+    those platforms; ``None`` covers every platform.
     """
     from sqlalchemy import select, update
 
@@ -389,17 +394,21 @@ def reapply_filters(
     if not owners:
         # A nameless profile owns nothing it could prove; touch nothing.
         return {"checked": 0, "skipped": 0}
-    rows = (
-        session.execute(
-            select(Job)
-            .where(Job.status.in_(_UNREVIEWED))
-            .where(Job.bookmarked.is_(False))
-            # Jobs belong to the profile that discovered them.
-            .where(Job.profile_name.in_(owners))
-        )
-        .scalars()
-        .all()
+    scope = None
+    if platforms is not None:
+        scope = [p if isinstance(p, Platform) else Platform(p) for p in platforms]
+        if not scope:
+            return {"checked": 0, "skipped": 0}
+    stmt = (
+        select(Job)
+        .where(Job.status.in_(_UNREVIEWED))
+        .where(Job.bookmarked.is_(False))
+        # Jobs belong to the profile that discovered them.
+        .where(Job.profile_name.in_(owners))
     )
+    if scope is not None:
+        stmt = stmt.where(Job.platform.in_(scope))
+    rows = session.execute(stmt).scalars().all()
     skipped = 0
     for job in rows:
         skip = prefilter_posting(_projected(job), profile, cfg)
@@ -415,6 +424,7 @@ def reapply_filters(
                     Job.status.in_(_UNREVIEWED),
                     Job.bookmarked.is_(False),
                     Job.profile_name.in_(owners),
+                    *([Job.platform.in_(scope)] if scope is not None else []),
                 )
                 .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
             )

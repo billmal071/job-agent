@@ -437,6 +437,17 @@
       setTab(f || v.filter(function (i) { return i.checked; })[0] || v[0]);
     }
     reset();
+    // A toggled chip can hide itself (cleared platform with no jobs) before
+    // any swap; recompute the tab stop and rescue focus from a hidden chip.
+    group.addEventListener('change', function () {
+      var focused = all.indexOf(document.activeElement) >= 0;
+      var hidden = focused && vis().indexOf(document.activeElement) < 0;
+      reset();
+      if (hidden) {
+        var t = all.filter(function (i) { return i.tabIndex === 0; })[0];
+        if (t) t.focus();
+      }
+    });
     // Counts refresh out-of-band, which can show or hide chips.
     document.body.addEventListener('htmx:afterSwap', reset);
     // The row can be collapsed (<=768px) until Filters opens: restore the tab

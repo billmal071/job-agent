@@ -315,16 +315,15 @@ def _render_status(info: dict) -> str:
             from job_agent.orchestrator.pipeline import run_outcome
 
             outcome, message = run_outcome(result)
-            if outcome == "failed" and result.get("failed_platforms"):
-                if not result.get("searched_platforms"):
-                    # Nothing was searched: never show this as a success.
-                    return (
-                        f'<div id="action-status">'
-                        f'<div class="alert alert-danger">'
-                        f'<i class="bi bi-exclamation-triangle"></i> '
-                        f"{escape(info['name'])} failed: {escape(message)}"
-                        f"</div>{_progress_detail(info.get('progress') or {})}</div>"
-                    )
+            if outcome == "failed":
+                # Stored as FAILED: never show this as a success or warning.
+                return (
+                    f'<div id="action-status">'
+                    f'<div class="alert alert-danger">'
+                    f'<i class="bi bi-exclamation-triangle"></i> '
+                    f"{escape(info['name'])} failed: {escape(message)}"
+                    f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+                )
             if result.get("notes") or result.get("failed_platforms"):
                 return (
                     f'<div id="action-status">'
