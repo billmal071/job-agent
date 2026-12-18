@@ -15,6 +15,7 @@ from job_agent.db.models import (
     Job,
     JobStatus,
     OutreachStatus,
+    Platform,
 )
 from job_agent.db.repository import (
     ApplicationRepository,
@@ -291,3 +292,148 @@ def requeue_match_errors(session, *, apply: bool = False) -> dict[str, int]:
             job.status = JobStatus.DISCOVERED
         session.commit()
     return {"found": len(rows), "requeued": len(rows) if apply else 0}
+
+
+# Statuses a user has not acted on yet; only these are ever re-filtered.
+_UNREVIEWED = (JobStatus.DISCOVERED, JobStatus.MATCHED)
+
+
+def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
+    """Collapse "X\\nX" duplicated title/company/location text (any status).
+
+    Idempotent. Recomputes the dedupe key of every repaired row.
+    """
+    from sqlalchemy import select
+
+    from job_agent.platforms.base import clean_text
+    from job_agent.utils.job_text import dedupe_key
+
+    repaired = 0
+    dirty = False
+    for job in session.execute(select(Job)).scalars():
+        changed = False
+        for attr in ("title", "company", "location"):
+            old = getattr(job, attr) or ""
+            if "\n" not in old and "\r" not in old:
+                continue
+            new = clean_text(old)
+            if new != old:
+                changed = True
+                if apply:
+                    setattr(job, attr, new)
+        if changed:
+            repaired += 1
+            if apply:
+                job.dedupe_key = dedupe_key(job.title, job.company, job.location)
+        elif apply:
+            # Legacy keys may predate text cleanup: keep them in sync so a
+            # repost matches the stored row (column is not unique).
+            key = dedupe_key(job.title or "", job.company or "", job.location or "")
+            if job.dedupe_key is not None and job.dedupe_key != key:
+                job.dedupe_key = key
+                dirty = True
+    if apply and (repaired or dirty):
+        session.commit()
+    return {"repaired": repaired}
+
+
+def _projected(job):
+    """Read-only view of a job as the real run would see it after text repair.
+
+    Text is normalized with clean_text, and a stale region derived from the
+    location by an older detector is recomputed. A stored region that the
+    location does not explain (platform-supplied) is preserved.
+    """
+    from types import SimpleNamespace
+
+    from job_agent.platforms.base import clean_text
+    from job_agent.utils.job_text import detect_regions, regions_in_text
+
+    location = clean_text(job.location or "")
+    region = job.region or ""
+    stored = [r.strip() for r in region.split(",") if r.strip()]
+    current = detect_regions(location)
+    if stored and stored != current and set(stored) <= set(regions_in_text(location)):
+        region = ", ".join(current)
+    return SimpleNamespace(
+        title=clean_text(job.title or ""), location=location, region=region
+    )
+
+
+def reapply_filters(
+    session,
+    profile: dict,
+    cfg,
+    *,
+    profile_id: str,
+    apply: bool = False,
+    include_unassigned: bool = False,
+    platforms=None,
+) -> dict[str, int]:
+    """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
+
+    Only DISCOVERED/MATCHED, non-bookmarked jobs are considered; anything the
+    user acted on (queued/approved/applied/skipped/saved) is never touched.
+    Idempotent: matching jobs become SKIPPED and drop out of later runs.
+
+    Only rows owned by this profile are considered. Unassigned rows (empty
+    profile_name, e.g. from the standalone ``search`` command) belong to no
+    profile yet, and SKIPPED is irreversible for later runs, so they are left
+    alone unless ``include_unassigned`` is set explicitly.
+
+    ``platforms`` (platform names or ``Platform`` members) limits the sweep to
+    those platforms; ``None`` covers every platform.
+    """
+    from sqlalchemy import select, update
+
+    from job_agent.orchestrator.prefilter import prefilter_posting
+
+    # Ownership is the profile *file* id, never the YAML display name.
+    owners = {profile_id} if profile_id else set()
+    if include_unassigned:
+        owners.add("")
+    if not owners:
+        # No profile id: owns nothing it could prove; touch nothing.
+        return {"checked": 0, "skipped": 0}
+    scope = None
+    if platforms is not None:
+        scope = [p if isinstance(p, Platform) else Platform(p) for p in platforms]
+        if not scope:
+            return {"checked": 0, "skipped": 0}
+    stmt = (
+        select(Job)
+        .where(Job.status.in_(_UNREVIEWED))
+        .where(Job.bookmarked.is_(False))
+        # Jobs belong to the profile that discovered them.
+        .where(Job.profile_name.in_(owners))
+    )
+    if scope is not None:
+        stmt = stmt.where(Job.platform.in_(scope))
+    rows = session.execute(stmt).scalars().all()
+    skipped = 0
+    for job in rows:
+        skip = prefilter_posting(_projected(job), profile, cfg)
+        if skip is None:
+            continue
+        if apply:
+            # Conditional write: never clobber a status the user changed
+            # (e.g. queued) after the rows were read.
+            res = session.execute(
+                update(Job)
+                .where(
+                    Job.id == job.id,
+                    Job.status.in_(_UNREVIEWED),
+                    Job.bookmarked.is_(False),
+                    Job.profile_name.in_(owners),
+                    *([Job.platform.in_(scope)] if scope is not None else []),
+                )
+                .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
+            )
+            if res.rowcount == 0:
+                continue
+            log.info("job_prefilter_skipped", job_id=job.id, reason=skip.reason)
+        skipped += 1
+    if apply:
+        session.commit()
+        session.expire_all()
+    return {"checked": len(rows), "skipped": skipped}

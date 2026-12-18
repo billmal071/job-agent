@@ -350,8 +350,9 @@ kbd {
 /* Platform chips: count + de-emphasised when a platform has no jobs yet */
 .chip-count { font-size: 0.75em; font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: 500; }
 .chip input:checked + span .chip-count { color: inherit; }
-.chip:has(.chip-count[data-n="0"]) > span { opacity: 0.6; border-style: dashed; }
-.chip:has(.chip-count[data-n="0"]) input:checked + span { opacity: 1; }
+/* Empty platforms are hidden (stays live: counts refresh out-of-band), but a
+   checked chip always stays visible so the filter can be cleared. */
+.chip:has(.chip-count[data-n="0"]):not(:has(input:checked)) { display: none; }
 
 /* Touch targets: 44px on coarse pointers and on phone-width screens */
 @media (pointer: coarse), (max-width: 720px) {

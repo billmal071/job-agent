@@ -130,7 +130,13 @@ class BrowserManager:
         except Exception as e:
             log.warning("chrome_launch_failed_trying_chromium", error=str(e))
             kwargs.pop("channel", None)
-            self._browser = self._playwright.chromium.launch(**kwargs)
+            try:
+                self._browser = self._playwright.chromium.launch(**kwargs)
+            except Exception:
+                # __enter__ failing means close() never runs: stop the driver.
+                self._playwright.stop()
+                self._playwright = None
+                raise
         log.info("browser_started", headless=self.settings.browser.headless)
 
     def get_context(self, name: str = "default") -> BrowserContext:

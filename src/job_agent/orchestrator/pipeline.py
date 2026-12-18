@@ -14,7 +14,13 @@ from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.browser.manager import BrowserManager
-from job_agent.config import DiscoveryConfig, Settings, load_profile
+from job_agent.config import (
+    DiscoveryConfig,
+    Settings,
+    other_profile_owner_values,
+    load_profile,
+    profile_id_from_path,
+)
 from job_agent.db.models import (
     ApplicationStatus,
     Job,
@@ -40,6 +46,8 @@ from job_agent.orchestrator.pipeline_steps import (
     get_matched_skills_for_job,
     match_job,
     cached_match,
+    reapply_filters,
+    repair_duplicated_text,
 )
 from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
@@ -97,6 +105,14 @@ def run_outcome(stats: dict) -> tuple[str, str]:
         else ""
     )
     note += "".join(f"; {n}" for n in notes)
+    failed_plats = stats.get("failed_platforms") or []
+    if failed_plats and int(stats.get("searched_platforms", 0)) == 0:
+        # Nothing was searched at all: not a (successful) empty search.
+        return (
+            "failed",
+            f"No platforms searched: {', '.join(failed_plats)} failed before "
+            f"discovery{note}",
+        )
     if attempts > 0 and errors >= attempts:
         return (
             "failed",
@@ -418,6 +434,12 @@ def _in_retry_cooldown(job: Job) -> bool:
     return datetime.now(timezone.utc).replace(tzinfo=None) - last < backoff
 
 
+def _failure_reason(exc: BaseException) -> str:
+    """Bounded single-line reason (call logs may carry typed values)."""
+    first = (str(exc).splitlines() or [""])[0].strip(": ")[:200]
+    return first or type(exc).__name__
+
+
 def _process_approved_queue(
     *,
     approved_jobs: list[Job],
@@ -431,10 +453,15 @@ def _process_approved_queue(
     profile: dict,
     stats: dict,
     alerts: AlertCollector | None = None,
-) -> None:
-    """Process all APPROVED jobs grouped by platform, each with its own browser."""
+) -> dict[str, str]:
+    """Process all APPROVED jobs grouped by platform, each with its own browser.
+
+    Returns {platform: reason} for platforms whose jobs could not be attempted
+    (no credentials, browser/login failure); absent platforms were processed.
+    """
+    errors: dict[str, str] = {}
     if not approved_jobs:
-        return
+        return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
 
@@ -451,6 +478,7 @@ def _process_approved_queue(
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
             log.warning("no_credentials_for_approved")
+            errors[plat] = "no credentials"
             continue
 
         try:
@@ -545,6 +573,8 @@ def _process_approved_queue(
                 driver.close()
         except Exception as e:
             log.error("approved_platform_error", platform=plat, error=str(e))
+            errors[plat] = _failure_reason(e)
+    return errors
 
 
 def discover_jobs(
@@ -644,6 +674,7 @@ def run_pipeline(
     "warnings": [str]}`` snapshots so a UI can show per-platform status.
     """
     profile = load_profile(profile_path)
+    profile_id = profile_id_from_path(profile_path)
     search = profile.get("search", {})
     stats = {
         "discovered": 0,
@@ -659,6 +690,10 @@ def run_pipeline(
         "duplicates": 0,
         # Non-fatal problems (unavailable sources/providers) shown on the run.
         "notes": [],
+        # Platforms that failed before discovery (browser/login/feed) and the
+        # count that actually reached discovery; see run_outcome.
+        "failed_platforms": [],
+        "searched_platforms": 0,
     }
     budget = AIBudget(settings.matching.max_ai_calls_per_run)
     seen_keys: set[str] = set()
@@ -692,6 +727,15 @@ def run_pipeline(
         except Exception:  # progress reporting must never break the run
             log.debug("progress_callback_failed")
 
+    failed: set[str] = set()  # platforms that failed before discovery
+    searched: set[str] = set()  # platforms that reached discovery
+
+    def _mark_failed(plat: str) -> None:
+        # A platform failing on a catch-up sweep already searched earlier.
+        if plat not in searched and plat not in failed:
+            failed.add(plat)
+            stats["failed_platforms"].append(plat)
+
     emit()
 
     session = get_session(settings)
@@ -709,6 +753,25 @@ def run_pipeline(
 
     prefetched, prefetch_errors = {}, {}
     try:
+        # Jobs stored before a filter existed are re-checked each run.
+        try:
+            repair_duplicated_text(session, apply=True)
+            # Search Only must not mutate stored review state, and a run only
+            # judges the platforms it was asked to run (SKIPPED is permanent).
+            if not discover_only:
+                refiltered = reapply_filters(
+                    session,
+                    profile,
+                    settings.discovery,
+                    profile_id=profile_id,
+                    apply=True,
+                    platforms=platforms_to_run,
+                )
+                if refiltered["skipped"]:
+                    log.info("stale_jobs_refiltered", **refiltered)
+        except Exception as e:
+            session.rollback()
+            log.warning("reapply_filters_failed", error=str(e))
         # Keyless sources load their feeds concurrently up front.
         if any(is_api_platform(p) for p in platforms_to_run):
             for p in platforms_to_run:
@@ -746,10 +809,24 @@ def run_pipeline(
                 warnings.append(msg)
                 stats["notes"].append(msg)
                 emit(plat, f"skipped ({prefetch_errors[plat]})")
+                _mark_failed(plat)
                 continue
             emit(plat, "starting browser")
-            with _open_browser(plat, settings) as browser, ExitStack() as stack:
+            with ExitStack() as stack:
                 bind_contextvars(platform=plat)
+                try:
+                    browser = stack.enter_context(_open_browser(plat, settings))
+                except Exception as exc:
+                    # E.g. a CDP Chrome that is not running: skip this platform
+                    # instead of aborting the whole run.
+                    reason = _failure_reason(exc)
+                    msg = f"{plat}: browser unavailable ({reason})"
+                    log.warning("platform_browser_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (browser unavailable)")
+                    _mark_failed(plat)
+                    continue
                 notice = getattr(browser, "fallback_notice", "")
                 if notice and notice not in warnings:
                     warnings.append(notice)
@@ -760,11 +837,26 @@ def run_pipeline(
                 stack.callback(driver.close)
 
                 emit(plat, "logging in")
-                if not _login_driver(driver, plat, session, ai_client, profile):
+                try:
+                    logged_in = _login_driver(driver, plat, session, ai_client, profile)
+                except Exception as exc:
+                    # One platform's login failure must not abort the others.
+                    session.rollback()  # a failed credential query must not poison later platforms
+                    reason = _failure_reason(exc)
+                    msg = f"{plat}: login failed ({reason})"
+                    log.warning("platform_login_failed", platform=plat, error=reason)
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
+                    emit(plat, "skipped (login failed)")
+                    _mark_failed(plat)
+                    continue
+                if not logged_in:
                     emit(plat, "skipped (no credentials)")
                     continue
 
                 # Discover postings
+                if not catchup:
+                    searched.add(plat)
                 emit(
                     plat,
                     "catching up on unscored jobs" if catchup else "searching for jobs",
@@ -836,7 +928,7 @@ def run_pipeline(
                             salary=posting.salary,
                             easy_apply=posting.easy_apply,
                             remote=posting.remote,
-                            profile_name=profile.get("name", ""),
+                            profile_name=profile_id,
                             **_job_extras(posting),
                         )
                     else:
@@ -1009,14 +1101,29 @@ def run_pipeline(
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
         else:
-            approved_jobs = job_repo.list_by_status(
-                JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            # Only what this run was asked for: its platforms (minus any whose
+            # discovery failed) and this profile's jobs. Approval authorizes a
+            # job, not a run for a different platform or profile.
+            queue_plats = [
+                Platform(p)
+                for p in platforms_to_run
+                if p not in failed and not is_api_platform(p)
+            ]
+            approved_jobs = (
+                job_repo.list_by_status(
+                    JobStatus.APPROVED,
+                    exclude_platforms=_API_PLATFORM_ENUMS,
+                    platforms=queue_plats,
+                    profile_name=profile_id,
+                )
+                if queue_plats
+                else []
             )
             if approved_jobs:
                 approved_plats = {j.platform.value for j in approved_jobs}
                 for plat_name in approved_plats & set(plat_status):
                     emit(plat_name, "applying approved jobs")
-                _process_approved_queue(
+                queue_errors = _process_approved_queue(
                     approved_jobs=approved_jobs,
                     settings=settings,
                     session=session,
@@ -1030,15 +1137,28 @@ def run_pipeline(
                     alerts=alerts,
                 )
                 for plat_name in approved_plats & set(plat_status):
-                    emit(plat_name, "done")
+                    err = queue_errors.get(plat_name)
+                    if err:
+                        msg = f"{plat_name}: approved jobs not applied ({err})"
+                        warnings.append(msg)
+                        stats["notes"].append(msg)
+                        emit(plat_name, f"done (approved jobs not applied: {err})")
+                    else:
+                        emit(plat_name, "done")
 
         for prov, reason in (getattr(ai_client, "unavailable", None) or {}).items():
             stats["notes"].append(
                 f"AI provider {prov} unavailable for this run ({reason})"
             )
+        stats["searched_platforms"] = len(searched)
         status, message = run_outcome(stats)
         if status == "failed":
-            alerts.add_run_failure("AI provider unavailable", message)
+            alerts.add_run_failure(
+                "No platforms searched"
+                if stats["failed_platforms"] and not searched
+                else "AI provider unavailable",
+                message,
+            )
         log.info("pipeline_complete", **stats)
         return stats
 
@@ -1056,7 +1176,7 @@ def run_pipeline(
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
     """Apply to all APPROVED jobs from the review queue (skips discovery)."""
-    stats = {"applied": 0, "failed": 0, "skipped": 0}
+    stats = {"applied": 0, "failed": 0, "skipped": 0, "adopted": 0}
 
     session = get_session(settings)
     job_repo = JobRepository(session)
@@ -1069,9 +1189,32 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     alerts = AlertCollector(settings)
 
     try:
+        # With a profile, scope in SQL (before the page limit) to its own rows
+        # plus unowned ones and orphans: a blank owner, or a value matching no
+        # other profile file or display name (e.g. a renamed profile), is
+        # adopted by this profile so the approval is recoverable. Other
+        # profiles' rows are left alone.
+        pid = profile_id_from_path(profile_path) if profile_path else ""
         approved_jobs = job_repo.list_by_status(
-            JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            JobStatus.APPROVED,
+            exclude_platforms=_API_PLATFORM_ENUMS,
+            limit=10_000,
+            claimable_by=(pid, other_profile_owner_values(profile_path))
+            if profile_path
+            else None,
         )
+        for job in approved_jobs:
+            if pid and (job.profile_name or "") != pid:
+                log.info(
+                    "approved_job_adopted",
+                    job_id=job.id,
+                    previous_owner=job.profile_name or "",
+                    profile=pid,
+                )
+                job.profile_name = pid
+                stats["adopted"] += 1
+        if stats["adopted"]:
+            session.commit()
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats

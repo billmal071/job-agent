@@ -83,12 +83,55 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
         "LATAM": r"\blatam\b|\blatin america\b",
         "North America": r"\bnorth america\b",
         "Americas": r"\bamericas\b",
-        "Africa": r"\bafrica\b",
+        "Africa": (
+            r"\bafrica\b|\b(?:egypt|nigeria|ghana|kenya|south africa|morocco"
+            r"|tunisia|ethiopia|uganda|tanzania|rwanda|senegal)\b"
+        ),
         "Australia": r"\baustralia\b",
         "India": r"\bindia\b",
     }.items()
 }
+_EXCLUSION_RE = re.compile(
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
+)
+# A closed parenthesised clause (one nesting level). The alternatives are
+# disjoint, so matching is linear; the keyword is looked for inside the clause
+# afterwards instead of inside the regex, where an unclosed "(" followed by
+# many keywords retried the whole suffix at every keyword (quadratic).
+_NESTED_RE = re.compile(r"\([^()]*\)")
+_PAREN_CLAUSE_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)")
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
+
+
+def strip_exclusions(low: str) -> str:
+    """Drop exclusion clauses from lowercased location text.
+
+    A closed parenthesised clause is removed alone, keeping the affirmative
+    text around it: "US (except Alaska), Canada" -> "us (), canada". An
+    open-ended exclusion has an uncertain boundary, so everything from it on
+    is dropped: "excluding Nigeria" -> "".
+    """
+
+    def _clause(m: re.Match[str]) -> str:
+        content = m.group(1)
+        # Only a keyword outside nested parentheses makes this clause the
+        # exclusion; otherwise the nested clauses are judged on their own.
+        masked = _NESTED_RE.sub(lambda n: "\0" * len(n.group(0)), content)
+        kw = _EXCLUSION_RE.search(masked)
+        if kw is None:
+            return "(" + _PAREN_CLAUSE_RE.sub(_clause, content) + ")"
+        # Keep only the text before the keyword, minus trailing separators.
+        return "(" + content[: kw.start()].rstrip(",; \t\n\r\f\v") + ")"
+
+    low = _PAREN_CLAUSE_RE.sub(_clause, low)
+    excl = _EXCLUSION_RE.search(low)
+    return low[: excl.start()] if excl else low
+
+
+def regions_in_text(text: str) -> list[str]:
+    """Regions named anywhere in text, exclusions ignored (naive match)."""
+    low = (text or "").lower()
+    return [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
 
 
 def detect_regions(text: str) -> list[str]:
@@ -98,7 +141,7 @@ def detect_regions(text: str) -> list[str]:
     Ambiguous mixes such as "Worldwide (excluding US)" return [] so the job
     is never dropped on a guess.
     """
-    low = (text or "").lower()
+    low = strip_exclusions((text or "").lower())
     if not low.strip():
         return []
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
@@ -124,6 +167,20 @@ def mentions_remote(*texts: str) -> bool:
         for t in texts
         if (cleaned := _NOT_REMOTE_RE.sub("", t or ""))
     )
+
+
+_AFRICA_CONTINENT_RE = re.compile(r"\bafrica\b")
+
+
+def _has_region_signal(low: str) -> bool:
+    """True if lowercased text names a region (not just a concrete African country)."""
+    for name, rx in _REGION_PATTERNS.items():
+        if name == "Africa":
+            if _AFRICA_CONTINENT_RE.search(low.replace("south africa", "")):
+                return True
+        elif rx.search(low):
+            return True
+    return False
 
 
 def classify_remote(
@@ -156,5 +213,7 @@ def classify_remote(
         loc = (location or "").strip().lower()
         if not loc or normalize_location(loc) == "remote" or _WORLDWIDE_RE.search(loc):
             return True, regions
-        return bool(regions), regions
+        # Region-only text counts as remote even with exclusions ("US (except
+        # Alaska)"), but a concrete country ("Luxor, Egypt") does not.
+        return _has_region_signal(strip_exclusions(loc)), regions
     return False, regions

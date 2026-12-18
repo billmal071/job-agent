@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+from urllib.parse import urlparse
+
 from playwright.sync_api import BrowserContext, Page
 
 from job_agent.browser.humanizer import human_click, human_delay, human_type
@@ -10,6 +13,39 @@ from job_agent.db.models import Platform
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
+
+LINKEDIN_MANUAL_WAIT_S = 120
+_LINKEDIN_APP_PATHS = ("/feed", "/jobs", "/mynetwork")
+_LINKEDIN_BLOCKED_PARTS = (
+    "checkpoint",
+    "challenge",
+    "/login",
+    "/uas/",
+    "authwall",
+    "/signup",
+)
+
+
+def linkedin_url_is_app(url: str) -> bool:
+    """True for a logged-in LinkedIn page (feed/jobs/mynetwork on linkedin.com).
+
+    Rejects other domains (ad trackers), and challenge/checkpoint/login pages.
+    """
+    try:
+        parsed = urlparse(url or "")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host != "linkedin.com" and not host.endswith(".linkedin.com"):
+        return False
+    path = (parsed.path or "/").lower()
+    if any(part in path for part in _LINKEDIN_BLOCKED_PARTS):
+        return False
+    return any(path == p or path.startswith(p + "/") for p in _LINKEDIN_APP_PATHS)
+
+
+def _short_url(url: str) -> str:
+    return (url or "")[:120]
 
 
 class AuthManager:
@@ -49,22 +85,11 @@ class AuthManager:
         page.goto(auth.homepage_url, wait_until="domcontentloaded", timeout=60000)
         human_delay(2000, 3000)
 
-        # Already logged in from saved session
-        if self.is_logged_in(Platform.LINKEDIN, page):
+        # Already logged in from saved session (real signal only)
+        if self._linkedin_authenticated(page):
             log.info("linkedin_session_restored")
             return page
-
-        # URL heuristic: if not on login/checkpoint, verify no public-page indicators
-        if "login" not in page.url and "checkpoint" not in page.url:
-            public_nav = page.locator(
-                'a:has-text("Join now"), '
-                "a.nav__button-secondary, "
-                'button:has-text("Sign in")'
-            )
-            if public_nav.count() == 0:
-                log.info("linkedin_session_restored")
-                return page
-            log.info("linkedin_session_expired_public_page", url=page.url)
+        log.info("linkedin_session_not_authenticated", url=page.url)
 
         # Not logged in — go to login page
         page.goto(auth.login_url, wait_until="domcontentloaded", timeout=60000)
@@ -86,50 +111,46 @@ class AuthManager:
                 message="Login form not visible — CAPTCHA or challenge page. Waiting for manual login...",
             )
 
-        # Wait for manual resolution if needed (checkpoint, challenge, or still on login)
-        if (
-            "checkpoint" in page.url
-            or "login" in page.url
-            or "challenge" in page.url
-            or not self.is_logged_in(Platform.LINKEDIN, page)
-        ):
+        # Wait for manual resolution (checkpoint, challenge, CAPTCHA). Success
+        # needs a real signal: a LinkedIn feed/jobs/mynetwork URL AND a
+        # logged-in element, never just "not on the login page".
+        if not self._linkedin_authenticated(page):
             log.warning(
                 "linkedin_manual_intervention",
                 url=page.url,
-                message="Waiting up to 120s for manual login/verification...",
+                message=(
+                    f"Waiting up to {LINKEDIN_MANUAL_WAIT_S}s for manual "
+                    "login/verification..."
+                ),
             )
-            for _ in range(60):
-                human_delay(2000, 2500)
-                current = page.url
-                if (
-                    "checkpoint" not in current
-                    and "login" not in current
-                    and "challenge" not in current
-                ):
+            polls = max(1, int(LINKEDIN_MANUAL_WAIT_S / 2.5))
+            for _ in range(polls):
+                # wait_for_timeout (not time.sleep) lets Playwright process
+                # navigation events so page.url reflects the finished login.
+                page.wait_for_timeout(random.randint(2000, 2500))
+                if self._linkedin_authenticated(page):
                     break
-            human_delay(3000, 5000)
+            page.wait_for_timeout(random.randint(1000, 2000))
 
-        if not self.is_logged_in(Platform.LINKEDIN, page):
-            # Fallback: verify we're past login AND not on public homepage
+        if not self._linkedin_authenticated(page):
             current = page.url
-            public_nav = page.locator(
-                'a:has-text("Join now"), '
-                "a.nav__button-secondary, "
-                'button:has-text("Sign in")'
+            log.error("linkedin_login_failed", url=current)
+            raise RuntimeError(
+                "LinkedIn login failed: no logged-in session after waiting "
+                f"{LINKEDIN_MANUAL_WAIT_S}s (stuck on {_short_url(current)}). "
+                "Complete the checkpoint/CAPTCHA in the browser or check credentials."
             )
-            if (
-                "checkpoint" not in current
-                and "login" not in current
-                and "challenge" not in current
-                and public_nav.count() == 0
-            ):
-                log.info("linkedin_login_success_fallback", url=current)
-            else:
-                log.error("linkedin_login_failed", url=current)
-                raise RuntimeError("LinkedIn login failed. Check credentials.")
 
-        log.info("linkedin_login_success")
+        log.info("linkedin_login_success", url=page.url)
         return page
+
+    def _linkedin_authenticated(self, page: Page) -> bool:
+        """True only on a real LinkedIn app URL with a logged-in element."""
+        try:
+            url = page.url
+        except Exception:
+            return False
+        return linkedin_url_is_app(url) and self.is_logged_in(Platform.LINKEDIN, page)
 
     def _wait_for_oauth_login(
         self, page: Page, platform: str, success_url_part: str

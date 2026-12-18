@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from job_agent.db.models import (
@@ -52,10 +52,35 @@ class JobRepository:
         limit: int = 100,
         offset: int = 0,
         exclude_platforms: Iterable[Platform] | None = None,
+        platforms: Iterable[Platform] | None = None,
+        profile_name: str | None = None,
+        claimable_by: tuple[str, Iterable[str]] | None = None,
     ) -> list[Job]:
+        """List jobs by status.
+
+        ``claimable_by=(profile_id, other_owner_values)`` keeps jobs that
+        profile owns plus unowned ones and ones whose owner value is not in
+        ``other_owner_values`` (orphans), filtered in SQL before the limit.
+        """
         stmt = select(Job).where(Job.status == status)
         if exclude_platforms:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        if platforms is not None:
+            stmt = stmt.where(Job.platform.in_(list(platforms)))
+        if profile_name is not None:
+            stmt = stmt.where(Job.profile_name == profile_name)
+        if claimable_by is not None:
+            pid, others = claimable_by
+            # With no other profile owning anything, every row is claimable.
+            if others:
+                stmt = stmt.where(
+                    or_(
+                        Job.profile_name == pid,
+                        Job.profile_name == "",
+                        Job.profile_name.is_(None),
+                        Job.profile_name.not_in(list(others)),
+                    )
+                )
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 
@@ -131,17 +156,26 @@ class JobRepository:
         return job
 
     def transition_status(
-        self, job_id: int, new: JobStatus, allowed_from: frozenset[JobStatus]
+        self,
+        job_id: int,
+        new: JobStatus,
+        allowed_from: frozenset[JobStatus],
+        *,
+        expected_updated_at: datetime | None = None,
     ) -> bool:
         """Atomic compare-and-set: update only if current status is allowed.
 
+        With ``expected_updated_at`` the row must also be unchanged since that
+        write (every update bumps ``updated_at``), which binds the change to one
+        specific earlier transition rather than just its resulting status.
+
         Returns True if a row was updated.
         """
+        stmt = update(Job).where(Job.id == job_id, Job.status.in_(allowed_from))
+        if expected_updated_at is not None:
+            stmt = stmt.where(Job.updated_at == expected_updated_at)
         result = self.session.execute(
-            update(Job)
-            .where(Job.id == job_id, Job.status.in_(allowed_from))
-            .values(status=new)
-            .execution_options(synchronize_session=False)
+            stmt.values(status=new).execution_options(synchronize_session=False)
         )
         self.session.flush()
         return result.rowcount > 0

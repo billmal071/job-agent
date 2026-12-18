@@ -384,6 +384,38 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
     return Settings(**yaml_data)
 
 
+def profile_id_from_path(profile_path: str | Path) -> str:
+    """Stable profile id: the file stem (``williams`` for ``williams.yaml``).
+
+    The YAML display ``name`` is free text (copied profiles share it, edits
+    rename it), so job ownership is keyed on the file instead.
+    """
+    return Path(profile_path).stem
+
+
+def other_profile_owner_values(profile_path: str | Path) -> set[str]:
+    """Stored owner values that belong to *other* profile files.
+
+    Every profile stem in the directory, plus the display names of any file
+    other than ``profile_path`` (legacy rows store the display name until
+    ``migrate-profile-names`` runs). The active profile's own id is excluded.
+    """
+    me = Path(profile_path).resolve()
+    values: set[str] = set()
+    for p in [*me.parent.glob("*.yaml"), *me.parent.glob("*.yml")]:
+        if p.resolve() == me:
+            continue
+        values.add(p.stem)
+        try:
+            name = (load_profile(p) or {}).get("name", "")
+        except Exception:
+            name = ""
+        if isinstance(name, str) and name.strip():
+            values.add(name.strip())
+    values.discard(profile_id_from_path(profile_path))
+    return values
+
+
 def load_profile(profile_path: str | Path) -> dict[str, Any]:
     """Load a job search profile from YAML."""
     with open(profile_path) as f:
