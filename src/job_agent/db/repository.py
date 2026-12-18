@@ -71,13 +71,16 @@ class JobRepository:
             stmt = stmt.where(Job.profile_name == profile_name)
         if claimable_by is not None:
             pid, others = claimable_by
-            stmt = stmt.where(
-                or_(
-                    Job.profile_name == pid,
-                    Job.profile_name.is_(None),
-                    Job.profile_name.not_in(list(others) or [""]),
+            # With no other profile owning anything, every row is claimable.
+            if others:
+                stmt = stmt.where(
+                    or_(
+                        Job.profile_name == pid,
+                        Job.profile_name == "",
+                        Job.profile_name.is_(None),
+                        Job.profile_name.not_in(list(others)),
+                    )
                 )
-            )
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 

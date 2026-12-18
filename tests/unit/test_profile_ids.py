@@ -242,3 +242,13 @@ def test_migration_cli_dry_run_and_apply(db, monkeypatch):
     assert res.exit_code == 0, res.output
     s.expire_all()
     assert s.query(Job).one().profile_name == "williams"
+
+
+def test_claimable_by_in_single_profile_directory(db):
+    s, _, _ = db
+    s.add_all([_job(1, "", JobStatus.APPROVED), _job(2, "Old", JobStatus.APPROVED)])
+    s.commit()
+    got = JobRepository(s).list_by_status(
+        JobStatus.APPROVED, claimable_by=("alice", set())
+    )
+    assert len(got) == 2
