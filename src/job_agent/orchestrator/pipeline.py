@@ -99,6 +99,14 @@ def run_outcome(stats: dict) -> tuple[str, str]:
         else ""
     )
     note += "".join(f"; {n}" for n in notes)
+    failed_plats = stats.get("failed_platforms") or []
+    if failed_plats and int(stats.get("searched_platforms", 0)) == 0:
+        # Nothing was searched at all: not a (successful) empty search.
+        return (
+            "failed",
+            f"No platforms searched: {', '.join(failed_plats)} failed before "
+            f"discovery{note}",
+        )
     if attempts > 0 and errors >= attempts:
         return (
             "failed",
@@ -433,10 +441,15 @@ def _process_approved_queue(
     profile: dict,
     stats: dict,
     alerts: AlertCollector | None = None,
-) -> None:
-    """Process all APPROVED jobs grouped by platform, each with its own browser."""
+) -> dict[str, str]:
+    """Process all APPROVED jobs grouped by platform, each with its own browser.
+
+    Returns {platform: reason} for platforms whose jobs could not be attempted
+    (no credentials, browser/login failure); absent platforms were processed.
+    """
+    errors: dict[str, str] = {}
     if not approved_jobs:
-        return
+        return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
 
@@ -453,6 +466,7 @@ def _process_approved_queue(
         cred = CredentialRepository(session).get(Platform(plat))
         if not cred:
             log.warning("no_credentials_for_approved")
+            errors[plat] = "no credentials"
             continue
 
         try:
@@ -547,6 +561,10 @@ def _process_approved_queue(
                 driver.close()
         except Exception as e:
             log.error("approved_platform_error", platform=plat, error=str(e))
+            errors[plat] = (str(e).splitlines() or [type(e).__name__])[0] or type(
+                e
+            ).__name__
+    return errors
 
 
 def discover_jobs(
@@ -661,6 +679,10 @@ def run_pipeline(
         "duplicates": 0,
         # Non-fatal problems (unavailable sources/providers) shown on the run.
         "notes": [],
+        # Platforms that failed before discovery (browser/login/feed) and the
+        # count that actually reached discovery; see run_outcome.
+        "failed_platforms": [],
+        "searched_platforms": 0,
     }
     budget = AIBudget(settings.matching.max_ai_calls_per_run)
     seen_keys: set[str] = set()
@@ -693,6 +715,15 @@ def run_pipeline(
             )
         except Exception:  # progress reporting must never break the run
             log.debug("progress_callback_failed")
+
+    failed: set[str] = set()  # platforms that failed before discovery
+    searched: set[str] = set()  # platforms that reached discovery
+
+    def _mark_failed(plat: str) -> None:
+        # A platform failing on a catch-up sweep already searched earlier.
+        if plat not in searched and plat not in failed:
+            failed.add(plat)
+            stats["failed_platforms"].append(plat)
 
     emit()
 
@@ -759,6 +790,7 @@ def run_pipeline(
                 warnings.append(msg)
                 stats["notes"].append(msg)
                 emit(plat, f"skipped ({prefetch_errors[plat]})")
+                _mark_failed(plat)
                 continue
             emit(plat, "starting browser")
             with ExitStack() as stack:
@@ -776,6 +808,7 @@ def run_pipeline(
                     warnings.append(msg)
                     stats["notes"].append(msg)
                     emit(plat, "skipped (browser unavailable)")
+                    _mark_failed(plat)
                     continue
                 notice = getattr(browser, "fallback_notice", "")
                 if notice and notice not in warnings:
@@ -798,12 +831,15 @@ def run_pipeline(
                     warnings.append(msg)
                     stats["notes"].append(msg)
                     emit(plat, "skipped (login failed)")
+                    _mark_failed(plat)
                     continue
                 if not logged_in:
                     emit(plat, "skipped (no credentials)")
                     continue
 
                 # Discover postings
+                if not catchup:
+                    searched.add(plat)
                 emit(
                     plat,
                     "catching up on unscored jobs" if catchup else "searching for jobs",
@@ -1048,14 +1084,29 @@ def run_pipeline(
         if discover_only:
             log.info("discover_only_skipping_apply_queue")
         else:
-            approved_jobs = job_repo.list_by_status(
-                JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            # Only what this run was asked for: its platforms (minus any whose
+            # discovery failed) and this profile's jobs. Approval authorizes a
+            # job, not a run for a different platform or profile.
+            queue_plats = [
+                Platform(p)
+                for p in platforms_to_run
+                if p not in failed and not is_api_platform(p)
+            ]
+            approved_jobs = (
+                job_repo.list_by_status(
+                    JobStatus.APPROVED,
+                    exclude_platforms=_API_PLATFORM_ENUMS,
+                    platforms=queue_plats,
+                    profile_name=profile.get("name", "") or "",
+                )
+                if queue_plats
+                else []
             )
             if approved_jobs:
                 approved_plats = {j.platform.value for j in approved_jobs}
                 for plat_name in approved_plats & set(plat_status):
                     emit(plat_name, "applying approved jobs")
-                _process_approved_queue(
+                queue_errors = _process_approved_queue(
                     approved_jobs=approved_jobs,
                     settings=settings,
                     session=session,
@@ -1069,15 +1120,28 @@ def run_pipeline(
                     alerts=alerts,
                 )
                 for plat_name in approved_plats & set(plat_status):
-                    emit(plat_name, "done")
+                    err = queue_errors.get(plat_name)
+                    if err:
+                        msg = f"{plat_name}: approved jobs not applied ({err})"
+                        warnings.append(msg)
+                        stats["notes"].append(msg)
+                        emit(plat_name, f"done (approved jobs not applied: {err})")
+                    else:
+                        emit(plat_name, "done")
 
         for prov, reason in (getattr(ai_client, "unavailable", None) or {}).items():
             stats["notes"].append(
                 f"AI provider {prov} unavailable for this run ({reason})"
             )
+        stats["searched_platforms"] = len(searched)
         status, message = run_outcome(stats)
         if status == "failed":
-            alerts.add_run_failure("AI provider unavailable", message)
+            alerts.add_run_failure(
+                "No platforms searched"
+                if stats["failed_platforms"] and not searched
+                else "AI provider unavailable",
+                message,
+            )
         log.info("pipeline_complete", **stats)
         return stats
 

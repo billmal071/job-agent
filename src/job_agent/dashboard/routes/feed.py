@@ -526,10 +526,14 @@ def _set_status(
         session.commit()
         undo = None
         if allowed_from is not None and previous != status:
+            session.refresh(job)
             undo = {
                 "url": f"/feed/{job_id}/undo",
                 "status": previous.value,
                 "from": status.value,
+                # Binds Undo to this exact transition: any later write (an
+                # automatic refilter, a retried Undo) changes updated_at.
+                "token": job.updated_at.isoformat(),
             }
         return _toast(
             make_response("", 200),
@@ -655,11 +659,14 @@ def undo(job_id: int):
     """Restore the status a job had before Apply/Skip.
 
     Uses the atomic compare-and-set helper so it only succeeds while the job is
-    still in the state the action put it in (never clobbers a later change).
+    still in the state the action put it in, unchanged since that action (the
+    token is the job's updated_at right after it), so a retried Undo or a later
+    automatic change is never mistaken for the transition being undone.
     """
     try:
         previous = JobStatus(request.form.get("status", ""))
         current = JobStatus(request.form.get("from", ""))
+        token = datetime.fromisoformat(request.form.get("token", ""))
     except ValueError:
         return _toast(make_response("", 400), "Cannot undo", "danger", False)
     if current not in UNDO_FROM_STATUSES or previous not in SKIP_FROM_STATUSES:
@@ -672,7 +679,9 @@ def undo(job_id: int):
             job = repo.get_by_id(job_id)
             if job is None or not is_api_platform(job.platform.value):
                 return _toast(make_response("", 400), "Cannot undo", "danger", False)
-        ok = repo.transition_status(job_id, previous, frozenset({current}))
+        ok = repo.transition_status(
+            job_id, previous, frozenset({current}), expected_updated_at=token
+        )
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")

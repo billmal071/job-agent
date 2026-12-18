@@ -119,7 +119,10 @@ def test_open_and_apply_undo_restores_status(env):
     t = toast(resp)
     assert status_of(settings, jid) == JobStatus.QUEUED
     assert t["undo"]["status"] == "matched" and t["undo"]["from"] == "queued"
-    undo = c.post(t["undo"]["url"], data={"status": "matched", "from": "queued"})
+    undo = c.post(
+        t["undo"]["url"],
+        data={"status": "matched", "from": "queued", "token": t["undo"]["token"]},
+    )
     assert undo.status_code == 200
     assert status_of(settings, jid) == JobStatus.MATCHED
 
@@ -160,7 +163,12 @@ def test_mark_applied_and_undo(env):
     assert t["undo"]["from"] == "applied"
     assert (
         c.post(
-            t["undo"]["url"], data={"status": "queued", "from": "applied"}
+            t["undo"]["url"],
+            data={
+                "status": "queued",
+                "from": "applied",
+                "token": t["undo"]["token"],
+            },
         ).status_code
         == 200
     )
@@ -177,7 +185,10 @@ def test_mark_applied_rejected_for_browser_platform(env):
 def test_cannot_undo_a_real_application(env):
     c, settings = env
     jid = add_job(settings, Platform.LINKEDIN, JobStatus.APPLIED)
-    resp = c.post(f"/feed/{jid}/undo", data={"status": "queued", "from": "applied"})
+    resp = c.post(
+        f"/feed/{jid}/undo",
+        data={"status": "queued", "from": "applied", "token": "2020-01-01T00:00:00"},
+    )
     assert resp.status_code == 400
     assert status_of(settings, jid) == JobStatus.APPLIED
 
@@ -499,7 +510,10 @@ def test_mark_applied_creates_application_idempotently_and_undo_removes_it(env):
     c.post(f"/feed/{jid}/mark-applied")
     assert len(_app_for(settings, jid)) == 1
     t = toast(resp)
-    c.post(t["undo"]["url"], data={"status": "queued", "from": "applied"})
+    c.post(
+        t["undo"]["url"],
+        data={"status": "queued", "from": "applied", "token": t["undo"]["token"]},
+    )
     assert _app_for(settings, jid) == []
     assert status_of(settings, jid) == JobStatus.QUEUED
     # re-mark after undo works again

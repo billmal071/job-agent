@@ -102,12 +102,17 @@ def cmd_run(
     init_db(settings)
     engine = OrchestratorEngine(settings)
     if once:
-        engine.run_once(
+        from job_agent.orchestrator.pipeline import run_outcome
+
+        stats = engine.run_once(
             profile_path=profile,
             platform=platform,
             skip_activity_check=True,
             discover_only=discover_only,
         )
+        if stats.get("failed_platforms") and not stats.get("searched_platforms"):
+            # Nothing was searched: scripts and cron must see a failure.
+            raise click.ClickException(run_outcome(stats)[1])
     else:
         engine.start(
             profile_path=profile, platform=platform, discover_only=discover_only
@@ -185,8 +190,16 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
 @click.option(
     "--dry-run", is_flag=True, help="Only print counts; change nothing in the DB."
 )
+@click.option(
+    "--include-unassigned",
+    is_flag=True,
+    help="Also judge jobs with no owning profile (e.g. from `search`). "
+    "Skipping is irreversible, so only use this when this profile should decide.",
+)
 @click.pass_context
-def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None:
+def cmd_reapply_filters(
+    ctx: click.Context, profile: str, dry_run: bool, include_unassigned: bool
+) -> None:
     """Skip stored new jobs that fail the current region/seniority filters.
 
     Also repairs duplicated "X\\nX" title/company/location text. Filter
@@ -212,7 +225,13 @@ def cmd_reapply_filters(ctx: click.Context, profile: str, dry_run: bool) -> None
     session = get_session(settings)
     try:
         fixed = repair_duplicated_text(session, apply=not dry_run)
-        stats = reapply_filters(session, prof, settings.discovery, apply=not dry_run)
+        stats = reapply_filters(
+            session,
+            prof,
+            settings.discovery,
+            apply=not dry_run,
+            include_unassigned=include_unassigned,
+        )
     finally:
         session.close()
     prefix = "Dry run: would repair" if dry_run else "Repaired"

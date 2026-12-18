@@ -95,7 +95,7 @@ _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
 )
 _PAREN_EXCLUSION_RE = re.compile(
-    r"\(((?:[^()]|\([^()]*\))*?)[,;\s]*\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
+    r"\(((?:[^()]|\([^()]*\))*?)\b(?:excluding|except|excl\.?|outside(?: of)?|other than"
     r"|apart from|not in)\b(?:[^()]|\([^()]*\))*\)"
 )
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
@@ -109,7 +109,12 @@ def strip_exclusions(low: str) -> str:
     open-ended exclusion has an uncertain boundary, so everything from it on
     is dropped: "excluding Nigeria" -> "".
     """
-    low = _PAREN_EXCLUSION_RE.sub(r"(\1)", low)
+    # Group 1 may end in separators before the keyword; trim them (done here,
+    # not in the regex, where a second whitespace-consuming repeat backtracks
+    # quadratically on long runs of spaces).
+    low = _PAREN_EXCLUSION_RE.sub(
+        lambda m: "(" + m.group(1).rstrip(",; \t\n\r\f\v") + ")", low
+    )
     excl = _EXCLUSION_RE.search(low)
     return low[: excl.start()] if excl else low
 

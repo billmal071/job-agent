@@ -360,25 +360,42 @@ def _projected(job):
 
 
 def reapply_filters(
-    session, profile: dict, cfg, *, apply: bool = False
+    session,
+    profile: dict,
+    cfg,
+    *,
+    apply: bool = False,
+    include_unassigned: bool = False,
 ) -> dict[str, int]:
     """Skip stored NEW/unreviewed jobs that now fail the seniority/region filters.
 
     Only DISCOVERED/MATCHED, non-bookmarked jobs are considered; anything the
     user acted on (queued/approved/applied/skipped/saved) is never touched.
     Idempotent: matching jobs become SKIPPED and drop out of later runs.
+
+    Only rows owned by this profile are considered. Unassigned rows (empty
+    profile_name, e.g. from the standalone ``search`` command) belong to no
+    profile yet, and SKIPPED is irreversible for later runs, so they are left
+    alone unless ``include_unassigned`` is set explicitly.
     """
     from sqlalchemy import select, update
 
     from job_agent.orchestrator.prefilter import prefilter_posting
 
+    owner = profile.get("name", "") or ""
+    owners = {owner} if owner else set()
+    if include_unassigned:
+        owners.add("")
+    if not owners:
+        # A nameless profile owns nothing it could prove; touch nothing.
+        return {"checked": 0, "skipped": 0}
     rows = (
         session.execute(
             select(Job)
             .where(Job.status.in_(_UNREVIEWED))
             .where(Job.bookmarked.is_(False))
             # Jobs belong to the profile that discovered them.
-            .where(Job.profile_name.in_((profile.get("name", "") or "", "")))
+            .where(Job.profile_name.in_(owners))
         )
         .scalars()
         .all()
@@ -397,6 +414,7 @@ def reapply_filters(
                     Job.id == job.id,
                     Job.status.in_(_UNREVIEWED),
                     Job.bookmarked.is_(False),
+                    Job.profile_name.in_(owners),
                 )
                 .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
             )

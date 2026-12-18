@@ -76,7 +76,7 @@
       btn.addEventListener('click', function () {
         btn.disabled = true;
         clearTimeout(timer);
-        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
+        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from, token: undo.token } })
           .then(function () {
             var f = document.getElementById('filters');
             if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();

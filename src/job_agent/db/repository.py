@@ -52,10 +52,16 @@ class JobRepository:
         limit: int = 100,
         offset: int = 0,
         exclude_platforms: Iterable[Platform] | None = None,
+        platforms: Iterable[Platform] | None = None,
+        profile_name: str | None = None,
     ) -> list[Job]:
         stmt = select(Job).where(Job.status == status)
         if exclude_platforms:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        if platforms is not None:
+            stmt = stmt.where(Job.platform.in_(list(platforms)))
+        if profile_name is not None:
+            stmt = stmt.where(Job.profile_name == profile_name)
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 
@@ -131,17 +137,26 @@ class JobRepository:
         return job
 
     def transition_status(
-        self, job_id: int, new: JobStatus, allowed_from: frozenset[JobStatus]
+        self,
+        job_id: int,
+        new: JobStatus,
+        allowed_from: frozenset[JobStatus],
+        *,
+        expected_updated_at: datetime | None = None,
     ) -> bool:
         """Atomic compare-and-set: update only if current status is allowed.
 
+        With ``expected_updated_at`` the row must also be unchanged since that
+        write (every update bumps ``updated_at``), which binds the change to one
+        specific earlier transition rather than just its resulting status.
+
         Returns True if a row was updated.
         """
+        stmt = update(Job).where(Job.id == job_id, Job.status.in_(allowed_from))
+        if expected_updated_at is not None:
+            stmt = stmt.where(Job.updated_at == expected_updated_at)
         result = self.session.execute(
-            update(Job)
-            .where(Job.id == job_id, Job.status.in_(allowed_from))
-            .values(status=new)
-            .execution_options(synchronize_session=False)
+            stmt.values(status=new).execution_options(synchronize_session=False)
         )
         self.session.flush()
         return result.rowcount > 0

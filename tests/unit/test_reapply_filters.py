@@ -14,7 +14,10 @@ from job_agent.orchestrator.pipeline_steps import (
     repair_duplicated_text,
 )
 
-PROFILE = {"search": {"country": "United States", "experience_level": "senior"}}
+PROFILE = {
+    "name": "me",
+    "search": {"country": "United States", "experience_level": "senior"},
+}
 
 
 @pytest.fixture
@@ -40,6 +43,7 @@ def _job(i, status=JobStatus.MATCHED, location="Indore, India", **kw):
         company=kw.pop("company", f"Co{i}"),
         location=location,
         status=status,
+        profile_name=kw.pop("profile_name", "me"),
         **kw,
     )
 
@@ -81,7 +85,9 @@ def test_unknown_profile_country_never_skips(env):
     s, _, _ = env
     s.add(_job(1))
     s.commit()
-    out = reapply_filters(s, {"search": {}}, DiscoveryConfig(), apply=True)
+    out = reapply_filters(
+        s, {"name": "me", "search": {}}, DiscoveryConfig(), apply=True
+    )
     assert out == {"checked": 1, "skipped": 0}
 
 
@@ -105,7 +111,9 @@ def test_cli_dry_run_and_apply(env, monkeypatch):
     s.add(_job(1))
     s.commit()
     prof = tmp_path / "p.yaml"
-    prof.write_text("search:\n  country: United States\n  experience_level: senior\n")
+    prof.write_text(
+        "name: me\nsearch:\n  country: United States\n  experience_level: senior\n"
+    )
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     monkeypatch.setattr(main_mod, "init_db", lambda st: None)
     monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
@@ -160,7 +168,7 @@ def test_repair_resyncs_stale_keys_on_clean_rows(env):
     assert s.get(Job, j.id).dedupe_key == "acme|backend dev|austin"
 
 
-CA_PROFILE = {"search": {"country": "Canada"}}
+CA_PROFILE = {"name": "me", "search": {"country": "Canada"}}
 
 
 def test_dry_run_uses_normalized_text(env):
@@ -218,7 +226,7 @@ def test_cli_dry_run_does_not_backfill(env, monkeypatch):
     j.dedupe_key = "stale-key"
     s.commit()
     prof = tmp_path / "p.yaml"
-    prof.write_text("search:\n  country: United States\n")
+    prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     monkeypatch.setattr(main_mod, "get_session", lambda st: get_session(settings))
     res = CliRunner().invoke(
@@ -240,7 +248,7 @@ def test_cli_dry_run_does_not_migrate_old_schema(env, monkeypatch):
         conn.execute(sqlalchemy.text("DROP INDEX IF EXISTS ix_jobs_dedupe_key"))
         conn.execute(sqlalchemy.text("ALTER TABLE jobs DROP COLUMN dedupe_key"))
     prof = tmp_path / "p.yaml"
-    prof.write_text("search:\n  country: United States\n")
+    prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     res = CliRunner().invoke(
         main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"]
@@ -260,7 +268,7 @@ def test_cli_dry_run_does_not_create_missing_db(tmp_path, monkeypatch):
         _env_file=None, database_url=f"sqlite:///{db}", flask_secret_key="t"
     )
     prof = tmp_path / "p.yaml"
-    prof.write_text("search:\n  country: United States\n")
+    prof.write_text("name: me\nsearch:\n  country: United States\n")
     monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
     res = CliRunner().invoke(
         main_mod.cli, ["reapply-filters", "-p", str(prof), "--dry-run"]

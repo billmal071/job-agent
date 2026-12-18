@@ -65,15 +65,40 @@ _MIGRATIONS = [
 ]
 
 
+def _sqlite_file_path(url) -> Path | None:
+    """Filesystem path behind a SQLite URL, or None for in-memory databases.
+
+    Handles URI filenames (``sqlite:///file:/tmp/x.db?uri=true``), where
+    ``url.database`` is ``file:/tmp/x.db`` rather than a plain path.
+    """
+    from urllib.parse import unquote, urlparse
+
+    db = url.database
+    if not db or db == ":memory:":
+        return None
+    uri = str(url.query.get("uri", "")).lower() in ("true", "1")
+    if uri or db.startswith("file:"):
+        parsed = urlparse(db)
+        if parsed.scheme != "file":
+            return Path(db)
+        if str(url.query.get("mode", "")).lower() == "memory":
+            return None
+        path = unquote(parsed.path)
+        if not path or path == ":memory:":
+            return None
+        return Path(path)
+    return Path(db)
+
+
 def schema_needs_migration(settings: Settings | None = None) -> bool:
     """True if the DB lacks tables/columns init_db would add (read-only check)."""
     import sqlalchemy
 
     engine = get_engine(settings)
     if engine.dialect.name == "sqlite":
-        db = engine.url.database
+        path = _sqlite_file_path(engine.url)
         # Connecting would create a missing SQLite file.
-        if db and db != ":memory:" and not Path(db).exists():
+        if path is not None and not path.exists():
             return True
     insp = sqlalchemy.inspect(engine)
     tables = set(insp.get_table_names())

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import contextlib
 import sys
 from datetime import datetime, timedelta, timezone
@@ -217,13 +219,17 @@ def test_apply_toast_offers_undo_and_undo_restores(env):
     import json
 
     toast = json.loads(resp.headers["HX-Trigger"])["toast"]
+    token = toast["undo"].pop("token")
     assert toast["undo"] == {
         "url": f"/feed/{queued}/undo",
         "status": "queued",
         "from": "approved",
     }
     assert _status(settings, queued) == JobStatus.APPROVED
-    resp = c.post(f"/feed/{queued}/undo", data={"status": "queued", "from": "approved"})
+    resp = c.post(
+        f"/feed/{queued}/undo",
+        data={"status": "queued", "from": "approved", "token": token},
+    )
     assert resp.status_code == 200
     assert _status(settings, queued) == JobStatus.QUEUED
 
@@ -242,19 +248,32 @@ def test_undo_refuses_when_state_changed(env):
     s.commit()
     jid = applied.id
     s.close()
-    resp = c.post(f"/feed/{jid}/undo", data={"status": "queued", "from": "approved"})
+    resp = c.post(
+        f"/feed/{jid}/undo",
+        data={"status": "queued", "from": "approved", "token": "2020-01-01T00:00:00"},
+    )
     assert resp.status_code == 409
     assert _status(settings, jid) == JobStatus.APPLIED
     # bogus values rejected
     assert (
         c.post(
-            f"/feed/{jid}/undo", data={"status": "applied", "from": "approved"}
+            f"/feed/{jid}/undo",
+            data={
+                "status": "applied",
+                "from": "approved",
+                "token": "2020-01-01T00:00:00",
+            },
         ).status_code
         == 400
     )
     assert (
         c.post(
-            f"/feed/{jid}/undo", data={"status": "queued", "from": "applied"}
+            f"/feed/{jid}/undo",
+            data={
+                "status": "queued",
+                "from": "applied",
+                "token": "2020-01-01T00:00:00",
+            },
         ).status_code
         == 400
     )
@@ -265,9 +284,17 @@ def test_skip_undo_restores_approved(env):
     s = get_session(settings)
     jid = s.query(Job).filter(Job.status == JobStatus.APPROVED).one().id
     s.close()
-    assert c.post(f"/feed/{jid}/skip").status_code == 200
+    skip = c.post(f"/feed/{jid}/skip")
+    assert skip.status_code == 200
     assert _status(settings, jid) == JobStatus.SKIPPED
-    c.post(f"/feed/{jid}/undo", data={"status": "approved", "from": "skipped"})
+    c.post(
+        f"/feed/{jid}/undo",
+        data={
+            "status": "approved",
+            "from": "skipped",
+            "token": json.loads(skip.headers["HX-Trigger"])["toast"]["undo"]["token"],
+        },
+    )
     assert _status(settings, jid) == JobStatus.APPROVED
 
 
