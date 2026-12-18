@@ -168,6 +168,41 @@ def test_undo_refresh_does_not_override_newer_selection(page, server):
     assert active == [page.evaluate("window.__newer")]
 
 
+def test_undo_refresh_keeps_selection_made_before_swap(page, server):
+    base, settings, _ = server
+    page.goto(base + "/")
+    card = page.locator(".job-card", has_text="Epsilon API Role")
+    card.locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function(
+        "![...document.querySelectorAll('.job-card')]"
+        ".some(c => c.textContent.includes('Epsilon API Role'))"
+    )
+    page.evaluate(
+        """() => {
+          const cards = () => [...document.querySelectorAll('.job-card')];
+          cards().forEach(c => c.classList.remove('active'));
+          cards()[0].classList.add('active');
+          // Selection made while the refresh is in flight, just before the
+          // swap (this listener runs before the restore's capture listener).
+          document.getElementById('feed-results').addEventListener(
+            'htmx:beforeSwap', () => {
+              const cs = cards();
+              cs.forEach(c => c.classList.remove('active'));
+              cs[cs.length - 1].classList.add('active');
+              window.__before = cs[cs.length - 1].dataset.jobId;
+            }, { once: true });
+        }"""
+    )
+    page.click(".toast-undo")
+    page.wait_for_function("window.__before")
+    page.wait_for_timeout(300)
+    active = page.eval_on_selector_all(
+        ".job-card.active", "els => els.map(e => e.dataset.jobId)"
+    )
+    assert active == [page.evaluate("window.__before")]
+
+
 def test_queue_page_undo_without_filter_form(page, server):
     base, settings, _ = server
     page.goto(base + "/queue/")

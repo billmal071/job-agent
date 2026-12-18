@@ -566,10 +566,7 @@ class AIClient:
             payload["reasoning_effort"] = (
                 level if level in GROQ_REASONING_EFFORTS else "low"
             )
-            budget = min(
-                max(max_tokens, GROQ_MAX_OUTPUT_TOKENS),
-                max_tokens + GROQ_REASONING_HEADROOM,
-            )
+            budget = min(GROQ_MAX_OUTPUT_TOKENS, max_tokens + GROQ_REASONING_HEADROOM)
             # provider=openai pointed at Groq sends max_completion_tokens; keep
             # a single token field either way.
             payload[

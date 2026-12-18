@@ -306,6 +306,11 @@ class TestGroqReasoningModel:
             self._post("openai/gpt-oss-120b", max_tokens=65536)["max_tokens"] == 65536
         )
 
+    @pytest.mark.parametrize("requested", [65537, 66000, 200000])
+    def test_budget_never_exceeds_model_limit(self, requested):
+        payload = self._post("openai/gpt-oss-120b", max_tokens=requested)
+        assert payload["max_tokens"] == 65536
+
     def test_effort_is_honoured_and_unknown_falls_back_to_low(self):
         assert self._post("openai/gpt-oss-120b", "high")["reasoning_effort"] == "high"
         assert self._post("openai/gpt-oss-120b", "off")["reasoning_effort"] == "low"

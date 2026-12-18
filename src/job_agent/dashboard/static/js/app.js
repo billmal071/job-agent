@@ -86,10 +86,17 @@
               var act = document.querySelector('.job-card.active');
               var keepId = act ? act.dataset.jobId : null;
               if (res && keepId) {
+                // Re-capture the active card right before the swap so a
+                // selection made while the GET was pending is the one kept.
+                res.addEventListener('htmx:beforeSwap', function capture() {
+                  res.removeEventListener('htmx:beforeSwap', capture);
+                  var cur = document.querySelector('.job-card.active');
+                  if (cur) { keepId = cur.dataset.jobId; }
+                }, { once: true });
                 res.addEventListener('htmx:afterSettle', function restore() {
                   res.removeEventListener('htmx:afterSettle', restore);
                   var c = document.querySelector('.job-card[data-job-id="' + keepId + '"]');
-                  // Never override a selection made while the refresh was in flight.
+                  // Never override a selection made after the swap.
                   if (c && !document.querySelector('.job-card.active')) { c.classList.add('active'); }
                 }, { once: true });
               }
