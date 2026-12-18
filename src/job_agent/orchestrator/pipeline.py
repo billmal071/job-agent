@@ -428,6 +428,12 @@ def _in_retry_cooldown(job: Job) -> bool:
     return datetime.now(timezone.utc).replace(tzinfo=None) - last < backoff
 
 
+def _failure_reason(exc: BaseException) -> str:
+    """Bounded single-line reason (call logs may carry typed values)."""
+    first = (str(exc).splitlines() or [""])[0].strip(": ")[:200]
+    return first or type(exc).__name__
+
+
 def _process_approved_queue(
     *,
     approved_jobs: list[Job],
@@ -561,9 +567,7 @@ def _process_approved_queue(
                 driver.close()
         except Exception as e:
             log.error("approved_platform_error", platform=plat, error=str(e))
-            errors[plat] = (str(e).splitlines() or [type(e).__name__])[0] or type(
-                e
-            ).__name__
+            errors[plat] = _failure_reason(e)
     return errors
 
 
@@ -800,9 +804,7 @@ def run_pipeline(
                 except Exception as exc:
                     # E.g. a CDP Chrome that is not running: skip this platform
                     # instead of aborting the whole run.
-                    reason = (str(exc).splitlines() or [type(exc).__name__])[0].rstrip(
-                        ": "
-                    )
+                    reason = _failure_reason(exc)
                     msg = f"{plat}: browser unavailable ({reason})"
                     log.warning("platform_browser_failed", platform=plat, error=reason)
                     warnings.append(msg)
@@ -825,7 +827,7 @@ def run_pipeline(
                 except Exception as exc:
                     # One platform's login failure must not abort the others.
                     session.rollback()  # a failed credential query must not poison later platforms
-                    reason = str(exc) or type(exc).__name__
+                    reason = _failure_reason(exc)
                     msg = f"{plat}: login failed ({reason})"
                     log.warning("platform_login_failed", platform=plat, error=reason)
                     warnings.append(msg)

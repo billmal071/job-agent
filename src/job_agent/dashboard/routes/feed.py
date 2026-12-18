@@ -523,17 +523,21 @@ def _set_status(
             )
         if on_success is not None:
             on_success(session, job)
+        # Capture this transition's own timestamp before committing, so a
+        # later writer cannot leak its timestamp into the token.
+        session.flush()
+        session.refresh(job)
+        token = job.updated_at.isoformat()
         session.commit()
         undo = None
         if allowed_from is not None and previous != status:
-            session.refresh(job)
             undo = {
                 "url": f"/feed/{job_id}/undo",
                 "status": previous.value,
                 "from": status.value,
                 # Binds Undo to this exact transition: any later write (an
                 # automatic refilter, a retried Undo) changes updated_at.
-                "token": job.updated_at.isoformat(),
+                "token": token,
             }
         return _toast(
             make_response("", 200),

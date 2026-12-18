@@ -167,6 +167,13 @@ def test_queue_failure_is_reported_not_marked_done(settings, monkeypatch):
     assert any("approved jobs not applied" in w for w in seen[-1]["warnings"])
 
 
+def test_failure_reason_is_single_bounded_line():
+    r = pipeline._failure_reason(RuntimeError("Timeout\ncall log: typed secret"))
+    assert r == "Timeout"
+    assert len(pipeline._failure_reason(RuntimeError("x" * 500))) == 200
+    assert pipeline._failure_reason(RuntimeError("")) == "RuntimeError"
+
+
 def test_repository_filters_approved_by_platform_and_profile(tmp_path):
     reset_engine()
     settings = Settings(
