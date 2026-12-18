@@ -1190,7 +1190,11 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
     try:
         approved_jobs = job_repo.list_by_status(
-            JobStatus.APPROVED, exclude_platforms=_API_PLATFORM_ENUMS
+            JobStatus.APPROVED,
+            exclude_platforms=_API_PLATFORM_ENUMS,
+            # Profile scoping happens below (it adopts unowned rows), so do
+            # not let the default page size hide this profile's older rows.
+            limit=10_000,
         )
         if profile_path:
             # Scope to this profile's queue. Rows with a blank owner, or one
