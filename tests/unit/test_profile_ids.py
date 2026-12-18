@@ -171,6 +171,7 @@ def test_apply_approved_adopts_blank_and_unknown_owners_only(db, monkeypatch):
             _job(2, "", JobStatus.APPROVED),
             _job(3, "Old Display Name", JobStatus.APPROVED),
             _job(4, "bob", JobStatus.APPROVED),
+            _job(5, "Dev", JobStatus.APPROVED),  # legacy name of other profiles
         ]
     )
     s.commit()
@@ -181,7 +182,13 @@ def test_apply_approved_adopts_blank_and_unknown_owners_only(db, monkeypatch):
     assert stats["adopted"] == 2
     s.expire_all()
     owners = {j.external_id: j.profile_name for j in s.query(Job)}
-    assert owners == {"j1": "alice", "j2": "alice", "j3": "alice", "j4": "bob"}
+    assert owners == {
+        "j1": "alice",
+        "j2": "alice",
+        "j3": "alice",
+        "j4": "bob",
+        "j5": "Dev",
+    }
 
 
 def test_migration_unique_ambiguous_unknown(db):

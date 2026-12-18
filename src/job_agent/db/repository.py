@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from job_agent.db.models import (
@@ -54,7 +54,14 @@ class JobRepository:
         exclude_platforms: Iterable[Platform] | None = None,
         platforms: Iterable[Platform] | None = None,
         profile_name: str | None = None,
+        claimable_by: tuple[str, Iterable[str]] | None = None,
     ) -> list[Job]:
+        """List jobs by status.
+
+        ``claimable_by=(profile_id, other_owner_values)`` keeps jobs that
+        profile owns plus unowned ones and ones whose owner value is not in
+        ``other_owner_values`` (orphans), filtered in SQL before the limit.
+        """
         stmt = select(Job).where(Job.status == status)
         if exclude_platforms:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
@@ -62,6 +69,15 @@ class JobRepository:
             stmt = stmt.where(Job.platform.in_(list(platforms)))
         if profile_name is not None:
             stmt = stmt.where(Job.profile_name == profile_name)
+        if claimable_by is not None:
+            pid, others = claimable_by
+            stmt = stmt.where(
+                or_(
+                    Job.profile_name == pid,
+                    Job.profile_name.is_(None),
+                    Job.profile_name.not_in(list(others) or [""]),
+                )
+            )
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
 

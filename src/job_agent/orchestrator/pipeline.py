@@ -17,7 +17,7 @@ from job_agent.browser.manager import BrowserManager
 from job_agent.config import (
     DiscoveryConfig,
     Settings,
-    known_profile_ids,
+    other_profile_owner_values,
     load_profile,
     profile_id_from_path,
 )
@@ -1189,38 +1189,32 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
     alerts = AlertCollector(settings)
 
     try:
+        # With a profile, scope in SQL (before the page limit) to its own rows
+        # plus unowned ones and orphans: a blank owner, or a value matching no
+        # other profile file or display name (e.g. a renamed profile), is
+        # adopted by this profile so the approval is recoverable. Other
+        # profiles' rows are left alone.
+        pid = profile_id_from_path(profile_path) if profile_path else ""
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
             exclude_platforms=_API_PLATFORM_ENUMS,
-            # Profile scoping happens below (it adopts unowned rows), so do
-            # not let the default page size hide this profile's older rows.
             limit=10_000,
+            claimable_by=(pid, other_profile_owner_values(profile_path))
+            if profile_path
+            else None,
         )
-        if profile_path:
-            # Scope to this profile's queue. Rows with a blank owner, or one
-            # that no longer matches any profile file (e.g. approved under a
-            # pre-migration display name), are adopted by this profile so they
-            # are recoverable; other known profiles' rows are left alone.
-            pid = profile_id_from_path(profile_path)
-            known = known_profile_ids(profile_path)
-            mine: list[Job] = []
-            for job in approved_jobs:
-                owner = job.profile_name or ""
-                if owner == pid:
-                    mine.append(job)
-                elif not owner or owner not in known:
-                    log.info(
-                        "approved_job_adopted",
-                        job_id=job.id,
-                        previous_owner=owner,
-                        profile=pid,
-                    )
-                    job.profile_name = pid
-                    stats["adopted"] += 1
-                    mine.append(job)
-            if stats["adopted"]:
-                session.commit()
-            approved_jobs = mine
+        for job in approved_jobs:
+            if pid and (job.profile_name or "") != pid:
+                log.info(
+                    "approved_job_adopted",
+                    job_id=job.id,
+                    previous_owner=job.profile_name or "",
+                    profile=pid,
+                )
+                job.profile_name = pid
+                stats["adopted"] += 1
+        if stats["adopted"]:
+            session.commit()
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats
