@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import BrowserContext, Page
 
+from job_agent.utils.logging import safe_url
 from job_agent.browser.humanizer import human_click, human_delay, human_type
 from job_agent.browser.selectors import AUTH_SELECTORS
 from job_agent.db.models import Platform
@@ -43,10 +44,6 @@ def linkedin_url_is_app(url: str) -> bool:
     if any(part in path for part in _LINKEDIN_BLOCKED_PARTS):
         return False
     return any(path == p or path.startswith(p + "/") for p in _LINKEDIN_APP_PATHS)
-
-
-def _short_url(url: str) -> str:
-    return (url or "")[:120]
 
 
 class AuthManager:
@@ -90,7 +87,7 @@ class AuthManager:
         if self._linkedin_authenticated(page):
             log.info("linkedin_session_restored")
             return page
-        log.info("linkedin_session_not_authenticated", url=page.url)
+        log.info("linkedin_session_not_authenticated", url=safe_url(page.url))
 
         # Not logged in — go to login page
         page.goto(auth.login_url, wait_until="domcontentloaded", timeout=60000)
@@ -108,7 +105,7 @@ class AuthManager:
         else:
             log.warning(
                 "linkedin_login_form_not_found",
-                url=page.url,
+                url=safe_url(page.url),
                 message="Login form not visible — CAPTCHA or challenge page. Waiting for manual login...",
             )
 
@@ -118,7 +115,7 @@ class AuthManager:
         if not self._linkedin_authenticated(page):
             log.warning(
                 "linkedin_manual_intervention",
-                url=page.url,
+                url=safe_url(page.url),
                 message=(
                     f"Waiting up to {LINKEDIN_MANUAL_WAIT_S}s for manual "
                     "login/verification..."
@@ -134,14 +131,14 @@ class AuthManager:
 
         if not self._linkedin_authenticated(page):
             current = page.url
-            log.error("linkedin_login_failed", url=current)
+            log.error("linkedin_login_failed", url=safe_url(current))
             raise RuntimeError(
                 "LinkedIn login failed: no logged-in session after waiting "
-                f"{LINKEDIN_MANUAL_WAIT_S}s (stuck on {_short_url(current)}). "
+                f"{LINKEDIN_MANUAL_WAIT_S}s (stuck on {safe_url(current)}). "
                 "Complete the checkpoint/CAPTCHA in the browser or check credentials."
             )
 
-        log.info("linkedin_login_success", url=page.url)
+        log.info("linkedin_login_success", url=safe_url(page.url))
         return page
 
     def _linkedin_authenticated(self, page: Page) -> bool:
@@ -158,7 +155,7 @@ class AuthManager:
         """Wait for user to complete OAuth/Google login manually."""
         log.warning(
             f"{platform}_manual_oauth",
-            url=page.url,
+            url=safe_url(page.url),
             message="Waiting up to 120s for manual Google login...",
         )
         for _ in range(60):
@@ -222,7 +219,7 @@ class AuthManager:
                 page.wait_for_load_state("domcontentloaded")
                 human_delay(2000, 4000)
             else:
-                log.warning("indeed_login_form_not_found", url=page.url)
+                log.warning("indeed_login_form_not_found", url=safe_url(page.url))
 
         log.info("indeed_login_complete")
         return page
@@ -288,7 +285,7 @@ class AuthManager:
                 page.wait_for_load_state("domcontentloaded")
                 human_delay(2000, 4000)
             else:
-                log.warning("glassdoor_login_form_not_found", url=page.url)
+                log.warning("glassdoor_login_form_not_found", url=safe_url(page.url))
 
         log.info("glassdoor_login_complete")
         return page

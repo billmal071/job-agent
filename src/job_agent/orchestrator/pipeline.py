@@ -752,12 +752,13 @@ def run_pipeline(
 
     prefetched, prefetch_errors = {}, {}
     try:
-        # Jobs stored before a filter existed are re-checked each run.
+        # Jobs stored before a filter existed are re-checked each run. Search
+        # Only and dry runs must not mutate stored review state (SKIPPED is
+        # permanent), and a run only judges the platforms it was asked to run.
+        read_only = discover_only or settings.agent.dry_run
         try:
-            repair_duplicated_text(session, apply=True)
-            # Search Only must not mutate stored review state, and a run only
-            # judges the platforms it was asked to run (SKIPPED is permanent).
-            if not discover_only:
+            if not read_only:
+                repair_duplicated_text(session, apply=True)
                 refiltered = reapply_filters(
                     session,
                     profile,

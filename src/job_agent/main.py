@@ -172,7 +172,13 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
     from job_agent.orchestrator.pipeline_steps import requeue_match_errors
 
     settings = ctx.obj["settings"]
-    init_db(settings)
+    if apply:
+        init_db(settings)
+    elif schema_needs_migration(settings):
+        # A dry run must not create, migrate or backfill the database.
+        raise click.ClickException(
+            "Database schema needs migration; run with --apply first."
+        )
     session = get_session(settings)
     try:
         stats = requeue_match_errors(session, apply=apply)

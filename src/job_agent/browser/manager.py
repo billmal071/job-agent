@@ -6,6 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import Browser, BrowserContext, Playwright, sync_playwright
 
+from job_agent.utils.logging import safe_url
 from job_agent.browser.stealth import apply_stealth
 from job_agent.config import Settings
 from job_agent.utils.logging import get_logger
@@ -239,7 +240,7 @@ class BrowserManager:
         for ctx in self._browser.contexts:
             for page in ctx.pages:
                 if domain in page.url:
-                    log.info("cdp_reusing_page", domain=domain, url=page.url[:80])
+                    log.info("cdp_reusing_page", domain=domain, url=safe_url(page.url))
                     return page
         return None
 

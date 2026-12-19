@@ -445,3 +445,124 @@ def test_claim_blank_owner_only_fills_blank():
     j2 = _job(2, None)
     pipeline._claim_blank_owner(j2, "alice")
     assert j2.profile_name == "alice"
+
+
+def _snapshot(s):
+    s.expire_all()
+    return sorted(
+        (j.external_id, j.status.value, j.profile_name, j.title, j.dedupe_key)
+        for j in s.query(Job)
+    )
+
+
+def _stale_jobs(s):
+    # Out-of-region job a refilter would SKIP, plus duplicated text a repair fixes.
+    j = _job(1, "alice")
+    j.title = "Backend Engineer\nBackend Engineer"
+    s.add_all([j, _job(2, "alice")])
+    s.commit()
+
+
+@pytest.mark.parametrize(
+    "kwargs, agent_dry",
+    [({"discover_only": True}, False), ({}, True)],
+)
+def test_run_startup_sweeps_do_not_write_when_read_only(
+    db, monkeypatch, kwargs, agent_dry
+):
+    s, settings, tmp_path = db
+    profiles = _profiles(
+        tmp_path / "pr", alice="name: A\nsearch:\n  country: United States\n"
+    )
+    _stale_jobs(s)
+    settings.agent.dry_run = agent_dry
+    before = _snapshot(s)
+    for n in ("AIClient", "JobMatcher", "ResumeTailor", "CoverLetterGenerator"):
+        monkeypatch.setattr(pipeline, n, lambda *a, **k: object())
+    monkeypatch.setattr(
+        pipeline, "_open_browser", lambda *a, **k: (_ for _ in ()).throw(OSError("x"))
+    )
+    pipeline.run_pipeline(settings, str(profiles / "alice.yaml"), "linkedin", **kwargs)
+    assert _snapshot(s) == before
+
+
+def test_normal_run_still_refilters(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(
+        tmp_path / "pr", alice="name: A\nsearch:\n  country: United States\n"
+    )
+    _stale_jobs(s)
+    before = _snapshot(s)
+    for n in ("AIClient", "JobMatcher", "ResumeTailor", "CoverLetterGenerator"):
+        monkeypatch.setattr(pipeline, n, lambda *a, **k: object())
+    monkeypatch.setattr(
+        pipeline, "_open_browser", lambda *a, **k: (_ for _ in ()).throw(OSError("x"))
+    )
+    pipeline.run_pipeline(settings, str(profiles / "alice.yaml"), "linkedin")
+    assert _snapshot(s) != before
+
+
+def test_cli_dry_runs_change_nothing(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(
+        tmp_path / "pr", alice="name: Old Name\nsearch:\n  country: United States\n"
+    )
+    _stale_jobs(s)
+    s.add(_job(3, "Old Name"))
+    s.commit()
+    before = _snapshot(s)
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    runner = CliRunner()
+    for args in (
+        ["reapply-filters", "-p", str(profiles / "alice.yaml"), "--dry-run"],
+        [
+            "reapply-filters",
+            "-p",
+            str(profiles / "alice.yaml"),
+            "--dry-run",
+            "--include-unassigned",
+        ],
+        ["migrate-profile-names", "--profiles-dir", str(profiles), "--dry-run"],
+        ["requeue-match-errors"],
+    ):
+        res = runner.invoke(main_mod.cli, args)
+        assert res.exit_code == 0, (args, res.output)
+        assert _snapshot(s) == before, args
+
+
+def test_safe_url_drops_query_and_fragment():
+    from job_agent.utils.logging import safe_url
+
+    u = "https://user:pw@www.linkedin.com/checkpoint/challenge?token=SECRET#frag-SECRET"
+    out = safe_url(u)
+    assert out == "https://www.linkedin.com/checkpoint/challenge"
+    assert "SECRET" not in out and "pw" not in out
+
+
+def test_login_failure_message_and_logs_never_leak_url_secrets():
+    from unittest.mock import MagicMock, patch
+
+    from structlog.testing import capture_logs
+
+    from job_agent.browser.auth import AuthManager
+
+    url = "https://www.linkedin.com/checkpoint/challenge?token=SECRET#frag"
+    page = MagicMock()
+    type(page).url = property(lambda self: url)
+    page.locator.return_value.count.return_value = 0
+    ctx = MagicMock()
+    ctx.new_page.return_value = page
+    auth = AuthManager(ctx)
+    with (
+        patch.object(auth, "is_logged_in", return_value=False),
+        patch("job_agent.browser.auth.human_delay"),
+        patch("job_agent.browser.auth.human_click"),
+        patch("job_agent.browser.auth.human_type"),
+        patch("job_agent.browser.auth.time") as t,
+        capture_logs() as logs,
+    ):
+        t.monotonic.side_effect = [0, 1000, 2000, 3000]
+        with pytest.raises(RuntimeError) as exc:
+            auth._login_linkedin("u", "p")
+    assert "SECRET" not in str(exc.value) and "frag" not in str(exc.value)
+    assert "SECRET" not in repr(logs)

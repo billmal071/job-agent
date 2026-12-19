@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from job_agent.utils.logging import safe_url
 from job_agent.ai.screening import FormField
 from job_agent.browser.humanizer import human_delay
 from job_agent.platforms.base import JobPosting
@@ -186,7 +187,7 @@ class LinkedInApplicator(BaseApplicator):
             log.warning(
                 "no_easy_apply_button",
                 job_id=job.external_id,
-                url=self.page.url,
+                url=safe_url(self.page.url),
                 closed=closed,
             )
             self._take_screenshot(f"no_easy_apply_{job.external_id}")
@@ -267,7 +268,9 @@ class LinkedInApplicator(BaseApplicator):
                 if self._check_success_confirmation():
                     log.info("application_submitted", step=step)
                     return True
-                log.info("modal_closed_unexpectedly", step=step, url=self.page.url)
+                log.info(
+                    "modal_closed_unexpectedly", step=step, url=safe_url(self.page.url)
+                )
                 self._take_screenshot(f"modal_closed_{step}")
                 self._dismiss_discard_dialog()
                 return False
