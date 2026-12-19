@@ -173,13 +173,14 @@ def mentions_remote(*texts: str) -> bool:
 
 
 _AFRICA_CONTINENT_RE = re.compile(r"\bafrica\b")
+_SOUTH_AFRICA_RE = re.compile(r"\bsouth\s+africa\b")
 
 
 def _has_region_signal(low: str) -> bool:
     """True if lowercased text names a region (not just a concrete African country)."""
     for name, rx in _REGION_PATTERNS.items():
         if name == "Africa":
-            if _AFRICA_CONTINENT_RE.search(low.replace("south africa", "")):
+            if _AFRICA_CONTINENT_RE.search(_SOUTH_AFRICA_RE.sub(" ", low)):
                 return True
         elif rx.search(low):
             return True

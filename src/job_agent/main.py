@@ -233,6 +233,12 @@ def cmd_migrate_profile_names(
         )
     for name, n in report["unknown"].items():
         click.echo(f"Unknown, left alone ({n} job(s)): {name!r}")
+    for value, (pid, others, n) in report["collisions"].items():
+        click.echo(
+            f"Collision, left alone ({n} job(s)): {value!r} is the id of {pid} "
+            f"and the legacy display name of {', '.join(others)}; "
+            "resolve these rows by hand"
+        )
     click.echo(f"{verb} {report['rows_mapped']} job(s) in total")
 
 

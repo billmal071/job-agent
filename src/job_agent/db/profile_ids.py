@@ -37,7 +37,8 @@ def migrate_profile_names(
     """Map old display names to file-stem ids.
 
     Returns ``{"mapped": {name: (id, rows)}, "ambiguous": {name: ([ids], rows)},
-    "unknown": {name: rows}, "rows_mapped": int}``. Idempotent: values that are
+    "unknown": {name: rows}, "collisions": {value: (id, [other ids], rows)},
+    "rows_mapped": int}``. Idempotent: values that are
     already a profile id (or blank) are skipped.
     """
     files = _profile_files(Path(profiles_dir))
@@ -54,10 +55,22 @@ def migrate_profile_names(
         .group_by(Job.profile_name)
     ).all()
 
-    report: dict = {"mapped": {}, "ambiguous": {}, "unknown": {}, "rows_mapped": 0}
+    report: dict = {
+        "mapped": {},
+        "ambiguous": {},
+        "unknown": {},
+        "collisions": {},
+        "rows_mapped": 0,
+    }
     for value, n in counts:
         if value in ids:
-            continue  # already an id
+            # Already an id. But if it is also another profile's legacy display
+            # name, rows owned by that profile are indistinguishable from rows
+            # of this id: report, never guess.
+            others = sorted(by_name.get(value, set()) - {value})
+            if others:
+                report["collisions"][value] = (value, others, n)
+            continue
         owners = by_name.get(value, set())
         if len(owners) == 1:
             (target,) = owners

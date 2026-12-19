@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import time
 from urllib.parse import urlparse
 
 from playwright.sync_api import BrowserContext, Page
@@ -123,14 +124,13 @@ class AuthManager:
                     "login/verification..."
                 ),
             )
-            polls = max(1, int(LINKEDIN_MANUAL_WAIT_S / 2.5))
-            for _ in range(polls):
+            deadline = time.monotonic() + LINKEDIN_MANUAL_WAIT_S
+            while time.monotonic() < deadline:
                 # wait_for_timeout (not time.sleep) lets Playwright process
                 # navigation events so page.url reflects the finished login.
                 page.wait_for_timeout(random.randint(2000, 2500))
                 if self._linkedin_authenticated(page):
                     break
-            page.wait_for_timeout(random.randint(1000, 2000))
 
         if not self._linkedin_authenticated(page):
             current = page.url

@@ -408,3 +408,29 @@ def test_apply_approved_status_reports_other_profiles():
     )
     assert "2 approved jobs belong to other profiles" in html
     assert "other_profiles" not in html
+
+
+def test_migration_reports_id_that_is_also_another_display_name(db):
+    s, _, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alex="name: Alex\n", jane="name: alex\n")
+    s.add(_job(1, "alex"))
+    s.commit()
+    out = migrate_profile_names(s, profiles, apply=True)
+    assert out["collisions"] == {"alex": ("alex", ["jane"], 1)}
+    assert out["rows_mapped"] == 0
+    assert _owners(s) == {"j1": "alex"}
+
+
+def test_south_africa_with_nbsp_is_not_the_continent():
+    from job_agent.utils.job_text import _has_region_signal
+
+    assert not _has_region_signal("cape town, south\u00a0africa")
+    assert _has_region_signal("remote, africa")
+
+
+def test_manual_login_wait_uses_elapsed_deadline():
+    import inspect
+
+    from job_agent.browser import auth
+
+    assert "time.monotonic()" in inspect.getsource(auth)

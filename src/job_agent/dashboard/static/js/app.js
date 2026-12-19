@@ -429,6 +429,7 @@
     if (!all.length) return;
     // Chips can be hidden (empty platforms), so work from the visible ones.
     function vis() { return all.filter(function (i) { return i.offsetParent !== null; }); }
+    var pendingFocus = false;
     function setTab(cur) { all.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
     function reset() {
       var v = vis();
@@ -449,7 +450,19 @@
       }
     });
     // Counts refresh out-of-band, which can show or hide chips.
-    document.body.addEventListener('htmx:afterSwap', reset);
+    document.body.addEventListener('htmx:beforeSwap', function () {
+      pendingFocus = all.indexOf(document.activeElement) >= 0;
+    });
+    document.body.addEventListener('htmx:afterSwap', function () {
+      var had = pendingFocus;
+      pendingFocus = false;
+      var wasHidden = had && vis().indexOf(document.activeElement) < 0;
+      reset();
+      if (wasHidden) {
+        var t = all.filter(function (i) { return i.tabIndex === 0; })[0];
+        if (t) t.focus();
+      }
+    });
     // The row can be collapsed (<=768px) until Filters opens: restore the tab
     // stop when it opens or the viewport crosses the breakpoint.
     var ft = document.getElementById('filters-toggle');

@@ -10,9 +10,21 @@ from job_agent.browser.auth import AuthManager, linkedin_url_is_app
 from job_agent.db.models import Platform
 
 
+class _FakeTime:
+    """Clock that advances 2.5s per reading so manual-wait loops end at once."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        self.t += 2.5
+        return self.t
+
+
 @pytest.fixture(autouse=True)
 def mock_humanizer():
     with (
+        patch("job_agent.browser.auth.time", _FakeTime()),
         patch("job_agent.browser.auth.human_delay"),
         patch("job_agent.browser.auth.human_click"),
         patch("job_agent.browser.auth.human_type"),
@@ -182,7 +194,7 @@ class TestLinkedInLogin:
         ):
             with pytest.raises(RuntimeError):
                 auth._login_linkedin("user", "pass")
-        assert page.wait_for_timeout.call_count < 100
+        assert 1 <= page.wait_for_timeout.call_count < 100
 
     def test_manual_wait_refreshes_url_via_playwright_wait(self):
         """page.url only updates while Playwright processes events, so the
