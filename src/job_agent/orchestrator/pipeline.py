@@ -17,7 +17,6 @@ from job_agent.browser.manager import BrowserManager
 from job_agent.config import (
     DiscoveryConfig,
     Settings,
-    other_profile_owner_values,
     load_profile,
     profile_id_from_path,
 )
@@ -1176,7 +1175,13 @@ def run_pipeline(
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
     """Apply to all APPROVED jobs from the review queue (skips discovery)."""
-    stats = {"applied": 0, "failed": 0, "skipped": 0, "adopted": 0}
+    stats = {
+        "applied": 0,
+        "failed": 0,
+        "skipped": 0,
+        "adopted": 0,
+        "other_profiles": 0,
+    }
 
     session = get_session(settings)
     job_repo = JobRepository(session)
@@ -1190,31 +1195,28 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
     try:
         # With a profile, scope in SQL (before the page limit) to its own rows
-        # plus unowned ones and orphans: a blank owner, or a value matching no
-        # other profile file or display name (e.g. a renamed profile), is
-        # adopted by this profile so the approval is recoverable. Other
-        # profiles' rows are left alone.
+        # plus unowned (blank) ones. A row owned by any other value is left
+        # alone and only counted: that owner may be a CLI profile outside the
+        # dashboard's profile directory, so it cannot be told from an orphan.
+        # Blank rows are claimed per job, only once the platform login has
+        # succeeded and in the same transaction as the apply attempt.
         pid = profile_id_from_path(profile_path) if profile_path else ""
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
             exclude_platforms=_API_PLATFORM_ENUMS,
             limit=10_000,
-            claimable_by=(pid, other_profile_owner_values(profile_path))
-            if profile_path
-            else None,
+            claimable_by=pid or None,
         )
-        for job in approved_jobs:
-            if pid and (job.profile_name or "") != pid:
+        if pid:
+            stats["other_profiles"] = job_repo.count_approved_owned_by_others(
+                pid, _API_PLATFORM_ENUMS
+            )
+            if stats["other_profiles"]:
                 log.info(
-                    "approved_job_adopted",
-                    job_id=job.id,
-                    previous_owner=job.profile_name or "",
+                    "approved_jobs_owned_by_other_profiles",
+                    count=stats["other_profiles"],
                     profile=pid,
                 )
-                job.profile_name = pid
-                stats["adopted"] += 1
-        if stats["adopted"]:
-            session.commit()
         if not approved_jobs:
             log.info("no_approved_jobs")
             return stats
@@ -1248,7 +1250,26 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                     for job in jobs:
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
+                        claimed = False
                         try:
+                            if pid and (job.profile_name or "") != pid:
+                                # Claim only now (login succeeded), in this
+                                # job's transaction: a failure rolls it back.
+                                # Conditional, so a concurrent Undo/re-approval
+                                # is never overwritten.
+                                if not job_repo.claim_unowned(job.id, pid):
+                                    log.info("approved_job_no_longer_claimable")
+                                    stats["skipped"] += 1
+                                    session.rollback()
+                                    continue
+                                job.profile_name = pid
+                                claimed = True
+                                stats["adopted"] += 1
+                                log.info(
+                                    "approved_job_adopted",
+                                    job_id=job.id,
+                                    profile=pid,
+                                )
                             posting = JobPosting(
                                 external_id=job.external_id,
                                 platform=job.platform,
@@ -1298,7 +1319,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     platform=plat,
                                 )
                         except Exception as e:
-                            session.rollback()
+                            session.rollback()  # also undoes this job's claim
+                            if claimed:
+                                stats["adopted"] -= 1
                             log.error(
                                 "approved_job_error",
                                 job_id=job.id,

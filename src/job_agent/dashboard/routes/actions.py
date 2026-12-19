@@ -302,15 +302,22 @@ def _render_status(info: dict) -> str:
         )
     elif status == "completed":
         result = info.get("result", {})
+        others = result.get("other_profiles", 0) if isinstance(result, dict) else 0
         details = (
             ", ".join(
                 f"{k}: {v}"
                 for k, v in result.items()
-                if k not in ("failed_platforms", "searched_platforms")
+                if k not in ("failed_platforms", "searched_platforms", "other_profiles")
             )
             if isinstance(result, dict)
             else str(result)
         )
+        if others:
+            # Approved jobs owned by another profile are left untouched.
+            details += (
+                f"; {others} approved job{'s' if others != 1 else ''} "
+                "belong to other profiles (not applied)"
+            )
         if isinstance(result, dict) and "failed_platforms" in result:
             from job_agent.orchestrator.pipeline import run_outcome
 

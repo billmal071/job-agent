@@ -54,13 +54,14 @@ class JobRepository:
         exclude_platforms: Iterable[Platform] | None = None,
         platforms: Iterable[Platform] | None = None,
         profile_name: str | None = None,
-        claimable_by: tuple[str, Iterable[str]] | None = None,
+        claimable_by: str | None = None,
     ) -> list[Job]:
         """List jobs by status.
 
-        ``claimable_by=(profile_id, other_owner_values)`` keeps jobs that
-        profile owns plus unowned ones and ones whose owner value is not in
-        ``other_owner_values`` (orphans), filtered in SQL before the limit.
+        ``claimable_by=profile_id`` keeps only jobs that profile owns plus
+        unowned (blank) ones, filtered in SQL before the limit. Jobs owned by
+        any other value are never claimable: the owner may be a CLI profile
+        this process cannot see.
         """
         stmt = select(Job).where(Job.status == status)
         if exclude_platforms:
@@ -70,19 +71,46 @@ class JobRepository:
         if profile_name is not None:
             stmt = stmt.where(Job.profile_name == profile_name)
         if claimable_by is not None:
-            pid, others = claimable_by
-            # With no other profile owning anything, every row is claimable.
-            if others:
-                stmt = stmt.where(
-                    or_(
-                        Job.profile_name == pid,
-                        Job.profile_name == "",
-                        Job.profile_name.is_(None),
-                        Job.profile_name.not_in(list(others)),
-                    )
+            stmt = stmt.where(
+                or_(
+                    Job.profile_name == claimable_by,
+                    Job.profile_name == "",
+                    Job.profile_name.is_(None),
                 )
+            )
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
+
+    def count_approved_owned_by_others(
+        self, profile_id: str, exclude_platforms: Iterable[Platform] = ()
+    ) -> int:
+        """APPROVED jobs owned by some profile other than ``profile_id``."""
+        stmt = select(func.count()).where(
+            Job.status == JobStatus.APPROVED,
+            Job.profile_name.is_not(None),
+            Job.profile_name != "",
+            Job.profile_name != profile_id,
+        )
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        return int(self.session.scalar(stmt) or 0)
+
+    def claim_unowned(self, job_id: int, profile_id: str) -> bool:
+        """Give a still-APPROVED, still-unowned job to ``profile_id`` (no commit).
+
+        Conditional on both, so a stale decision cannot overwrite an Undo, a
+        re-approval or another profile's claim.
+        """
+        res = self.session.execute(
+            update(Job)
+            .where(
+                Job.id == job_id,
+                Job.status == JobStatus.APPROVED,
+                or_(Job.profile_name == "", Job.profile_name.is_(None)),
+            )
+            .values(profile_name=profile_id)
+        )
+        return bool(res.rowcount)
 
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)

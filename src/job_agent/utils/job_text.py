@@ -120,8 +120,11 @@ def strip_exclusions(low: str) -> str:
         kw = _EXCLUSION_RE.search(masked)
         if kw is None:
             return "(" + _PAREN_CLAUSE_RE.sub(_clause, content) + ")"
-        # Keep only the text before the keyword, minus trailing separators.
-        return "(" + content[: kw.start()].rstrip(",; \t\n\r\f\v") + ")"
+        # Keep only the text before the keyword, minus trailing separators,
+        # with any exclusion clauses nested in that retained prefix cleaned
+        # too (else a later search would cut the text at the inner keyword).
+        prefix = content[: kw.start()].rstrip(",; \t\n\r\f\v")
+        return "(" + _PAREN_CLAUSE_RE.sub(_clause, prefix) + ")"
 
     low = _PAREN_CLAUSE_RE.sub(_clause, low)
     excl = _EXCLUSION_RE.search(low)

@@ -27,7 +27,8 @@ def _display_name(path: Path) -> str:
     except (OSError, yaml.YAMLError):
         return ""
     name = data.get("name", "") if isinstance(data, dict) else ""
-    return name.strip() if isinstance(name, str) else ""
+    # Exact stored value: legacy rows kept the raw name, untrimmed.
+    return name if isinstance(name, str) and name.strip() else ""
 
 
 def migrate_profile_names(

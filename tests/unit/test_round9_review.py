@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from contextlib import nullcontext
 from unittest.mock import MagicMock
 
@@ -376,6 +377,34 @@ def test_sqlite_uri_filename_missing_db_is_not_created(tmp_path):
     reset_engine()
 
 
+@pytest.mark.parametrize("flag", ["true", "TRUE", "yes", "on", "y", "t", "1"])
+def test_sqlite_uri_flag_accepts_sqlalchemy_truthy_spellings(flag):
+    url = make_url(f"sqlite:///file:/tmp/x.db?uri={flag}")
+    assert _sqlite_file_path(url) == Path("/tmp/x.db")
+
+
+@pytest.mark.parametrize("flag", ["false", "no", "off", "0", ""])
+def test_sqlite_uri_flag_off_keeps_literal_filename(flag):
+    url = make_url(f"sqlite:///file:/tmp/x.db?uri={flag}")
+    assert str(_sqlite_file_path(url)) == "file:/tmp/x.db"
+
+
+def test_sqlite_uri_yes_existing_db_is_inspected(tmp_path):
+    reset_engine()
+    db = tmp_path / "present.db"
+    init_db(
+        Settings(_env_file=None, database_url=f"sqlite:///{db}", flask_secret_key="t")
+    )
+    reset_engine()
+    uri = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///file:{db}?mode=ro&uri=yes",
+        flask_secret_key="t",
+    )
+    assert schema_needs_migration(uri) is False
+    reset_engine()
+
+
 def test_sqlite_path_helper_cases():
     assert _sqlite_file_path(make_url("sqlite://")) is None
     assert _sqlite_file_path(make_url("sqlite:///:memory:")) is None
@@ -395,6 +424,18 @@ def test_paren_exclusion_regex_is_linear_on_whitespace():
     assert time.perf_counter() - start < 0.5
 
 
+def test_nested_exclusion_in_retained_prefix_keeps_later_regions():
+    text = "us (canada (except quebec), except alaska), europe"
+    assert detect_regions(text) == ["US", "Canada", "Europe"]
+
+
+def test_nested_exclusion_cleanup_is_linear():
+    text = "(" + "a (except b), " * 20000 + "except c)"
+    start = time.perf_counter()
+    strip_exclusions(text)
+    assert time.perf_counter() - start < 1.0
+
+
 @pytest.mark.parametrize(
     "low,expected",
     [
@@ -403,6 +444,10 @@ def test_paren_exclusion_regex_is_linear_on_whitespace():
         ("remote (us, excluding texas)", "remote (us)"),
         ("worldwide excluding nigeria", "worldwide "),
         ("us (canada (except quebec))", "us (canada ())"),
+        (
+            "us (canada (except quebec), except alaska), europe",
+            "us (canada ()), europe",
+        ),
     ],
 )
 def test_paren_exclusion_results_unchanged(low, expected):

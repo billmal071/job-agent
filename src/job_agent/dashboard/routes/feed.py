@@ -575,8 +575,15 @@ def apply(job_id: int):
             APPLY_FROM_STATUSES,
         )
 
-    # Resolved before the write session opens (it uses its own session).
-    active = default_profile_name(current_app.config["SETTINGS"])
+    # Resolved before the write session opens (it uses its own session). The
+    # profile selected on the page (sent with the request) wins over the
+    # default so Apply Approved, which submits the same selection, finds the
+    # job under that profile.
+    selected = (request.form.get("profile") or "").strip()
+    if selected and selected in _get_profiles():
+        active = selected
+    else:
+        active = default_profile_name(current_app.config["SETTINGS"])
     active_id = profile_id_from_path(active) if active else ""
 
     def _assign_owner(session, job):

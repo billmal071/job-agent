@@ -162,33 +162,142 @@ def test_approve_keeps_existing_owner(tmp_path, monkeypatch):
         reset_engine()
 
 
-def test_apply_approved_adopts_blank_and_unknown_owners_only(db, monkeypatch):
-    s, settings, tmp_path = db
-    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n", bob="name: Dev\n")
+def _patch_apply_env(monkeypatch, *, login_error=None, apply_error=None, creds=True):
+    """Fake the browser/driver/apply layers of apply_approved; return a call log."""
+    import contextlib
+
+    calls = []
+
+    class Cred:
+        username = "u"
+        encrypted_password = "p"
+
+    class Driver:
+        def login(self, user, pw):
+            if login_error:
+                raise login_error
+
+        def close(self):
+            pass
+
+    @contextlib.contextmanager
+    def fake_browser(plat, settings):
+        yield object()
+
+    def fake_apply(job, **kw):
+        calls.append(job.external_id)
+        if apply_error:
+            raise apply_error
+        return True
+
+    monkeypatch.setattr(pipeline, "AIClient", lambda *a, **k: object())
+    monkeypatch.setattr(pipeline, "ResumeTailor", lambda *a, **k: object())
+    monkeypatch.setattr(pipeline, "CoverLetterGenerator", lambda *a, **k: object())
+    monkeypatch.setattr(pipeline, "_open_browser", fake_browser)
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
+    monkeypatch.setattr(pipeline, "apply_to_job", fake_apply)
+    monkeypatch.setattr(pipeline, "decrypt", lambda x: "pw")
+    monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
+    monkeypatch.setattr(
+        pipeline.CredentialRepository,
+        "get",
+        lambda self, plat: Cred() if creds else None,
+    )
+    return calls
+
+
+def _approved_set(s):
     s.add_all(
         [
             _job(1, "alice", JobStatus.APPROVED),
             _job(2, "", JobStatus.APPROVED),
             _job(3, "Old Display Name", JobStatus.APPROVED),
             _job(4, "bob", JobStatus.APPROVED),
-            _job(5, "Dev", JobStatus.APPROVED),  # legacy name of other profiles
         ]
     )
     s.commit()
-    monkeypatch.setattr(pipeline, "AIClient", lambda *a, **k: object())
-    monkeypatch.setattr(pipeline, "ResumeTailor", lambda *a, **k: object())
-    monkeypatch.setattr(pipeline, "CoverLetterGenerator", lambda *a, **k: object())
-    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
-    assert stats["adopted"] == 2
+
+
+def _owners(s):
     s.expire_all()
-    owners = {j.external_id: j.profile_name for j in s.query(Job)}
-    assert owners == {
+    return {j.external_id: j.profile_name for j in s.query(Job)}
+
+
+def test_apply_approved_adopts_blank_only_and_reports_other_profiles(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")  # bob is not here
+    _approved_set(s)
+    calls = _patch_apply_env(monkeypatch)
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert sorted(calls) == ["j1", "j2"]
+    assert stats["adopted"] == 1
+    assert stats["other_profiles"] == 2  # bob and the unrecognised owner
+    assert _owners(s) == {
         "j1": "alice",
         "j2": "alice",
-        "j3": "alice",
+        "j3": "Old Display Name",
         "j4": "bob",
-        "j5": "Dev",
     }
+
+
+def test_apply_approved_does_not_claim_without_credentials(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    _approved_set(s)
+    calls = _patch_apply_env(monkeypatch, creds=False)
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert calls == [] and stats["adopted"] == 0
+    assert _owners(s)["j2"] == ""
+
+
+def test_apply_approved_does_not_claim_when_login_fails(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    _approved_set(s)
+    calls = _patch_apply_env(monkeypatch, login_error=RuntimeError("login"))
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert calls == [] and stats["adopted"] == 0
+    assert _owners(s)["j2"] == ""
+
+
+def test_apply_approved_claim_rolls_back_when_attempt_raises(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    _approved_set(s)
+    _patch_apply_env(monkeypatch, apply_error=RuntimeError("boom"))
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert stats["adopted"] == 0 and stats["failed"] == 2
+    assert _owners(s)["j2"] == ""
+
+
+def test_claim_unowned_is_conditional(db):
+    s, _, _ = db
+    s.add_all(
+        [
+            _job(1, "", JobStatus.APPROVED),
+            _job(2, "", JobStatus.MATCHED),  # approval undone
+            _job(3, "bob", JobStatus.APPROVED),
+        ]
+    )
+    s.commit()
+    ids = {j.external_id: j.id for j in s.query(Job)}
+    repo = JobRepository(s)
+    assert repo.claim_unowned(ids["j1"], "alice") is True
+    assert repo.claim_unowned(ids["j2"], "alice") is False
+    assert repo.claim_unowned(ids["j3"], "alice") is False
+    s.commit()
+    assert _owners(s) == {"j1": "alice", "j2": "", "j3": "bob"}
+
+
+def test_migration_matches_untrimmed_legacy_display_name(db):
+    s, _, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", bob='name: " Bob "\n')
+    s.add(_job(1, " Bob "))
+    s.commit()
+    out = migrate_profile_names(s, profiles, apply=True)
+    assert out["mapped"] == {" Bob ": ("bob", 1)}
+    assert out["unknown"] == {}
+    assert _owners(s) == {"j1": "bob"}
 
 
 def test_migration_unique_ambiguous_unknown(db):
@@ -244,11 +353,58 @@ def test_migration_cli_dry_run_and_apply(db, monkeypatch):
     assert s.query(Job).one().profile_name == "williams"
 
 
-def test_claimable_by_in_single_profile_directory(db):
-    s, _, _ = db
-    s.add_all([_job(1, "", JobStatus.APPROVED), _job(2, "Old", JobStatus.APPROVED)])
-    s.commit()
-    got = JobRepository(s).list_by_status(
-        JobStatus.APPROVED, claimable_by=("alice", set())
+def _approve_blank(tmp_path, monkeypatch, form):
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
     )
-    assert len(got) == 2
+    s = get_session(settings)
+    s.add(_job(1, "", status=JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        assert c.post(f"/feed/{jid}/apply", data=form).status_code == 200
+    s = get_session(settings)
+    try:
+        return s.get(Job, jid).profile_name
+    finally:
+        s.close()
+        reset_engine()
+
+
+def test_blank_owner_approve_uses_selected_profile(tmp_path, monkeypatch):
+    # alice is the default (alphabetical); the page has bob selected.
+    assert _approve_blank(tmp_path, monkeypatch, {"profile": "bob.yaml"}) == "bob"
+
+
+@pytest.mark.parametrize("form", [{"profile": "nope.yaml"}, {"profile": ""}, {}])
+def test_blank_owner_approve_falls_back_to_default(tmp_path, monkeypatch, form):
+    assert _approve_blank(tmp_path, monkeypatch, form) == "alice"
+
+
+def test_approve_buttons_send_the_selected_profile(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    tpl = Path(__file__).parents[2] / "src/job_agent/dashboard/templates/feed"
+    for name in ("_card.html", "_panel.html"):
+        text = (tpl / name).read_text()
+        assert 'hx-post="/feed/{{ job.id }}/apply" hx-include="#run-profile"' in text
+
+
+def test_apply_approved_status_reports_other_profiles():
+    html = actions._render_status(
+        {
+            "task_id": "t",
+            "name": "Apply Approved",
+            "status": "completed",
+            "result": {
+                "applied": 1,
+                "failed": 0,
+                "skipped": 0,
+                "adopted": 1,
+                "other_profiles": 2,
+            },
+        }
+    )
+    assert "2 approved jobs belong to other profiles" in html
+    assert "other_profiles" not in html

@@ -65,6 +65,18 @@ _MIGRATIONS = [
 ]
 
 
+def _sqlite_uri_enabled(value) -> bool:
+    """The ``uri`` query flag, with SQLAlchemy's boolean spellings (yes/on/t/...)."""
+    from sqlalchemy.util import asbool
+
+    if isinstance(value, tuple):  # repeated parameter: the last one wins
+        value = value[-1] if value else ""
+    try:
+        return asbool(value) if value != "" else False
+    except ValueError:
+        return False
+
+
 def _sqlite_file_path(url) -> Path | None:
     """Filesystem path behind a SQLite URL, or None for in-memory databases.
 
@@ -76,7 +88,7 @@ def _sqlite_file_path(url) -> Path | None:
     db = url.database
     if not db or db == ":memory:":
         return None
-    uri = str(url.query.get("uri", "")).lower() in ("true", "1")
+    uri = _sqlite_uri_enabled(url.query.get("uri", ""))
     if uri:
         parsed = urlparse(db)
         if parsed.scheme != "file":
