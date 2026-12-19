@@ -434,3 +434,14 @@ def test_manual_login_wait_uses_elapsed_deadline():
     from job_agent.browser import auth
 
     assert "time.monotonic()" in inspect.getsource(auth)
+
+
+def test_claim_blank_owner_only_fills_blank():
+    j = _job(1, "")
+    pipeline._claim_blank_owner(j, "alice")
+    assert j.profile_name == "alice"
+    pipeline._claim_blank_owner(j, "bob")
+    assert j.profile_name == "alice"
+    j2 = _job(2, None)
+    pipeline._claim_blank_owner(j2, "alice")
+    assert j2.profile_name == "alice"

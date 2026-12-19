@@ -937,6 +937,7 @@ def run_pipeline(
                             posting.description = job.description
                         if getattr(job, "dedupe_key", "") is None:
                             job.dedupe_key = _job_extras(posting)["dedupe_key"]
+                        _claim_blank_owner(job, profile_id)
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
@@ -1171,6 +1172,12 @@ def run_pipeline(
         # Alerts are sent after all commits; flush never raises.
         alerts.flush()
         session.close()
+
+
+def _claim_blank_owner(job, profile_id: str) -> None:
+    """A retried job found unowned (e.g. from standalone search) joins this run."""
+    if profile_id and not (getattr(job, "profile_name", None) or "").strip():
+        job.profile_name = profile_id
 
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
