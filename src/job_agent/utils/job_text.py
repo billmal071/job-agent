@@ -92,41 +92,75 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
     }.items()
 }
 _EXCLUSION_RE = re.compile(
-    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?!-(?:office|person|site|house|store|branch)))\b"
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?![-\s]+(?:office|person|site|house|store|branch)\b))\b"
 )
-# A closed parenthesised clause (one nesting level). The alternatives are
-# disjoint, so matching is linear; the keyword is looked for inside the clause
-# afterwards instead of inside the regex, where an unclosed "(" followed by
-# many keywords retried the whole suffix at every keyword (quadratic).
-_NESTED_RE = re.compile(r"\([^()]*\)")
-_PAREN_CLAUSE_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)")
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
+_OPEN_TO_CLOSE = {"(": ")", "[": "]"}
+_CLOSERS = frozenset(_OPEN_TO_CLOSE.values())
+_SEPARATORS = ",; \t\n\r\f\v"
+
+
+def _clean_group(open_ch: str, parts: list[tuple[bool, str]]) -> str:
+    """Clean one closed bracket group; ``parts`` are (is_child, text) pieces.
+
+    Children are already cleaned. Only a keyword in the group's own text (not
+    inside a child) makes the group an exclusion; then just the text before it
+    is kept, children included.
+    """
+    masked = "".join("\0" if child else text for child, text in parts)
+    kw = _EXCLUSION_RE.search(masked)
+    if kw is None:
+        body = "".join(text for _, text in parts)
+    else:
+        kept: list[str] = []
+        pos = 0  # position in ``masked``
+        for child, text in parts:
+            width = 1 if child else len(text)
+            if pos + width > kw.start():
+                if not child:
+                    kept.append(text[: kw.start() - pos])
+                break
+            kept.append(text)
+            pos += width
+        body = "".join(kept).rstrip(_SEPARATORS)
+    return open_ch + body + _OPEN_TO_CLOSE[open_ch]
 
 
 def strip_exclusions(low: str) -> str:
     """Drop exclusion clauses from lowercased location text.
 
-    A closed parenthesised clause is removed alone, keeping the affirmative
-    text around it: "US (except Alaska), Canada" -> "us (), canada". An
-    open-ended exclusion has an uncertain boundary, so everything from it on
-    is dropped: "excluding Nigeria" -> "".
+    A closed bracketed clause ("(...)" or "[...]", at any nesting depth) is
+    cut at its exclusion keyword alone, keeping the affirmative text around
+    it: "US (except Alaska), Canada" -> "us (), canada". An open-ended
+    exclusion has an uncertain boundary, so everything from it on is dropped:
+    "excluding Nigeria" -> "". One linear pass with a stack.
     """
+    # Each frame: [open char or "", pieces]; piece = (is_child, text).
+    stack: list[tuple[str, list[tuple[bool, str]]]] = [("", [])]
+    buf: list[str] = []
 
-    def _clause(m: re.Match[str]) -> str:
-        content = m.group(1)
-        # Only a keyword outside nested parentheses makes this clause the
-        # exclusion; otherwise the nested clauses are judged on their own.
-        masked = _NESTED_RE.sub(lambda n: "\0" * len(n.group(0)), content)
-        kw = _EXCLUSION_RE.search(masked)
-        if kw is None:
-            return "(" + _PAREN_CLAUSE_RE.sub(_clause, content) + ")"
-        # Keep only the text before the keyword, minus trailing separators,
-        # with any exclusion clauses nested in that retained prefix cleaned
-        # too (else a later search would cut the text at the inner keyword).
-        prefix = content[: kw.start()].rstrip(",; \t\n\r\f\v")
-        return "(" + _PAREN_CLAUSE_RE.sub(_clause, prefix) + ")"
+    def flush() -> None:
+        if buf:
+            stack[-1][1].append((False, "".join(buf)))
+            buf.clear()
 
-    low = _PAREN_CLAUSE_RE.sub(_clause, low)
+    for ch in low:
+        if ch in _OPEN_TO_CLOSE:
+            flush()
+            stack.append((ch, []))
+        elif ch in _CLOSERS and len(stack) > 1 and _OPEN_TO_CLOSE[stack[-1][0]] == ch:
+            flush()
+            open_ch, parts = stack.pop()
+            stack[-1][1].append((True, _clean_group(open_ch, parts)))
+        else:
+            buf.append(ch)
+    flush()
+    # Unclosed openers stay literal text of their parent.
+    while len(stack) > 1:
+        open_ch, parts = stack.pop()
+        stack[-1][1].append((False, open_ch))
+        stack[-1][1].extend(parts)
+    low = "".join(text for _, text in stack[0][1])
     excl = _EXCLUSION_RE.search(low)
     return low[: excl.start()] if excl else low
 

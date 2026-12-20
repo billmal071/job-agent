@@ -127,6 +127,35 @@ class JobRepository:
         )
         return bool(res.rowcount)
 
+    def mark_apply_failed_if_current(
+        self,
+        job_id: int,
+        claimed_at: datetime,
+        *,
+        release_owner: bool = False,
+    ) -> bool:
+        """Compare-and-set APPLY_FAILED on the approval this worker claimed (no commit).
+
+        Only while the row is still APPROVED and unchanged since the claim
+        (``updated_at``); a successor approval (Undo then re-approve, another
+        profile) is left untouched. ``release_owner`` hands back an owner this
+        worker had just adopted.
+        """
+        values: dict = {"status": JobStatus.APPLY_FAILED}
+        if release_owner:
+            values["profile_name"] = ""
+        res = self.session.execute(
+            update(Job)
+            .where(
+                Job.id == job_id,
+                Job.status == JobStatus.APPROVED,
+                Job.updated_at == claimed_at,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return bool(res.rowcount)
+
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)
 

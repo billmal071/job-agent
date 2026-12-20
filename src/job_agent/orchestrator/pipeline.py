@@ -439,6 +439,24 @@ def _failure_reason(exc: BaseException) -> str:
     return first or type(exc).__name__
 
 
+def _claim_for_submit(
+    session, job_repo: JobRepository, job: Job, owner: str, loaded_at, profile_id: str
+):
+    """Confirm and claim an approval in a short transaction of its own.
+
+    Returns the claimed row version (``updated_at``) or None if the approval
+    is no longer current. Committing right away means no write transaction is
+    held while the slow work (opening the posting, AI, submitting) runs.
+    """
+    if not job_repo.claim_for_apply(job.id, profile_id, owner, loaded_at):
+        session.rollback()
+        return None
+    session.refresh(job)  # sees the claim inside this transaction
+    claimed_at = job.updated_at
+    session.commit()
+    return claimed_at
+
+
 def _process_approved_queue(
     *,
     approved_jobs: list[Job],
@@ -463,6 +481,8 @@ def _process_approved_queue(
         return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
+    job_repo = JobRepository(session)
+    loaded = {j.id: (j.profile_name or "", j.updated_at) for j in approved_jobs}
 
     by_platform: dict[str, list[Job]] = {}
     for job in approved_jobs:
@@ -498,7 +518,19 @@ def _process_approved_queue(
                         session.commit()
                         continue
 
+                    claimed_at = None
                     try:
+                        # The profile's ownership is authorization it must
+                        # still hold at submit time: an Undo or a re-approval
+                        # under another profile during login invalidates it.
+                        owner, loaded_at = loaded[job.id]
+                        claimed_at = _claim_for_submit(
+                            session, job_repo, job, owner, loaded_at, owner
+                        )
+                        if claimed_at is None:
+                            log.info("approved_job_no_longer_current")
+                            stats["skipped"] += 1
+                            continue
                         posting = JobPosting(
                             external_id=job.external_id,
                             platform=job.platform,
@@ -555,15 +587,22 @@ def _process_approved_queue(
                             platform=plat,
                             error=str(e),
                         )
-                        job.status = JobStatus.APPLY_FAILED
+                        session.rollback()
                         pending = ("failed", type(e).__name__)
-                        app_repo.create_or_update(
-                            job_id=job.id,
-                            resume_path="",
-                            cover_letter_path="",
-                            status=ApplicationStatus.FAILED,
-                            error_message=str(e)[:500],
-                        )
+                        # Compare-and-set on the claimed version: a successor
+                        # approval must never be failed by this old attempt.
+                        if claimed_at is not None and (
+                            job_repo.mark_apply_failed_if_current(job.id, claimed_at)
+                        ):
+                            app_repo.create_or_update(
+                                job_id=job.id,
+                                resume_path="",
+                                cover_letter_path="",
+                                status=ApplicationStatus.FAILED,
+                                error_message=str(e)[:500],
+                            )
+                        else:
+                            pending = None
 
                     session.commit()
                     if alerts is not None and pending:
@@ -1270,21 +1309,23 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
                         claimed = False
+                        claimed_at = None
                         try:
-                            # Re-read the approval right before submitting: the
-                            # selection (and a slow login) may be stale after an
-                            # Undo or a re-approval under another profile. Also
-                            # claims a blank owner, atomically.
+                            # Re-read the approval right before submitting:
+                            # the selection (and a slow login) may be stale
+                            # after an Undo or a re-approval under another
+                            # profile. Also claims a blank owner atomically, in
+                            # a short transaction of its own (never held open
+                            # across the slow submit).
                             owner, loaded_at = loaded[job.id]
-                            if not job_repo.claim_for_apply(
-                                job.id, pid or owner, owner, loaded_at
-                            ):
+                            claimed_at = _claim_for_submit(
+                                session, job_repo, job, owner, loaded_at, pid or owner
+                            )
+                            if claimed_at is None:
                                 log.info("approved_job_no_longer_current")
                                 stats["skipped"] += 1
-                                session.rollback()
                                 continue
                             if pid and owner != pid:
-                                job.profile_name = pid
                                 claimed = True
                                 stats["adopted"] += 1
                                 log.info(
@@ -1341,9 +1382,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     platform=plat,
                                 )
                         except Exception as e:
-                            session.rollback()  # also undoes this job's claim
-                            if claimed:
-                                stats["adopted"] -= 1
+                            session.rollback()
                             log.error(
                                 "approved_job_error",
                                 job_id=job.id,
@@ -1352,9 +1391,22 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 platform=plat,
                                 error=str(e),
                             )
-                            job.status = JobStatus.APPLY_FAILED
                             pending = ("failed", type(e).__name__)
-                            stats["failed"] += 1
+                            # Compare-and-set on the claimed version, handing
+                            # back an owner this attempt adopted; skipped when
+                            # a successor approval has taken the row over.
+                            if claimed_at is not None and (
+                                job_repo.mark_apply_failed_if_current(
+                                    job.id, claimed_at, release_owner=claimed
+                                )
+                            ):
+                                if claimed:
+                                    stats["adopted"] -= 1
+                                stats["failed"] += 1
+                            else:
+                                pending = None
+                                if claimed_at is not None:
+                                    stats["skipped"] += 1
 
                         session.commit()
                         if pending:

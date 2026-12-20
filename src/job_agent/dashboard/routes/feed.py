@@ -786,15 +786,23 @@ def undo(job_id: int):
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
-        owner = _marker_owner(
-            request.form.get("clear_owner") or "",
-            job_id,
-            request.form.get("token", ""),
-        )
+        marker = request.form.get("clear_owner") or ""
+        owner = _marker_owner(marker, job_id, request.form.get("token", ""))
+        if marker and not owner:
+            # The approval assigned an owner but the marker no longer verifies
+            # (e.g. the signing key changed after a restart): restoring only
+            # the status would leave the owner behind, so refuse and say so.
+            session.rollback()
+            return _toast(
+                make_response("", 409),
+                "Undo is no longer available for this approval. "
+                "Reload the page and try again.",
+                "warning",
+                False,
+            )
         if owner and previous != JobStatus.APPROVED:
             # This very approval assigned the owner (blank before); hand it
-            # back. The marker is signed and bound to the job and token, so a
-            # forged or reused value never releases an existing owner.
+            # back. The marker is signed and bound to the job and token.
             job = repo.get_by_id(job_id)
             if job is not None and job.profile_name == owner:
                 job.profile_name = ""

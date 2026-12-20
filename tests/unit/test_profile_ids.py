@@ -814,6 +814,9 @@ def test_undo_never_releases_a_preexisting_owner(tmp_path, monkeypatch):
             "token": undo["token"],
             "clear_owner": "bob",  # forged / unsigned
         }
+        # A marker that does not verify is refused, never half-applied.
+        assert c.post(undo["url"], data=form).status_code == 409
+        form["clear_owner"] = ""  # no marker: plain status undo
         assert c.post(undo["url"], data=form).status_code == 200
     s = get_session(settings)
     try:
@@ -923,3 +926,171 @@ def test_overview_count_script_ignores_superseded_responses():
         Path(__file__).parents[2] / "src/job_agent/dashboard/static/js/app.js"
     ).read_text()
     assert "mine !== seq" in js and "btn.disabled = true" in js
+
+
+def test_undo_with_unverifiable_marker_fails_and_changes_nothing(tmp_path, monkeypatch):
+    import json
+
+    app, settings, _ = _two_profile_env(tmp_path, monkeypatch)
+    s = get_session(settings)
+    s.add(_job(1, "", status=JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
+        undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
+        app.secret_key = "a-different-key-after-restart"
+        form = {
+            "status": undo["status"],
+            "from": undo["from"],
+            "token": undo["token"],
+            "clear_owner": undo["clear_owner"],
+        }
+        assert c.post(undo["url"], data=form).status_code == 409
+    s = get_session(settings)
+    try:
+        j = s.get(Job, jid)
+        assert j.status == JobStatus.APPROVED and j.profile_name == "bob"
+    finally:
+        s.close()
+        reset_engine()
+
+
+def test_mark_apply_failed_if_current_is_compare_and_set(db):
+    s, _, _ = db
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    j = s.query(Job).one()
+    at = j.updated_at
+    repo = JobRepository(s)
+    # successor approval changed the row after the claim: leave it alone
+    j.profile_name = "bob"
+    s.commit()
+    assert repo.mark_apply_failed_if_current(j.id, at) is False
+    s.rollback()
+    s.expire_all()
+    assert j.status == JobStatus.APPROVED and j.profile_name == "bob"
+    # unchanged since the claim: fails it, optionally handing the owner back
+    at2 = j.updated_at
+    assert repo.mark_apply_failed_if_current(j.id, at2, release_owner=True) is True
+    s.commit()
+    s.expire_all()
+    assert j.status == JobStatus.APPLY_FAILED and j.profile_name == ""
+
+
+def test_apply_approved_failure_does_not_fail_a_successor_approval(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    s.add(_job(1, "", JobStatus.APPROVED))
+    s.commit()
+    calls = _patch_apply_env(monkeypatch)
+
+    def failing_apply(job, **kw):
+        # While the attempt runs, the approval is undone and re-approved
+        # under bob (a successor), then the attempt raises.
+        other = get_session(settings)
+        try:
+            row = other.query(Job).one()
+            row.profile_name = "bob"
+            other.commit()
+        finally:
+            other.close()
+        calls.append(job.external_id)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline, "apply_to_job", failing_apply)
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert calls == ["j1"] and stats["failed"] == 0
+    s.expire_all()
+    j = s.query(Job).one()
+    assert j.status == JobStatus.APPROVED and j.profile_name == "bob"
+
+
+def test_claim_is_committed_before_the_slow_submit(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    s.add(_job(1, "", JobStatus.APPROVED))
+    s.commit()
+    _patch_apply_env(monkeypatch)
+    seen = {}
+
+    def spy_apply(job, **kw):
+        other = get_session(settings)  # a separate connection sees it
+        try:
+            seen["owner"] = other.query(Job).one().profile_name
+        finally:
+            other.close()
+        return True
+
+    monkeypatch.setattr(pipeline, "apply_to_job", spy_apply)
+    pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert seen["owner"] == "alice"  # committed, so no write lock is held
+
+
+def test_normal_run_queue_skips_approval_changed_after_login(db, monkeypatch):
+    from unittest.mock import MagicMock
+
+    s, settings, _ = db
+    s.add_all([_job(1, "alice", JobStatus.APPROVED)])
+    s.commit()
+    jobs = s.query(Job).all()
+    calls = _patch_apply_env(monkeypatch)
+
+    class Driver:
+        def login(self, user, pw):
+            other = get_session(settings)
+            try:
+                row = other.query(Job).one()
+                row.profile_name = "bob"  # re-approved under another profile
+                other.commit()
+            finally:
+                other.close()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
+    stats = {"applied": 0, "failed": 0, "skipped": 0}
+    pipeline._process_approved_queue(
+        approved_jobs=jobs,
+        settings=settings,
+        session=s,
+        app_repo=MagicMock(),
+        ai_client=object(),
+        resume_tailor=object(),
+        cover_letter_gen=object(),
+        candidate_summary="",
+        profile={},
+        stats=stats,
+    )
+    assert calls == [] and stats["skipped"] == 1
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("remote - us, not in office, canada", ["US", "Canada"]),
+        ("remote - us, not in person, canada", ["US", "Canada"]),
+        ("us (except california (los angeles (la))), canada", ["US", "Canada"]),
+        ("us [except alaska], canada", ["US", "Canada"]),
+        (
+            "us [canada (except quebec), except alaska], europe",
+            ["US", "Canada", "Europe"],
+        ),
+        ("europe, not in us", ["Europe"]),
+    ],
+)
+def test_region_exclusions_brackets_depth_and_workplace_phrases(text, expected):
+    assert detect_regions_for(text) == expected
+
+
+def test_deeply_nested_exclusions_stay_linear():
+    import time
+
+    from job_agent.utils.job_text import strip_exclusions
+
+    text = "(" * 20000 + "except x" + ")" * 20000 + ", canada"
+    start = time.perf_counter()
+    assert strip_exclusions(text).endswith(", canada")
+    assert time.perf_counter() - start < 1.0
