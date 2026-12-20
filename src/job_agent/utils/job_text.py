@@ -224,6 +224,6 @@ def classify_remote(
         # not a concrete place, so it still reads as region-only remote.
         return (
             _has_region_signal(cleaned)
-            or (not cleaned.strip() and _has_region_signal(loc))
+            or (not re.sub(r"[()\s,;]+", "", cleaned) and bool(regions_in_text(loc)))
         ), regions
     return False, regions

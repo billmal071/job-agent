@@ -750,3 +750,7 @@ def test_not_in_office_is_not_an_exclusion_and_outside_us_stays_remote():
     assert classify_remote("Europe, not in US")[1] == ["Europe"]
     assert classify_remote("Outside US", remote_board=True)[0] is True
     assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
+    assert classify_remote("(Outside US)", remote_board=True)[0] is True
+    assert classify_remote("Outside South Africa", remote_board=True)[0] is True
+    assert classify_remote("Boston (except downtown)", remote_board=True)[0] is False
+    assert classify_remote("South Africa", remote_board=True)[0] is False
