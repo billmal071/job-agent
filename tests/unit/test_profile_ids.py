@@ -291,6 +291,9 @@ def test_claim_for_apply_requires_unchanged_approval(db):
     # already owned by the worker's profile: ok only while unchanged
     assert repo.claim_for_apply(at["j4"][0], "alice", "alice", at["j4"][2]) is True
     s.commit()
+    # a second claim from the same captured timestamp is rejected: even a
+    # same-owner claim advances updated_at
+    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", at["j4"][2]) is False
     stale = at["j4"][2].replace(year=2001)
     assert repo.claim_for_apply(at["j4"][0], "alice", "alice", stale) is False
     assert _owners(s) == {"j1": "alice", "j2": "", "j3": "bob", "j4": "alice"}
@@ -911,3 +914,12 @@ def test_camoufox_launch_failure_stops_the_driver(monkeypatch):
     with pytest.raises(RuntimeError, match="launch failed"):
         bm._start_camoufox()
     ctx.__exit__.assert_called_once()
+
+
+def test_overview_count_script_ignores_superseded_responses():
+    from pathlib import Path
+
+    js = (
+        Path(__file__).parents[2] / "src/job_agent/dashboard/static/js/app.js"
+    ).read_text()
+    assert "mine !== seq" in js and "btn.disabled = true" in js

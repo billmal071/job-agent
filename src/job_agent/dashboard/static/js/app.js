@@ -414,14 +414,25 @@
     var sel = document.getElementById('ov-profile');
     var btn = document.getElementById('ov-apply-approved');
     if (!sel || !btn) return;
+    var seq = 0;
     sel.addEventListener('change', function () {
+      var mine = ++seq;
+      // No stale count may be confirmed while the new one is loading.
+      btn.disabled = true;
       fetch('/feed/approved-count?profile=' + encodeURIComponent(sel.value))
         .then(function (r) { return r.json(); })
         .then(function (d) {
+          if (mine !== seq) return;  // a newer selection superseded this one
           var n = d.count;
           btn.setAttribute('hx-confirm', 'Start applying to ' + n + ' approved job' +
             (n === 1 ? '' : 's') + ' now? This submits real applications.');
-        }).catch(function () {});
+          btn.disabled = false;
+        }).catch(function () {
+          if (mine !== seq) return;
+          // Recovery: the count is unknown, so confirm without a number.
+          btn.setAttribute('hx-confirm', 'Start applying to the approved jobs for this profile now? This submits real applications.');
+          btn.disabled = false;
+        });
     });
   })();
 
