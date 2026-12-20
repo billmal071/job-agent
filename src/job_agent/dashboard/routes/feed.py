@@ -506,6 +506,42 @@ def approved_action():
         session.close()
 
 
+@bp.route("/feed/approved-count")
+def approved_count_json():
+    """Apply-approved count for a profile (the Overview selector's confirm text)."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        pid = selected_profile_id(
+            current_app.config["SETTINGS"], request.args.get("profile")
+        )
+        return {"count": approved_apply_count(session, pid)}
+    finally:
+        session.close()
+
+
+def _owner_serializer():
+    from itsdangerous import URLSafeSerializer
+
+    return URLSafeSerializer(current_app.secret_key or "", salt="undo-owner")
+
+
+def _owner_marker(job_id: int, owner: str, token: str) -> str:
+    return _owner_serializer().dumps({"job": job_id, "owner": owner, "token": token})
+
+
+def _marker_owner(marker: str, job_id: int, token: str) -> str:
+    """Owner an approval assigned, if ``marker`` is ours and bound to this undo."""
+    from itsdangerous import BadSignature
+
+    try:
+        data = _owner_serializer().loads(marker)
+    except BadSignature:
+        return ""
+    if data.get("job") != job_id or data.get("token") != token:
+        return ""
+    return str(data.get("owner") or "")
+
+
 def _toast(
     resp,
     message: str,
@@ -556,11 +592,16 @@ def _set_status(
         extra: dict = {}
         if on_success is not None:
             extra = on_success(session, job) or {}
+        owner_assigned = extra.pop("assigned_owner", "")
         # Capture this transition's own timestamp before committing, so a
         # later writer cannot leak its timestamp into the token.
         session.flush()
         session.refresh(job)
         token = job.updated_at.isoformat()
+        if owner_assigned:
+            # Server-signed, so Undo can tell this approval assigned the owner
+            # (and never trusts a client-supplied owner).
+            extra["clear_owner"] = _owner_marker(job_id, owner_assigned, token)
         session.commit()
         undo = None
         if allowed_from is not None and previous != status:
@@ -622,7 +663,7 @@ def apply(job_id: int):
         if active_id and not (job.profile_name or "").strip():
             job.profile_name = active_id
             # Undo hands the ownership back along with the status.
-            return {"clear_owner": active_id}
+            return {"assigned_owner": active_id}
         return {}
 
     return _set_status(
@@ -745,12 +786,17 @@ def undo(job_id: int):
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
-        clear_owner = (request.form.get("clear_owner") or "").strip()
-        if clear_owner and previous != JobStatus.APPROVED:
-            # The approval being undone assigned this owner (blank before);
-            # without it the profile could silently skip the job later.
+        owner = _marker_owner(
+            request.form.get("clear_owner") or "",
+            job_id,
+            request.form.get("token", ""),
+        )
+        if owner and previous != JobStatus.APPROVED:
+            # This very approval assigned the owner (blank before); hand it
+            # back. The marker is signed and bound to the job and token, so a
+            # forged or reused value never releases an existing owner.
             job = repo.get_by_id(job_id)
-            if job is not None and job.profile_name == clear_owner:
+            if job is not None and job.profile_name == owner:
                 job.profile_name = ""
         if current == JobStatus.APPLIED:
             app_repo = ApplicationRepository(session)

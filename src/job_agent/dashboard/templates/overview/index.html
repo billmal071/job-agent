@@ -50,7 +50,7 @@
                 <label for="ov-profile" class="text-sm text-muted" style="display: block; margin-bottom: 0.25rem;">Profile</label>
                 <select id="ov-profile" name="profile" class="form-control" style="min-width: 180px;">
                     {% for p in profiles %}
-                    <option value="{{ p }}">{{ p }}</option>
+                    <option value="{{ p }}"{{ ' selected' if p == default_profile }}>{{ p }}</option>
                     {% else %}
                     <option value="">No profile found</option>
                     {% endfor %}
@@ -84,7 +84,7 @@
                     hx-include="closest form">
                 <i class="bi bi-search"></i> Search Only
             </button>
-            <button type="button" class="btn btn-success"{{ no_profile_attrs }}
+            <button type="button" class="btn btn-success" id="ov-apply-approved"{{ no_profile_attrs }}
                     hx-post="/actions/apply-approved"
                     hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
                     hx-target="#action-status"

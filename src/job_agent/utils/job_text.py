@@ -92,7 +92,7 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
     }.items()
 }
 _EXCLUSION_RE = re.compile(
-    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b(?!-)"
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?!-(?:office|person|site|house|store|branch)))\b"
 )
 # A closed parenthesised clause (one nesting level). The alternatives are
 # disjoint, so matching is linear; the keyword is looked for inside the clause

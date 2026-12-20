@@ -1225,6 +1225,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             limit=10_000,
             claimable_by=pid or None,
         )
+        loaded = {j.id: (j.profile_name or "", j.updated_at) for j in approved_jobs}
         if pid:
             stats["other_profiles"] = job_repo.count_approved_owned_by_others(
                 pid, _API_PLATFORM_ENUMS
@@ -1270,16 +1271,19 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         pending: tuple[str, str] | None = None
                         claimed = False
                         try:
-                            if pid and (job.profile_name or "") != pid:
-                                # Claim only now (login succeeded), in this
-                                # job's transaction: a failure rolls it back.
-                                # Conditional, so a concurrent Undo/re-approval
-                                # is never overwritten.
-                                if not job_repo.claim_unowned(job.id, pid):
-                                    log.info("approved_job_no_longer_claimable")
-                                    stats["skipped"] += 1
-                                    session.rollback()
-                                    continue
+                            # Re-read the approval right before submitting: the
+                            # selection (and a slow login) may be stale after an
+                            # Undo or a re-approval under another profile. Also
+                            # claims a blank owner, atomically.
+                            owner, loaded_at = loaded[job.id]
+                            if not job_repo.claim_for_apply(
+                                job.id, pid or owner, owner, loaded_at
+                            ):
+                                log.info("approved_job_no_longer_current")
+                                stats["skipped"] += 1
+                                session.rollback()
+                                continue
+                            if pid and owner != pid:
                                 job.profile_name = pid
                                 claimed = True
                                 stats["adopted"] += 1

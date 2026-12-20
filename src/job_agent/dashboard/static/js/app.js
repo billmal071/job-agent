@@ -409,6 +409,22 @@
     }
   });
 
+  // ---- Overview: the Apply approved confirmation counts the selected profile ----
+  (function () {
+    var sel = document.getElementById('ov-profile');
+    var btn = document.getElementById('ov-apply-approved');
+    if (!sel || !btn) return;
+    sel.addEventListener('change', function () {
+      fetch('/feed/approved-count?profile=' + encodeURIComponent(sel.value))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var n = d.count;
+          btn.setAttribute('hx-confirm', 'Start applying to ' + n + ' approved job' +
+            (n === 1 ? '' : 's') + ' now? This submits real applications.');
+        }).catch(function () {});
+    });
+  })();
+
   // ---- Discovery run: refresh feed when finished ----
   document.body.addEventListener('htmx:afterSettle', function (e) {
     // The swap is outerHTML, so detail.target is detached; read the replacement.
@@ -416,7 +432,9 @@
     var src = e.detail.elt;
     var fromStatus = (e.detail.target && e.detail.target.id === 'action-status') ||
       (src && src.id === 'run-discovery') || (src && src.id === 'action-status');
-    if (fromStatus && t && /completed/i.test(t.textContent)) {
+    // A failed run may still have committed results, so the server marks every
+    // terminal state (data-terminal) instead of relying on the word "completed".
+    if (fromStatus && t && (t.dataset.terminal === '1' || /completed/i.test(t.textContent))) {
       var f = document.getElementById('filters');
       if (f) htmx.trigger(f, 'feedrefresh');
       htmx.trigger(document.body, 'feedstats');

@@ -82,15 +82,18 @@ def migrate_profile_names(
     # A display name is only trusted when it is unique across every profile
     # location we can see, so files in other directories count against it
     # (a clash makes it ambiguous, never a silent pick of the visible file).
-    seen = {p.resolve() for p in files}
+    # Dedupe on (file, id): a symlink with another name is another profile id.
+    seen = {(p.resolve(), p.stem) for p in files}
+    reserved = set(ids)  # ids anywhere we can see; targets stay primary-only
     for directory in extra_dirs:
         d = Path(directory)
         if not d.is_dir() or d.resolve() == primary.resolve():
             continue
         for p in _profile_files(d):
-            if p.resolve() in seen:
+            if (p.resolve(), p.stem) in seen:
                 continue
-            seen.add(p.resolve())
+            seen.add((p.resolve(), p.stem))
+            reserved.add(p.stem)
             name = _display_name(p)
             if name:
                 by_name[name].add((p.stem, str(d)))
@@ -109,8 +112,8 @@ def migrate_profile_names(
         "rows_mapped": 0,
     }
     for value, n in counts:
-        if value in ids:
-            # Already an id. But if it is also another profile's legacy display
+        if value in reserved:
+            # Already an id (of a profile here or in another visible directory). But if it is also another profile's legacy display
             # name, rows owned by that profile are indistinguishable from rows
             # of this id: report, never guess.
             others = sorted({stem for stem, _ in by_name.get(value, set())} - {value})

@@ -340,7 +340,7 @@ def _render_status(info: dict) -> str:
             if outcome == "failed":
                 # Stored as FAILED: never show this as a success or warning.
                 return (
-                    f'<div id="action-status">'
+                    f'<div id="action-status" data-terminal="1">'
                     f'<div class="alert alert-danger">'
                     f'<i class="bi bi-exclamation-triangle"></i> '
                     f"{escape(info['name'])} failed: {escape(message)}"
@@ -373,7 +373,7 @@ def _render_status(info: dict) -> str:
     else:
         error = info.get("error", "Unknown error")
         return (
-            f'<div id="action-status">'
+            f'<div id="action-status" data-terminal="1">'
             f'<div class="alert alert-danger">'
             f'<i class="bi bi-exclamation-triangle"></i> '
             f"{escape(info['name'])} failed: {escape(str(error))}"

@@ -100,8 +100,17 @@ class BrowserManager:
         if self.settings.browser.proxy:
             kwargs["proxy"] = {"server": self.settings.browser.proxy}
 
-        self._camoufox_ctx = Camoufox(**kwargs)
-        self._browser = self._camoufox_ctx.__enter__()
+        ctx = Camoufox(**kwargs)
+        try:
+            self._browser = ctx.__enter__()
+        except Exception:
+            # __enter__ skips __exit__ on failure; stop the driver it started.
+            try:
+                ctx.__exit__(None, None, None)
+            except Exception:
+                pass  # keep the original launch error
+            raise
+        self._camoufox_ctx = ctx
         log.info("camoufox_started", headless=self.settings.browser.headless)
 
     def _start_playwright(self) -> None:

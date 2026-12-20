@@ -270,23 +270,59 @@ def test_apply_approved_claim_rolls_back_when_attempt_raises(db, monkeypatch):
     assert _owners(s)["j2"] == ""
 
 
-def test_claim_unowned_is_conditional(db):
+def test_claim_for_apply_requires_unchanged_approval(db):
     s, _, _ = db
     s.add_all(
         [
             _job(1, "", JobStatus.APPROVED),
             _job(2, "", JobStatus.MATCHED),  # approval undone
             _job(3, "bob", JobStatus.APPROVED),
+            _job(4, "alice", JobStatus.APPROVED),
         ]
     )
     s.commit()
-    ids = {j.external_id: j.id for j in s.query(Job)}
+    rows = {j.external_id: j for j in s.query(Job)}
     repo = JobRepository(s)
-    assert repo.claim_unowned(ids["j1"], "alice") is True
-    assert repo.claim_unowned(ids["j2"], "alice") is False
-    assert repo.claim_unowned(ids["j3"], "alice") is False
+    at = {k: (j.id, j.profile_name or "", j.updated_at) for k, j in rows.items()}
+    assert repo.claim_for_apply(at["j1"][0], "alice", "", at["j1"][2]) is True
+    assert repo.claim_for_apply(at["j2"][0], "alice", "", at["j2"][2]) is False
+    # owner changed since load (re-approved under bob): stale worker refused
+    assert repo.claim_for_apply(at["j3"][0], "alice", "", at["j3"][2]) is False
+    # already owned by the worker's profile: ok only while unchanged
+    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", at["j4"][2]) is True
     s.commit()
-    assert _owners(s) == {"j1": "alice", "j2": "", "j3": "bob"}
+    stale = at["j4"][2].replace(year=2001)
+    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", stale) is False
+    assert _owners(s) == {"j1": "alice", "j2": "", "j3": "bob", "j4": "alice"}
+
+
+def test_apply_approved_skips_job_changed_after_login(db, monkeypatch):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    s.add_all([_job(1, "alice", JobStatus.APPROVED), _job(2, "", JobStatus.APPROVED)])
+    s.commit()
+    calls = _patch_apply_env(monkeypatch)
+
+    class Driver:
+        def login(self, user, pw):
+            # While logging in, j1 is undone and j2 re-approved under bob.
+            other = get_session(settings)
+            try:
+                j1 = other.query(Job).filter_by(external_id="j1").one()
+                j1.status = JobStatus.MATCHED
+                j2 = other.query(Job).filter_by(external_id="j2").one()
+                j2.profile_name = "bob"
+                other.commit()
+            finally:
+                other.close()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
+    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    assert calls == [] and stats["skipped"] == 2 and stats["adopted"] == 0
+    assert _owners(s) == {"j1": "alice", "j2": "bob"}
 
 
 def test_migration_matches_untrimmed_legacy_display_name(db):
@@ -674,7 +710,7 @@ def test_undo_returns_ownership_with_the_status(tmp_path, monkeypatch):
     with app.test_client() as c:
         r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
         undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
-        assert undo["clear_owner"] == "bob"
+        assert undo["clear_owner"] and undo["clear_owner"] != "bob"
         form = {
             "status": undo["status"],
             "from": undo["from"],
@@ -754,3 +790,124 @@ def test_not_in_office_is_not_an_exclusion_and_outside_us_stays_remote():
     assert classify_remote("Outside South Africa", remote_board=True)[0] is True
     assert classify_remote("Boston (except downtown)", remote_board=True)[0] is False
     assert classify_remote("South Africa", remote_board=True)[0] is False
+
+
+def test_undo_never_releases_a_preexisting_owner(tmp_path, monkeypatch):
+    import json
+
+    app, settings, _ = _two_profile_env(tmp_path, monkeypatch)
+    s = get_session(settings)
+    s.add(_job(1, "bob", status=JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply")
+        undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
+        assert "clear_owner" not in undo  # the approval assigned nothing
+        form = {
+            "status": undo["status"],
+            "from": undo["from"],
+            "token": undo["token"],
+            "clear_owner": "bob",  # forged / unsigned
+        }
+        assert c.post(undo["url"], data=form).status_code == 200
+    s = get_session(settings)
+    try:
+        assert s.get(Job, jid).profile_name == "bob"
+    finally:
+        s.close()
+        reset_engine()
+
+
+def test_migration_symlinked_profile_keeps_its_own_id(db):
+    s, _, tmp_path = db
+    seen = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    other = tmp_path / "cli"
+    other.mkdir()
+    (other / "bob.yaml").symlink_to(seen / "alice.yaml")
+    s.add(_job(1, "Dev"))
+    s.commit()
+    out = migrate_profile_names(s, seen, apply=True, extra_dirs=[other])
+    assert out["mapped"] == {} and "Dev" in out["ambiguous"]
+    assert _owners(s) == {"j1": "Dev"}
+
+
+def test_migration_reserves_ids_from_extra_dirs(db):
+    s, _, tmp_path = db
+    seen = _profiles(tmp_path / "pr", alice="name: bob\n")
+    other = _profiles(tmp_path / "cli", bob="name: Bob\n")
+    s.add(_job(1, "bob"))  # already bob's id (external profile)
+    s.commit()
+    out = migrate_profile_names(s, seen, apply=True, extra_dirs=[other])
+    assert out["mapped"] == {} and "bob" in out["collisions"]
+    assert _owners(s) == {"j1": "bob"}
+
+
+def test_overview_selector_and_count_use_the_same_profile(tmp_path, monkeypatch):
+    app, settings, _ = _two_profile_env(tmp_path, monkeypatch)
+    s = get_session(settings)
+    s.add_all([_job(1, "alice", JobStatus.APPROVED)])
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        html = c.get("/overview").data.decode()
+        assert '<option value="alice.yaml" selected>' in html
+        assert "Start applying to 1 approved job now?" in html
+        assert c.get("/feed/approved-count?profile=bob.yaml").get_json() == {"count": 0}
+        assert c.get("/feed/approved-count?profile=alice.yaml").get_json() == {
+            "count": 1
+        }
+    reset_engine()
+
+
+def test_hyphen_guard_only_covers_workplace_phrases():
+    assert detect_regions_for("Remote (outside-US)") == []
+    assert detect_regions_for("Remote, not in-office, US only") == ["US"]
+
+
+def detect_regions_for(text):
+    from job_agent.utils.job_text import detect_regions
+
+    return detect_regions(text)
+
+
+def test_failed_run_status_marks_terminal_for_feed_refresh():
+    html = actions._render_status(
+        {
+            "task_id": "t",
+            "name": "Run Pipeline",
+            "status": "failed",
+            "error": "boom",
+        }
+    )
+    assert 'data-terminal="1"' in html
+    from pathlib import Path
+
+    js = (
+        Path(__file__).parents[2] / "src/job_agent/dashboard/static/js/app.js"
+    ).read_text()
+    assert "dataset.terminal" in js
+
+
+def test_camoufox_launch_failure_stops_the_driver(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from job_agent.browser import manager as mgr
+
+    ctx = MagicMock()
+    ctx.__enter__.side_effect = RuntimeError("launch failed")
+    monkeypatch.setattr(mgr, "Camoufox", lambda **k: ctx, raising=False)
+    import sys
+    import types
+
+    fake = types.ModuleType("camoufox.sync_api")
+    fake.Camoufox = lambda **k: ctx
+    monkeypatch.setitem(sys.modules, "camoufox", types.ModuleType("camoufox"))
+    monkeypatch.setitem(sys.modules, "camoufox.sync_api", fake)
+    bm = mgr.BrowserManager.__new__(mgr.BrowserManager)
+    bm.settings = MagicMock()
+    bm.settings.browser.proxy = ""
+    with pytest.raises(RuntimeError, match="launch failed"):
+        bm._start_camoufox()
+    ctx.__exit__.assert_called_once()

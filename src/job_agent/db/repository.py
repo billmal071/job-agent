@@ -95,20 +95,35 @@ class JobRepository:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
         return int(self.session.scalar(stmt) or 0)
 
-    def claim_unowned(self, job_id: int, profile_id: str) -> bool:
-        """Give a still-APPROVED, still-unowned job to ``profile_id`` (no commit).
+    def claim_for_apply(
+        self,
+        job_id: int,
+        profile_id: str,
+        expected_owner: str,
+        expected_updated_at: datetime,
+    ) -> bool:
+        """Atomically confirm a selected approval is still current (no commit).
 
-        Conditional on both, so a stale decision cannot overwrite an Undo, a
-        re-approval or another profile's claim.
+        True only if the row is still APPROVED, its owner is still
+        ``expected_owner`` and it is unchanged since it was loaded (every write
+        bumps ``updated_at``); the owner is then set to ``profile_id`` (a no-op
+        when it already is). An Undo, a re-approval under another profile or
+        another worker's claim makes this False, so a stale worker never
+        submits a job that was handed on.
         """
+        stmt = update(Job).where(
+            Job.id == job_id,
+            Job.status == JobStatus.APPROVED,
+            Job.updated_at == expected_updated_at,
+        )
+        if expected_owner:
+            stmt = stmt.where(Job.profile_name == expected_owner)
+        else:
+            stmt = stmt.where(or_(Job.profile_name == "", Job.profile_name.is_(None)))
         res = self.session.execute(
-            update(Job)
-            .where(
-                Job.id == job_id,
-                Job.status == JobStatus.APPROVED,
-                or_(Job.profile_name == "", Job.profile_name.is_(None)),
+            stmt.values(profile_name=profile_id).execution_options(
+                synchronize_session=False
             )
-            .values(profile_name=profile_id)
         )
         return bool(res.rowcount)
 
