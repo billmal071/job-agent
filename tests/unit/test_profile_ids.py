@@ -1094,3 +1094,32 @@ def test_deeply_nested_exclusions_stay_linear():
     start = time.perf_counter()
     assert strip_exclusions(text).endswith(", canada")
     assert time.perf_counter() - start < 1.0
+
+
+def test_fresh_selection_cannot_claim_a_job_another_worker_is_submitting(db):
+    from datetime import timedelta
+
+    from job_agent.db.models import Application, ApplicationStatus
+    from job_agent.db.repository import ApplicationRepository
+
+    s, _, _ = db
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    job = s.query(Job).one()
+    repo, apps = JobRepository(s), ApplicationRepository(s)
+    # Worker A claims (short transaction) and is mid-submit.
+    owner, at = job.profile_name, job.updated_at
+    assert pipeline._claim_for_submit(s, repo, apps, job, owner, at, "alice")
+    # Worker B selects afresh (sees A's committed version) and is refused.
+    s.expire_all()
+    job = s.query(Job).one()
+    assert repo.claim_for_apply(job.id, "alice", "alice", job.updated_at) is False
+    s.rollback()
+    # A crashed worker's lease expires: the job becomes claimable again.
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.PENDING
+    app.updated_at = app.updated_at - timedelta(hours=2)
+    s.commit()
+    s.expire_all()
+    job = s.query(Job).one()
+    assert repo.claim_for_apply(job.id, "alice", "alice", job.updated_at) is True

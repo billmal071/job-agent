@@ -440,7 +440,13 @@ def _failure_reason(exc: BaseException) -> str:
 
 
 def _claim_for_submit(
-    session, job_repo: JobRepository, job: Job, owner: str, loaded_at, profile_id: str
+    session,
+    job_repo: JobRepository,
+    app_repo: ApplicationRepository,
+    job: Job,
+    owner: str,
+    loaded_at,
+    profile_id: str,
 ):
     """Confirm and claim an approval in a short transaction of its own.
 
@@ -451,10 +457,23 @@ def _claim_for_submit(
     if not job_repo.claim_for_apply(job.id, profile_id, owner, loaded_at):
         session.rollback()
         return None
+    # In-flight marker, committed with the claim: another worker with a fresh
+    # selection is refused until this attempt finishes (or its lease expires).
+    app_repo.create_or_update(
+        job_id=job.id, status=ApplicationStatus.PENDING, error_message=""
+    )
     session.refresh(job)  # sees the claim inside this transaction
     claimed_at = job.updated_at
     session.commit()
     return claimed_at
+
+
+def _end_in_flight(session, app_repo: ApplicationRepository, job_id: int, error: str):
+    """Mark an abandoned PENDING attempt FAILED so the job is retryable."""
+    app = app_repo.get_by_job_id(job_id)
+    if app is not None and app.status == ApplicationStatus.PENDING:
+        app.status = ApplicationStatus.FAILED
+        app.error_message = error[:500]
 
 
 def _process_approved_queue(
@@ -525,7 +544,7 @@ def _process_approved_queue(
                         # under another profile during login invalidates it.
                         owner, loaded_at = loaded[job.id]
                         claimed_at = _claim_for_submit(
-                            session, job_repo, job, owner, loaded_at, owner
+                            session, job_repo, app_repo, job, owner, loaded_at, owner
                         )
                         if claimed_at is None:
                             log.info("approved_job_no_longer_current")
@@ -589,6 +608,7 @@ def _process_approved_queue(
                         )
                         session.rollback()
                         pending = ("failed", type(e).__name__)
+                        _end_in_flight(session, app_repo, job.id, str(e))
                         # Compare-and-set on the claimed version: a successor
                         # approval must never be failed by this old attempt.
                         if claimed_at is not None and (
@@ -1319,7 +1339,13 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                             # across the slow submit).
                             owner, loaded_at = loaded[job.id]
                             claimed_at = _claim_for_submit(
-                                session, job_repo, job, owner, loaded_at, pid or owner
+                                session,
+                                job_repo,
+                                app_repo,
+                                job,
+                                owner,
+                                loaded_at,
+                                pid or owner,
                             )
                             if claimed_at is None:
                                 log.info("approved_job_no_longer_current")
@@ -1392,6 +1418,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             pending = ("failed", type(e).__name__)
+                            _end_in_flight(session, app_repo, job.id, str(e))
                             # Compare-and-set on the claimed version, handing
                             # back an owner this attempt adopted; skipped when
                             # a successor approval has taken the row over.

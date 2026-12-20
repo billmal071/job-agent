@@ -24,6 +24,11 @@ from job_agent.db.models import (
 )
 
 
+# How long an in-flight (PENDING) application blocks another submission of the
+# same job before it is treated as abandoned (a crashed worker).
+SUBMIT_LEASE = timedelta(minutes=30)
+
+
 class JobRepository:
     def __init__(self, session: Session):
         self.session = session
@@ -111,10 +116,21 @@ class JobRepository:
         another worker's claim makes this False, so a stale worker never
         submits a job that was handed on.
         """
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - SUBMIT_LEASE
+        in_flight = (
+            select(Application.id)
+            .where(
+                Application.job_id == Job.id,
+                Application.status == ApplicationStatus.PENDING,
+                Application.updated_at >= cutoff,
+            )
+            .exists()
+        )
         stmt = update(Job).where(
             Job.id == job_id,
             Job.status == JobStatus.APPROVED,
             Job.updated_at == expected_updated_at,
+            ~in_flight,  # another worker is mid-submit on this job
         )
         if expected_owner:
             stmt = stmt.where(Job.profile_name == expected_owner)
