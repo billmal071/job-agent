@@ -608,12 +608,13 @@ def _process_approved_queue(
                         )
                         session.rollback()
                         pending = ("failed", type(e).__name__)
-                        _end_in_flight(session, app_repo, job.id, str(e))
                         # Compare-and-set on the claimed version: a successor
-                        # approval must never be failed by this old attempt.
+                        # approval must never be failed by this old attempt,
+                        # and only then is the in-flight marker ours to end.
                         if claimed_at is not None and (
                             job_repo.mark_apply_failed_if_current(job.id, claimed_at)
                         ):
+                            _end_in_flight(session, app_repo, job.id, str(e))
                             app_repo.create_or_update(
                                 job_id=job.id,
                                 resume_path="",
@@ -1418,15 +1419,16 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             pending = ("failed", type(e).__name__)
-                            _end_in_flight(session, app_repo, job.id, str(e))
                             # Compare-and-set on the claimed version, handing
                             # back an owner this attempt adopted; skipped when
-                            # a successor approval has taken the row over.
+                            # a successor approval has taken the row over (its
+                            # in-flight marker is then not ours to touch).
                             if claimed_at is not None and (
                                 job_repo.mark_apply_failed_if_current(
                                     job.id, claimed_at, release_owner=claimed
                                 )
                             ):
+                                _end_in_flight(session, app_repo, job.id, str(e))
                                 if claimed:
                                     stats["adopted"] -= 1
                                 stats["failed"] += 1

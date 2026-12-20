@@ -1123,3 +1123,58 @@ def test_fresh_selection_cannot_claim_a_job_another_worker_is_submitting(db):
     s.expire_all()
     job = s.query(Job).one()
     assert repo.claim_for_apply(job.id, "alice", "alice", job.updated_at) is True
+
+
+def test_empty_square_bracket_exclusion_is_exclusion_only():
+    from job_agent.utils.job_text import classify_remote
+
+    assert classify_remote("[Outside US]", remote_board=True)[0] is True
+    assert classify_remote("Boston [except downtown]", remote_board=True)[0] is False
+
+
+def test_nested_exclusion_cost_grows_linearly():
+    import time
+
+    from job_agent.utils.job_text import strip_exclusions
+
+    def run(n):
+        text = "(" * n + "a except x" + ")" * n + ", canada"
+        start = time.perf_counter()
+        out = strip_exclusions(text)
+        return time.perf_counter() - start, out
+
+    small, out = run(20000)
+    assert out.endswith(", canada")
+    big, _ = run(80000)
+    assert big < max(small, 0.01) * 12  # 4x input; quadratic would be ~16x+
+
+
+def test_failed_attempt_leaves_a_successors_in_flight_marker_alone(db, monkeypatch):
+    from job_agent.db.models import Application, ApplicationStatus
+
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    _patch_apply_env(monkeypatch)
+
+    def failing_apply(job, **kw):
+        # A successor worker re-claims the job (new version) with its own
+        # in-flight marker, then this (old) attempt raises.
+        other = get_session(settings)
+        try:
+            row = other.query(Job).one()
+            row.description = "re-claimed"  # bumps updated_at
+            app = other.query(Application).one()
+            app.status = ApplicationStatus.PENDING
+            app.error_message = "successor"
+            other.commit()
+        finally:
+            other.close()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline, "apply_to_job", failing_apply)
+    pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.PENDING and app.error_message == "successor"

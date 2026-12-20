@@ -100,30 +100,54 @@ _CLOSERS = frozenset(_OPEN_TO_CLOSE.values())
 _SEPARATORS = ",; \t\n\r\f\v"
 
 
-def _clean_group(open_ch: str, parts: list[tuple[bool, str]]) -> str:
-    """Clean one closed bracket group; ``parts`` are (is_child, text) pieces.
+# A cleaned group is a list of items (str or nested list); flattened once at
+# the end so deep nesting never re-copies the same text at every level.
+_Node = list
+
+
+def _clean_group(open_ch: str, parts: list[tuple[bool, object]]) -> _Node:
+    """Clean one closed bracket group; ``parts`` are (is_child, str | node).
 
     Children are already cleaned. Only a keyword in the group's own text (not
     inside a child) makes the group an exclusion; then just the text before it
     is kept, children included.
     """
-    masked = "".join("\0" if child else text for child, text in parts)
+    masked = "".join("\0" if child else text for child, text in parts)  # type: ignore[misc]
     kw = _EXCLUSION_RE.search(masked)
+    items: list[object] = [open_ch]
     if kw is None:
-        body = "".join(text for _, text in parts)
+        items.extend(item for _, item in parts)
     else:
-        kept: list[str] = []
+        kept: list[object] = []
         pos = 0  # position in ``masked``
-        for child, text in parts:
-            width = 1 if child else len(text)
+        for child, item in parts:
+            width = 1 if child else len(item)  # type: ignore[arg-type]
             if pos + width > kw.start():
                 if not child:
-                    kept.append(text[: kw.start() - pos])
+                    kept.append(item[: kw.start() - pos])  # type: ignore[index]
                 break
-            kept.append(text)
+            kept.append(item)
             pos += width
-        body = "".join(kept).rstrip(_SEPARATORS)
-    return open_ch + body + _OPEN_TO_CLOSE[open_ch]
+        if kept and isinstance(kept[-1], str):
+            kept[-1] = kept[-1].rstrip(_SEPARATORS)
+        items.extend(kept)
+    items.append(_OPEN_TO_CLOSE[open_ch])
+    return items
+
+
+def _flatten(root: list[object]) -> str:
+    out: list[str] = []
+    todo: list[object] = [iter(root)]
+    while todo:
+        for item in todo[-1]:  # type: ignore[union-attr]
+            if isinstance(item, str):
+                out.append(item)
+            else:
+                todo.append(iter(item))  # type: ignore[arg-type]
+                break
+        else:
+            todo.pop()
+    return "".join(out)
 
 
 def strip_exclusions(low: str) -> str:
@@ -135,8 +159,8 @@ def strip_exclusions(low: str) -> str:
     exclusion has an uncertain boundary, so everything from it on is dropped:
     "excluding Nigeria" -> "". One linear pass with a stack.
     """
-    # Each frame: [open char or "", pieces]; piece = (is_child, text).
-    stack: list[tuple[str, list[tuple[bool, str]]]] = [("", [])]
+    # Each frame: (open char or "", pieces); piece = (is_child, str | node).
+    stack: list[tuple[str, list[tuple[bool, object]]]] = [("", [])]
     buf: list[str] = []
 
     def flush() -> None:
@@ -160,7 +184,7 @@ def strip_exclusions(low: str) -> str:
         open_ch, parts = stack.pop()
         stack[-1][1].append((False, open_ch))
         stack[-1][1].extend(parts)
-    low = "".join(text for _, text in stack[0][1])
+    low = _flatten([item for _, item in stack[0][1]])
     excl = _EXCLUSION_RE.search(low)
     return low[: excl.start()] if excl else low
 
@@ -258,6 +282,8 @@ def classify_remote(
         # not a concrete place, so it still reads as region-only remote.
         return (
             _has_region_signal(cleaned)
-            or (not re.sub(r"[()\s,;]+", "", cleaned) and bool(regions_in_text(loc)))
+            or (
+                not re.sub(r"[()\[\]\s,;]+", "", cleaned) and bool(regions_in_text(loc))
+            )
         ), regions
     return False, regions
