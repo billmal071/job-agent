@@ -220,6 +220,7 @@ def test_apply_toast_offers_undo_and_undo_restores(env):
 
     toast = json.loads(resp.headers["HX-Trigger"])["toast"]
     token = toast["undo"].pop("token")
+    toast["undo"].pop("clear_owner", None)  # blank owner handed to the profile
     assert toast["undo"] == {
         "url": f"/feed/{queued}/undo",
         "status": "queued",
@@ -367,6 +368,7 @@ def test_apply_approved_rejection_keeps_polling_existing_task(env):
     c, _ = env
     with patch("job_agent.dashboard.routes.actions.task_runner") as runner:
         runner.run_exclusive.return_value = ("existing", False)
+        runner.get_status.return_value = None
         html = c.post("/actions/apply-approved").data.decode()
     assert "/actions/status/existing" in html and "every 2s" in html
 

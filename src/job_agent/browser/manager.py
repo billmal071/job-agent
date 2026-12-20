@@ -62,12 +62,12 @@ class BrowserManager:
             self._playwright.stop()
             self._playwright = None
             raise RuntimeError(
-                f"Cannot connect to Chrome at {cdp_url}. "
+                "Cannot connect to Chrome at the configured CDP endpoint. "
                 "Launch Chrome with remote debugging:\n"
                 "  google-chrome --remote-debugging-port=9222\n"
                 "Then retry the job-agent command."
             ) from e
-        log.info("cdp_connected", url=cdp_url)
+        log.info("cdp_connected")
 
     def _camoufox_cached(self) -> bool:
         """True if Camoufox is already downloaded.

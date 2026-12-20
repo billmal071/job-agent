@@ -214,7 +214,7 @@ def cmd_migrate_profile_names(
     alone and reported. Idempotent.
     """
     from job_agent.dashboard.routes.actions import profiles_dir as default_dir
-    from job_agent.db.profile_ids import migrate_profile_names
+    from job_agent.db.profile_ids import migrate_profile_names, recorded_profile_dirs
 
     settings = ctx.obj["settings"]
     if dry_run:
@@ -227,7 +227,11 @@ def cmd_migrate_profile_names(
     directory = Path(profiles_dir) if profiles_dir else default_dir()
     session = get_session(settings)
     try:
-        report = migrate_profile_names(session, directory, apply=not dry_run)
+        extra, missing = recorded_profile_dirs(session)
+        extra.append(default_dir())  # the dashboard's directory is also visible
+        report = migrate_profile_names(
+            session, directory, apply=not dry_run, extra_dirs=extra
+        )
     finally:
         session.close()
     verb = "Would map" if dry_run else "Mapped"
@@ -239,6 +243,12 @@ def cmd_migrate_profile_names(
         )
     for name, n in report["unknown"].items():
         click.echo(f"Unknown, left alone ({n} job(s)): {name!r}")
+    for path in missing:
+        click.echo(
+            f"Warning: a past run used {path!r}, which no longer exists; "
+            "legacy names of that profile cannot be verified, so review "
+            "the mapped names above"
+        )
     for value, (pid, others, n) in report["collisions"].items():
         click.echo(
             f"Collision, left alone ({n} job(s)): {value!r} is the id of {pid} "

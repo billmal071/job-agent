@@ -92,16 +92,41 @@ def api_platforms() -> list[Platform]:
     return [p for p in Platform if is_api_platform(p.value)]
 
 
-def approved_apply_count(session) -> int:
-    """Approved jobs the apply step can actually submit (API jobs are skipped)."""
-    return _count(
-        session,
+def selected_profile_id(settings, requested: str | None = None) -> str:
+    """Profile id for ``requested`` (a profile file name), else the default's.
+
+    An unknown or blank request falls back to the default profile; "" when the
+    dashboard has no profile at all.
+    """
+    requested = (requested or "").strip()
+    name = requested if requested and requested in _get_profiles() else ""
+    name = name or default_profile_name(settings)
+    return profile_id_from_path(name) if name else ""
+
+
+def approved_apply_count(session, profile_id: str = "") -> int:
+    """Approved jobs Apply Approved will actually submit.
+
+    API jobs are skipped, and with a profile only its own and unowned jobs
+    count: the worker never touches another profile's approvals, so neither
+    does the number shown on the button.
+    """
+    conds = [
         Job.status == JobStatus.APPROVED,
         Job.platform.not_in(api_platforms()),
-    )
+    ]
+    if profile_id:
+        conds.append(
+            or_(
+                Job.profile_name == profile_id,
+                Job.profile_name == "",
+                Job.profile_name.is_(None),
+            )
+        )
+    return _count(session, *conds)
 
 
-def queue_counts(session) -> dict[str, int]:
+def queue_counts(session, profile_id: str = "") -> dict[str, int]:
     """Single source of truth for the queue numbers shown everywhere.
 
     ``queued``: jobs in the Queue (queued + approved + auto-approved), which is
@@ -119,7 +144,7 @@ def queue_counts(session) -> dict[str, int]:
         "manual": _count(
             session, Job.status.in_(queued_statuses), Job.platform.in_(api)
         ),
-        "approved": approved_apply_count(session),
+        "approved": approved_apply_count(session, profile_id),
     }
 
 
@@ -434,7 +459,10 @@ def index():
             ctx["oob_chips"] = not after
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
-        ctx["approved_count"] = approved_apply_count(session)
+        settings = current_app.config["SETTINGS"]
+        ctx["approved_count"] = approved_apply_count(
+            session, selected_profile_id(settings)
+        )
         ctx["profiles"] = _get_profiles()
         ctx["profiles_dir"] = profiles_dir_display()
         ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
@@ -469,7 +497,10 @@ def approved_action():
     """Header 'Apply approved (N)' button; refreshed when stats change."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        count = approved_apply_count(session)
+        settings = current_app.config["SETTINGS"]
+        count = approved_apply_count(
+            session, selected_profile_id(settings, request.args.get("profile"))
+        )
         return render_template("feed/_apply_approved.html", approved_count=count)
     finally:
         session.close()
@@ -522,8 +553,9 @@ def _set_status(
                 f"No longer actionable ({job.status.value})",
                 "warning",
             )
+        extra: dict = {}
         if on_success is not None:
-            on_success(session, job)
+            extra = on_success(session, job) or {}
         # Capture this transition's own timestamp before committing, so a
         # later writer cannot leak its timestamp into the token.
         session.flush()
@@ -539,6 +571,7 @@ def _set_status(
                 # Binds Undo to this exact transition: any later write (an
                 # automatic refilter, a retried Undo) changes updated_at.
                 "token": token,
+                **extra,
             }
         return _toast(
             make_response("", 200),
@@ -579,18 +612,18 @@ def apply(job_id: int):
     # profile selected on the page (sent with the request) wins over the
     # default so Apply Approved, which submits the same selection, finds the
     # job under that profile.
-    selected = (request.form.get("profile") or "").strip()
-    if selected and selected in _get_profiles():
-        active = selected
-    else:
-        active = default_profile_name(current_app.config["SETTINGS"])
-    active_id = profile_id_from_path(active) if active else ""
+    active_id = selected_profile_id(
+        current_app.config["SETTINGS"], request.form.get("profile")
+    )
 
     def _assign_owner(session, job):
         # A blank owner (e.g. from the standalone `search`) would never be
         # picked up by a profile's run; give it the active profile's id.
         if active_id and not (job.profile_name or "").strip():
             job.profile_name = active_id
+            # Undo hands the ownership back along with the status.
+            return {"clear_owner": active_id}
+        return {}
 
     return _set_status(
         job_id,
@@ -712,6 +745,13 @@ def undo(job_id: int):
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        clear_owner = (request.form.get("clear_owner") or "").strip()
+        if clear_owner and previous != JobStatus.APPROVED:
+            # The approval being undone assigned this owner (blank before);
+            # without it the profile could silently skip the job later.
+            job = repo.get_by_id(job_id)
+            if job is not None and job.profile_name == clear_owner:
+                job.profile_name = ""
         if current == JobStatus.APPLIED:
             app_repo = ApplicationRepository(session)
             app = app_repo.get_by_job_id(job_id)

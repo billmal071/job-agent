@@ -492,14 +492,16 @@ def test_normal_run_still_refilters(db, monkeypatch):
         tmp_path / "pr", alice="name: A\nsearch:\n  country: United States\n"
     )
     _stale_jobs(s)
-    before = _snapshot(s)
     for n in ("AIClient", "JobMatcher", "ResumeTailor", "CoverLetterGenerator"):
         monkeypatch.setattr(pipeline, n, lambda *a, **k: object())
     monkeypatch.setattr(
         pipeline, "_open_browser", lambda *a, **k: (_ for _ in ()).throw(OSError("x"))
     )
     pipeline.run_pipeline(settings, str(profiles / "alice.yaml"), "linkedin")
-    assert _snapshot(s) != before
+    s.expire_all()
+    # Both seeded jobs are refiltered (separately from the title repair).
+    assert {j.status for j in s.query(Job)} == {JobStatus.SKIPPED}
+    assert s.query(Job).filter_by(external_id="j1").one().title == ("Backend Engineer")
 
 
 def test_cli_dry_runs_change_nothing(db, monkeypatch):
@@ -566,3 +568,163 @@ def test_login_failure_message_and_logs_never_leak_url_secrets():
             auth._login_linkedin("u", "p")
     assert "SECRET" not in str(exc.value) and "frag" not in str(exc.value)
     assert "SECRET" not in repr(logs)
+
+
+def test_claim_blank_owner_never_on_read_only_runs():
+    j = _job(1, "")
+    pipeline._claim_blank_owner(j, "alice", read_only=True)
+    assert j.profile_name == ""
+    pipeline._claim_blank_owner(j, "alice")
+    assert j.profile_name == "alice"
+
+
+def test_cdp_url_is_not_in_errors_or_logs(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from structlog.testing import capture_logs
+
+    from job_agent.browser import manager as mgr
+
+    secret = "http://operator:tok3n@chrome.internal:9222/devtools?key=SECRET"
+    pw = MagicMock()
+    pw.chromium.connect_over_cdp.side_effect = RuntimeError(secret)
+    monkeypatch.setattr(mgr, "sync_playwright", lambda: MagicMock(start=lambda: pw))
+    settings = MagicMock()
+    settings.browser.cdp_url = secret
+    bm = mgr.BrowserManager.__new__(mgr.BrowserManager)
+    bm.settings = settings
+    with capture_logs() as logs, pytest.raises(RuntimeError) as exc:
+        bm._start_cdp()
+    assert "chrome.internal" not in str(exc.value) and "SECRET" not in str(exc.value)
+    pw2 = MagicMock()
+    monkeypatch.setattr(mgr, "sync_playwright", lambda: MagicMock(start=lambda: pw2))
+    with capture_logs() as logs2:
+        bm._start_cdp()
+    assert "chrome.internal" not in repr(logs + logs2)
+
+
+def test_migration_name_shared_with_unseen_profile_is_ambiguous(db):
+    s, _, tmp_path = db
+    seen = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    other = _profiles(tmp_path / "cli", bob="name: Dev\n")  # outside scanned dir
+    s.add(_job(1, "Dev"))
+    s.commit()
+    # Without knowing about bob the name would map to alice; with it, ambiguous.
+    out = migrate_profile_names(s, seen, apply=True, extra_dirs=[other])
+    assert out["mapped"] == {} and "Dev" in out["ambiguous"]
+    assert _owners(s) == {"j1": "Dev"}
+
+
+def test_recorded_profile_dirs_finds_cli_profiles(db):
+    from job_agent.db.models import AgentRun
+    from job_agent.db.profile_ids import recorded_profile_dirs
+
+    s, _, tmp_path = db
+    other = _profiles(tmp_path / "cli", bob="name: Dev\n")
+    s.add_all(
+        [
+            AgentRun(profile_name=str(other / "bob.yaml")),
+            AgentRun(profile_name=str(tmp_path / "gone" / "x.yaml")),
+            AgentRun(profile_name="alice.yaml"),
+        ]
+    )
+    s.commit()
+    dirs, missing = recorded_profile_dirs(s)
+    assert dirs == [other.resolve()]
+    assert missing == [str(tmp_path / "gone" / "x.yaml")]
+
+
+def _two_profile_env(tmp_path, monkeypatch):
+    return _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"})
+
+
+def test_apply_count_is_scoped_to_the_selected_profile(tmp_path, monkeypatch):
+    app, settings, _ = _two_profile_env(tmp_path, monkeypatch)
+    s = get_session(settings)
+    s.add_all(
+        [
+            _job(1, "alice", JobStatus.APPROVED),
+            _job(2, "", JobStatus.APPROVED),
+            _job(3, "bob", JobStatus.APPROVED),
+            _job(4, "bob", JobStatus.APPROVED),
+        ]
+    )
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        # default profile is alice: own + unowned only
+        assert "Apply approved (2)" in c.get("/feed/approved-action").data.decode()
+        assert (
+            "Apply approved (3)"
+            in c.get("/feed/approved-action?profile=bob.yaml").data.decode()
+        )
+        assert "Apply approved (2)" in c.get("/").data.decode()
+    reset_engine()
+
+
+def test_undo_returns_ownership_with_the_status(tmp_path, monkeypatch):
+    import json
+
+    app, settings, _ = _two_profile_env(tmp_path, monkeypatch)
+    s = get_session(settings)
+    s.add(_job(1, "", status=JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
+        undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
+        assert undo["clear_owner"] == "bob"
+        form = {
+            "status": undo["status"],
+            "from": undo["from"],
+            "token": undo["token"],
+            "clear_owner": undo["clear_owner"],
+        }
+        assert c.post(undo["url"], data=form).status_code == 200
+    s = get_session(settings)
+    try:
+        j = s.get(Job, jid)
+        assert j.status == JobStatus.QUEUED and j.profile_name == ""
+    finally:
+        s.close()
+        reset_engine()
+
+
+def test_apply_approved_names_task_for_selected_profile_and_warns_on_other(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import patch
+
+    app, _, _ = _two_profile_env(tmp_path, monkeypatch)
+    with app.test_client() as c, patch.object(actions, "task_runner") as runner:
+        runner.run_exclusive.return_value = ("t1", True)
+        c.post("/actions/apply-approved", data={"profile": "bob.yaml"})
+        assert runner.run_exclusive.call_args.args[0] == "Apply Approved (bob)"
+        # Another profile's run holds the slot: no polling of its task.
+        runner.run_exclusive.return_value = ("t0", False)
+        runner.get_status.return_value = {"name": "Apply Approved (alice)"}
+        html = c.post(
+            "/actions/apply-approved", data={"profile": "bob.yaml"}
+        ).data.decode()
+        assert "nothing was started for bob" in html and "every 2s" not in html
+        # Same profile already running: keep polling it.
+        runner.get_status.return_value = {"name": "Apply Approved (bob)"}
+        html = c.post(
+            "/actions/apply-approved", data={"profile": "bob.yaml"}
+        ).data.decode()
+        assert "/actions/status/t0" in html
+    reset_engine()
+
+
+def test_run_exclusive_group_blocks_other_names():
+    import threading
+
+    from job_agent.dashboard.tasks import TaskRunner
+
+    runner = TaskRunner()
+    gate = threading.Event()
+    a, ok1 = runner.run_exclusive("X (a)", gate.wait, exclusive_group="g")
+    b, ok2 = runner.run_exclusive("X (b)", gate.wait, exclusive_group="g")
+    assert ok1 and not ok2 and a == b
+    gate.set()

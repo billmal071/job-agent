@@ -102,12 +102,27 @@ def apply_approved():
 
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
-    # Atomic check-and-register; if one is already running, keep polling it
-    # (rather than replacing the status element with a dead-end message).
-    task_id, _started = task_runner.run_exclusive(
-        "Apply Approved", _apply_approved, settings, profile_path
+    # Named after the selected profile so the status shown is that profile's.
+    # One Apply Approved at a time across profiles (they share the browser
+    # session and blank-owner jobs); the check-and-register is atomic.
+    label = Path(profile_path).stem
+    name = f"Apply Approved ({label})"
+    task_id, started = task_runner.run_exclusive(
+        name, _apply_approved, settings, profile_path, exclusive_group="apply-approved"
     )
-
+    if not started:
+        info = task_runner.get_status(task_id) or {}
+        running = info.get("name") if isinstance(info, dict) else None
+        if isinstance(running, str) and running != name:
+            # Another profile's run holds the slot: say so instead of showing
+            # its progress as if it were the selected profile's.
+            return (
+                '<div id="action-status"><div class="alert alert-warning">'
+                '<i class="bi bi-exclamation-triangle"></i> '
+                f"{escape(running)} is still running, so nothing was started for "
+                f"{escape(label)}. Try again when it finishes.</div></div>"
+            )
+        # Same profile already running: keep polling it.
     return _status_snippet(task_id)
 
 

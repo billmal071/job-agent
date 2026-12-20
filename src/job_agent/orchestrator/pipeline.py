@@ -938,7 +938,9 @@ def run_pipeline(
                             posting.description = job.description
                         if getattr(job, "dedupe_key", "") is None:
                             job.dedupe_key = _job_extras(posting)["dedupe_key"]
-                        _claim_blank_owner(job, profile_id)
+                        # Only a real run (which reviews the job) takes
+                        # ownership, never Search Only or a dry run.
+                        _claim_blank_owner(job, profile_id, read_only=read_only)
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
@@ -1175,9 +1177,17 @@ def run_pipeline(
         session.close()
 
 
-def _claim_blank_owner(job, profile_id: str) -> None:
-    """A retried job found unowned (e.g. from standalone search) joins this run."""
-    if profile_id and not (getattr(job, "profile_name", None) or "").strip():
+def _claim_blank_owner(job, profile_id: str, *, read_only: bool = False) -> None:
+    """A retried job found unowned (e.g. from standalone search) joins this run.
+
+    Never on a read-only run (Search Only, dry run): a standalone search must
+    not hand a profile lasting control of a job nobody approved.
+    """
+    if (
+        not read_only
+        and profile_id
+        and not (getattr(job, "profile_name", None) or "").strip()
+    ):
         job.profile_name = profile_id
 
 

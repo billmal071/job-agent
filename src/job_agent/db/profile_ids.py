@@ -9,6 +9,7 @@ ambiguous or unknown values are left alone and reported, never guessed.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
@@ -31,8 +32,36 @@ def _display_name(path: Path) -> str:
     return name if isinstance(name, str) and name.strip() else ""
 
 
+def recorded_profile_dirs(session) -> tuple[list[Path], list[str]]:
+    """Directories of profile files earlier runs used, plus unreadable paths.
+
+    ``agent_runs.profile_name`` records the profile path each run was started
+    with, which is how profiles outside the dashboard directory (CLI runs) can
+    be seen. Returns ``(existing_dirs, recorded_paths_that_no_longer_exist)``.
+    """
+    from job_agent.db.models import AgentRun
+
+    dirs: dict[Path, None] = {}
+    missing: list[str] = []
+    for (value,) in session.execute(
+        select(AgentRun.profile_name).where(AgentRun.profile_name != "").distinct()
+    ):
+        path = Path(value)
+        if len(path.parts) < 2:
+            continue  # a bare name carries no location
+        if path.exists():
+            dirs[path.parent.resolve()] = None
+        else:
+            missing.append(value)
+    return list(dirs), sorted(missing)
+
+
 def migrate_profile_names(
-    session, profiles_dir: str | Path, *, apply: bool = False
+    session,
+    profiles_dir: str | Path,
+    *,
+    apply: bool = False,
+    extra_dirs: Iterable[str | Path] = (),
 ) -> dict:
     """Map old display names to file-stem ids.
 
@@ -41,13 +70,29 @@ def migrate_profile_names(
     "rows_mapped": int}``. Idempotent: values that are
     already a profile id (or blank) are skipped.
     """
-    files = _profile_files(Path(profiles_dir))
+    primary = Path(profiles_dir)
+    files = _profile_files(primary)
     ids = {p.stem for p in files}
     by_name: dict[str, set[str]] = defaultdict(set)
     for p in files:
         name = _display_name(p)
         if name:
             by_name[name].add(p.stem)
+    # A display name is only trusted when it is unique across every profile
+    # location we can see, so files in other directories count against it
+    # (a clash makes it ambiguous, never a silent pick of the visible file).
+    seen = {p.resolve() for p in files}
+    for directory in extra_dirs:
+        d = Path(directory)
+        if not d.is_dir() or d.resolve() == primary.resolve():
+            continue
+        for p in _profile_files(d):
+            if p.resolve() in seen:
+                continue
+            seen.add(p.resolve())
+            name = _display_name(p)
+            if name:
+                by_name[name].add(f"{p.stem} ({d})")
 
     counts = session.execute(
         select(Job.profile_name, func.count())
