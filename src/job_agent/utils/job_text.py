@@ -92,7 +92,7 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
     }.items()
 }
 _EXCLUSION_RE = re.compile(
-    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b"
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in)\b(?!-)"
 )
 # A closed parenthesised clause (one nesting level). The alternatives are
 # disjoint, so matching is linear; the keyword is looked for inside the clause
@@ -219,5 +219,11 @@ def classify_remote(
             return True, regions
         # Region-only text counts as remote even with exclusions ("US (except
         # Alaska)"), but a concrete country ("Luxor, Egypt") does not.
-        return _has_region_signal(strip_exclusions(loc)), regions
+        cleaned = strip_exclusions(loc)
+        # An exclusion-only condition ("Outside US") describes eligibility,
+        # not a concrete place, so it still reads as region-only remote.
+        return (
+            _has_region_signal(cleaned)
+            or (not cleaned.strip() and _has_region_signal(loc))
+        ), regions
     return False, regions

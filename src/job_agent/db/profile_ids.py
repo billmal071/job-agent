@@ -73,11 +73,12 @@ def migrate_profile_names(
     primary = Path(profiles_dir)
     files = _profile_files(primary)
     ids = {p.stem for p in files}
-    by_name: dict[str, set[str]] = defaultdict(set)
+    # display name -> {(file stem, directory label)}; label "" = scanned dir.
+    by_name: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for p in files:
         name = _display_name(p)
         if name:
-            by_name[name].add(p.stem)
+            by_name[name].add((p.stem, ""))
     # A display name is only trusted when it is unique across every profile
     # location we can see, so files in other directories count against it
     # (a clash makes it ambiguous, never a silent pick of the visible file).
@@ -92,7 +93,7 @@ def migrate_profile_names(
             seen.add(p.resolve())
             name = _display_name(p)
             if name:
-                by_name[name].add(f"{p.stem} ({d})")
+                by_name[name].add((p.stem, str(d)))
 
     counts = session.execute(
         select(Job.profile_name, func.count())
@@ -112,13 +113,17 @@ def migrate_profile_names(
             # Already an id. But if it is also another profile's legacy display
             # name, rows owned by that profile are indistinguishable from rows
             # of this id: report, never guess.
-            others = sorted(by_name.get(value, set()) - {value})
+            others = sorted({stem for stem, _ in by_name.get(value, set())} - {value})
             if others:
                 report["collisions"][value] = (value, others, n)
             continue
         owners = by_name.get(value, set())
-        if len(owners) == 1:
-            (target,) = owners
+        if len(owners) == 1 and next(iter(owners))[1]:
+            # Only a profile outside the scanned directory claims this name:
+            # the owner id is real but unverified here, so leave rows alone.
+            report["unknown"][value] = n
+        elif len(owners) == 1:
+            ((target, _),) = owners
             report["mapped"][value] = (target, n)
             report["rows_mapped"] += n
             if apply:
@@ -128,7 +133,10 @@ def migrate_profile_names(
                     .values(profile_name=target)
                 )
         elif len(owners) > 1:
-            report["ambiguous"][value] = (sorted(owners), n)
+            report["ambiguous"][value] = (
+                sorted(f"{stem} ({d})" if d else stem for stem, d in owners),
+                n,
+            )
         else:
             report["unknown"][value] = n
     if apply:

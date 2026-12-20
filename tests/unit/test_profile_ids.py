@@ -726,5 +726,27 @@ def test_run_exclusive_group_blocks_other_names():
     gate = threading.Event()
     a, ok1 = runner.run_exclusive("X (a)", gate.wait, exclusive_group="g")
     b, ok2 = runner.run_exclusive("X (b)", gate.wait, exclusive_group="g")
-    assert ok1 and not ok2 and a == b
-    gate.set()
+    try:
+        assert ok1 and not ok2 and a == b
+    finally:
+        gate.set()
+
+
+def test_migration_external_only_name_is_left_alone_not_labelled(db):
+    s, _, tmp_path = db
+    seen = _profiles(tmp_path / "pr", carol="name: Carol\n")
+    other = _profiles(tmp_path / "cli", alice="name: Alice\n")
+    s.add(_job(1, "Alice"))
+    s.commit()
+    out = migrate_profile_names(s, seen, apply=True, extra_dirs=[other])
+    assert out["mapped"] == {} and out["unknown"] == {"Alice": 1}
+    assert _owners(s) == {"j1": "Alice"}  # never "alice (/dir)"
+
+
+def test_not_in_office_is_not_an_exclusion_and_outside_us_stays_remote():
+    from job_agent.utils.job_text import classify_remote
+
+    assert classify_remote("Remote, not in-office, US only")[1] == ["US"]
+    assert classify_remote("Europe, not in US")[1] == ["Europe"]
+    assert classify_remote("Outside US", remote_board=True)[0] is True
+    assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
