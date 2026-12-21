@@ -183,7 +183,7 @@ def apply_to_job(
                 error=str(e),
             )
 
-        if not apply_state.heartbeat(session, attempt):
+        if not apply_state.heartbeat(session, attempt, lease=apply_state.SUBMIT_LEASE):
             log.info("apply_attempt_superseded", job_id=attempt.job_id)
             resolved = True
             return SUPERSEDED

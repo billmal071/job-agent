@@ -39,6 +39,9 @@ from job_agent.db.models import (
 )
 
 LEASE = timedelta(minutes=30)
+# Held from the last pre-submit check: once the click may have happened the
+# outcome is unknown until recorded, so the job stays unclaimable much longer.
+SUBMIT_LEASE = timedelta(hours=6)
 CLAIMABLE = frozenset({JobStatus.APPROVED})
 
 

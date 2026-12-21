@@ -67,7 +67,8 @@ retried"); it carries no lease.
 2. Log in to the platform.
 3. For each job: `claim`; if it fails the approval changed, skip it.
 4. Open the posting, tailor documents (no transaction held).
-5. `heartbeat` immediately before the submit; if superseded, stop.
+5. `heartbeat` immediately before the submit, extending the lease to six hours
+   (`SUBMIT_LEASE`); if superseded, stop.
 6. Submit, then `finish`.
 
 Dry runs and Search Only never claim, write an owner, or write applications.
@@ -96,6 +97,7 @@ reviewer's decision, and that the check happens as late as it reasonably can.
 
 If the submit succeeded but the database stays unwritable for every retry of
 `finish` (a few seconds of backoff), nothing can be recorded. The run logs
-`apply_outcome_not_recorded` with the job id, and the job stays approved until
-the lease lapses, after which it could be claimed again. Check that job on the
-platform before running Apply Approved again.
+`apply_outcome_not_recorded` with the job id, and the job stays approved. The
+lease taken at the pre-submit check lasts six hours, so it is not claimable
+again for that long; check the job on the platform before running Apply
+Approved after that.

@@ -640,3 +640,14 @@ def test_a_successful_submit_is_not_recorded_as_failed_when_persisting_fails(
     assert calls == ["j1"]
     s.expire_all()
     assert s.query(Job).one().status == JobStatus.APPLIED
+
+
+def test_after_the_submit_check_the_job_is_not_reclaimable_for_hours(db):
+    s, _, _ = db
+    (j,) = _approved(s)
+    at = _claim(s, j)
+    assert apply_state.heartbeat(s, at, lease=apply_state.SUBMIT_LEASE)
+    soon = apply_state._now() + timedelta(hours=2)
+    assert _claim(s, j, "alice", now=soon) is None  # outcome still unknown
+    much_later = apply_state._now() + timedelta(hours=7)
+    assert _claim(s, j, "alice", now=much_later) is not None
