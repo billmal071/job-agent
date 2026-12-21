@@ -1,0 +1,577 @@
+"""Apply-attempt state machine (db/apply_state.py) and its callers."""
+
+from __future__ import annotations
+
+import random
+from datetime import timedelta
+
+import pytest
+
+from job_agent.config import Settings
+from job_agent.db import apply_state
+from job_agent.db.models import (
+    Application,
+    ApplicationStatus,
+    Job,
+    JobStatus,
+)
+from job_agent.db.repository import JobRepository
+from job_agent.db.session import (
+    get_session,
+    init_db,
+    reset_engine,
+    schema_needs_migration,
+)
+from job_agent.orchestrator import pipeline
+from tests.unit.test_profile_ids import (
+    _dash_env,
+    _job,
+    _patch_apply_env,
+    _profiles,
+)
+
+A = JobStatus.APPROVED
+
+
+@pytest.fixture
+def db(tmp_path):
+    reset_engine()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 'a.db'}",
+        flask_secret_key="t",
+    )
+    init_db(settings)
+    s = get_session(settings)
+    yield s, settings, tmp_path
+    s.close()
+    reset_engine()
+
+
+def _approved(s, owner="", n=1):
+    s.add_all([_job(i, owner, A) for i in range(1, n + 1)])
+    s.commit()
+    return s.query(Job).order_by(Job.id).all()
+
+
+def _claim(s, job, profile="alice", **kw):
+    s.refresh(job)
+    return apply_state.claim(
+        s,
+        job.id,
+        expected_owner=apply_state.effective_owner(job, kw.get("now")),
+        profile_id=profile,
+        **kw,
+    )
+
+
+def _row(settings, job_id):
+    other = get_session(settings)
+    try:
+        j = other.get(Job, job_id)
+        return {
+            "status": j.status,
+            "owner": j.profile_name,
+            "attempt": j.apply_attempt_id,
+            "adopted": bool(j.apply_attempt_adopted),
+        }
+    finally:
+        other.close()
+
+
+# ---- operations ------------------------------------------------------------
+
+
+def test_claim_is_conditional_and_adopts_blank_owner(db):
+    s, settings, _ = db
+    j1, j2, j3 = _approved(s, "", 3)
+    j2.status = JobStatus.MATCHED
+    j3.profile_name = "bob"
+    s.commit()
+    # an owner other than the one selected is refused (never a takeover)
+    assert apply_state.claim(s, j1.id, expected_owner="bob", profile_id="alice") is None
+    at = _claim(s, j1)
+    assert at and at.adopted
+    assert _row(settings, j1.id)["owner"] == "alice"
+    assert _claim(s, j2) is None  # not approved
+    # j3 is owned by bob: a worker that expects it blank is refused
+    assert (
+        apply_state.claim(
+            s,
+            j3.id,
+            expected_owner="",
+            profile_id="alice",
+        )
+        is None
+    )
+
+
+def test_one_live_attempt_and_lapsed_attempt_is_replaced(db):
+    s, settings, _ = db
+    (j,) = _approved(s)
+    a1 = _claim(s, j)
+    assert a1 is not None
+    assert _claim(s, j) is None  # live attempt blocks a second claim
+    later = apply_state._now() + timedelta(hours=1)
+    # lease lapsed: a fresh selection may replace it, with a fresh lease
+    a2 = _claim(s, j, "bob", now=later)
+    assert a2 and a2.attempt_id != a1.attempt_id
+    assert a2.adopted  # the lapsed adopting attempt counted as blank
+    assert _row(settings, j.id)["owner"] == "bob"
+    # the replaced attempt can neither extend nor record anything
+    assert apply_state.heartbeat(s, a1) is False
+    assert apply_state.finish(s, a1, success=True) is False
+    assert _row(settings, j.id)["status"] == A
+    assert s.query(Application).count() == 0
+
+
+def test_claim_keeps_updated_at_so_undo_token_stays_valid(db):
+    s, _, _ = db
+    (j,) = _approved(s)
+    before = j.updated_at
+    assert _claim(s, j)
+    s.refresh(j)
+    assert j.updated_at == before
+
+
+def test_finish_records_outcome_atomically_and_only_for_current_attempt(db):
+    s, settings, _ = db
+    j1, j2 = _approved(s, "", 2)
+    a = _claim(s, j1)
+    assert apply_state.finish(s, a, success=True, resume_path="r.pdf") is True
+    row = _row(settings, j1.id)
+    assert row["status"] == JobStatus.APPLIED and row["attempt"] is None
+    assert row["owner"] == "alice"  # success keeps the adopted owner
+    app = s.query(Application).filter_by(job_id=j1.id).one()
+    assert app.status == ApplicationStatus.SUBMITTED and app.resume_path == "r.pdf"
+    # failure hands an adopted owner back
+    b = _claim(s, j2)
+    assert apply_state.finish(s, b, success=False, error="no") is True
+    row = _row(settings, j2.id)
+    assert row["status"] == JobStatus.APPLY_FAILED and row["owner"] == ""
+    assert s.query(Application).filter_by(job_id=j2.id).one().error_message == "no"
+
+
+def test_release_returns_job_to_the_shared_queue(db):
+    s, settings, _ = db
+    (j,) = _approved(s)
+    a = _claim(s, j)
+    assert apply_state.release(s, a) is True
+    row = _row(settings, j.id)
+    assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
+    assert apply_state.release(s, a) is False  # already gone
+
+
+def test_release_expired_restores_an_adopted_owner(db):
+    s, settings, _ = db
+    (j,) = _approved(s)
+    assert _claim(s, j)
+    far = apply_state._now() + timedelta(hours=2)
+    assert apply_state.release_expired(s, now=far) == 1
+    assert _row(settings, j.id)["owner"] == ""
+
+
+def test_reviewer_status_changes_clear_the_attempt_atomically(db):
+    s, settings, _ = db
+    j1, j2 = _approved(s, "", 2)
+    a1, a2 = _claim(s, j1), _claim(s, j2)
+    repo = JobRepository(s)
+    # Core compare-and-set (feed Skip / Undo)
+    assert repo.transition_status(j1.id, JobStatus.SKIPPED, frozenset({A})) is True
+    s.commit()
+    row = _row(settings, j1.id)
+    assert row["status"] == JobStatus.SKIPPED and row["attempt"] is None
+    assert row["owner"] == ""  # adopted owner handed back
+    # ORM assignment (queue reject, bots, retry)
+    repo.update_status(j2.id, JobStatus.REJECTED)
+    s.commit()
+    row = _row(settings, j2.id)
+    assert row["attempt"] is None and row["owner"] == ""
+    assert apply_state.finish(s, a1, success=True) is False
+    assert apply_state.finish(s, a2, success=True) is False
+    assert _row(settings, j1.id)["status"] == JobStatus.SKIPPED
+
+
+def test_unrelated_edit_does_not_supersede_an_attempt(db):
+    s, _, _ = db
+    (j,) = _approved(s)
+    a = _claim(s, j)
+    JobRepository(s).toggle_bookmark(j.id)  # bumps updated_at
+    s.commit()
+    assert apply_state.heartbeat(s, a) is True
+    assert apply_state.finish(s, a, success=False, error="x") is True
+
+
+def test_migration_adds_attempt_columns_to_an_old_database(tmp_path):
+    import sqlalchemy
+
+    reset_engine()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 'old.db'}",
+        flask_secret_key="t",
+    )
+    init_db(settings)
+    engine = sqlalchemy.create_engine(settings.database_url)
+    with engine.begin() as conn:
+        for col in (
+            "apply_attempt_id",
+            "apply_attempt_expires_at",
+            "apply_attempt_adopted",
+        ):
+            conn.execute(sqlalchemy.text(f"ALTER TABLE jobs DROP COLUMN {col}"))
+    engine.dispose()
+    reset_engine()
+    assert schema_needs_migration(settings) is True
+    init_db(settings)
+    assert schema_needs_migration(settings) is False
+    init_db(settings)  # idempotent
+    reset_engine()
+
+
+# ---- per-finding regressions through the real pipeline ---------------------
+
+
+def _setup_run(db, monkeypatch, **env):
+    s, settings, tmp_path = db
+    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
+    calls = _patch_apply_env(monkeypatch, **env)
+    return s, settings, str(profiles / "alice.yaml"), calls
+
+
+def _reviewer(settings, fn):
+    other = get_session(settings)
+    try:
+        fn(other, JobRepository(other))
+        other.commit()
+    finally:
+        other.close()
+
+
+def test_skip_during_the_attempt_aborts_the_submit_and_is_never_overwritten(
+    db, monkeypatch
+):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_open=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == []  # the pre-submit check aborted it
+    row = _row(settings, s.query(Job).one().id)
+    assert row["status"] == JobStatus.SKIPPED and row["attempt"] is None
+    assert s.query(Application).count() == 0
+    assert stats["skipped"] == 1
+
+
+def test_result_is_not_written_over_a_reviewer_decision_made_during_submit(
+    db, monkeypatch
+):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.update_status(o.query(Job).one().id, JobStatus.MATCHED),
+        ),
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    assert calls == ["j1"]  # the click was already in progress (inherent window)
+    row = _row(settings, s.query(Job).one().id)
+    assert row["status"] == JobStatus.MATCHED  # not APPLIED
+    assert s.query(Application).count() == 0
+
+
+def test_undo_and_reapprove_under_another_profile_supersedes_the_old_worker(
+    db, monkeypatch
+):
+    def reapprove(o, r):
+        job = o.query(Job).one()
+        r.update_status(job.id, JobStatus.MATCHED)
+        job.profile_name = "bob"
+        job.status = A
+
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_open=lambda posting: _reviewer(settings, reapprove),
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    assert calls == []
+    row = _row(settings, s.query(Job).one().id)
+    assert row["status"] == A and row["owner"] == "bob" and row["attempt"] is None
+
+
+def test_dry_run_normal_queue_never_writes(db, monkeypatch):
+    from unittest.mock import MagicMock
+
+    s, settings, _, calls = _setup_run(db, monkeypatch)
+    settings.agent.dry_run = True
+    _approved(s, "alice")
+    jobs = s.query(Job).all()
+    before = _row(settings, jobs[0].id)
+    stats = {"applied": 0, "failed": 0, "skipped": 0}
+    pipeline._process_approved_queue(
+        approved_jobs=jobs,
+        settings=settings,
+        session=s,
+        app_repo=MagicMock(),
+        ai_client=object(),
+        resume_tailor=object(),
+        cover_letter_gen=object(),
+        candidate_summary="",
+        profile={},
+        stats=stats,
+    )
+    assert stats["applied"] == 1 and calls == []
+    assert _row(settings, jobs[0].id) == before
+    assert s.query(Application).count() == 0
+
+
+def test_normal_queue_uses_the_same_claim_and_is_superseded_during_login(
+    db, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    s, settings, _, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice")
+    jobs = s.query(Job).all()
+
+    def reapprove(o, r):
+        job = o.query(Job).one()
+        r.update_status(job.id, JobStatus.MATCHED)
+        job.profile_name = "bob"
+        job.status = A
+
+    monkeypatch.undo()
+    _patch_apply_env(monkeypatch, on_login=lambda: _reviewer(settings, reapprove))
+    stats = {"applied": 0, "failed": 0, "skipped": 0}
+    pipeline._process_approved_queue(
+        approved_jobs=jobs,
+        settings=settings,
+        session=s,
+        app_repo=MagicMock(),
+        ai_client=object(),
+        resume_tailor=object(),
+        cover_letter_gen=object(),
+        candidate_summary="",
+        profile={},
+        stats=stats,
+    )
+    assert stats["skipped"] == 1 and stats["applied"] == 0
+    assert _row(settings, jobs[0].id)["owner"] == "bob"
+
+
+def test_failure_with_an_unrelated_edit_is_still_recorded(db, monkeypatch):
+    s, settings, path, _ = _setup_run(
+        db,
+        monkeypatch,
+        apply_error=RuntimeError("boom"),
+        on_apply=lambda posting: _reviewer(
+            settings, lambda o, r: r.toggle_bookmark(o.query(Job).one().id)
+        ),
+    )
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["failed"] == 1
+    s.expire_all()
+    job = s.query(Job).one()
+    assert job.status == JobStatus.APPLY_FAILED and job.apply_attempt_id is None
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.FAILED and "boom" in app.error_message
+
+
+def test_interrupt_before_submit_releases_an_adopted_owner(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_open=interrupt)
+    _approved(s, "")
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    row = _row(settings, s.query(Job).one().id)
+    assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
+    assert calls == []
+
+
+def test_crashed_worker_owner_is_freed_for_another_profile(db, monkeypatch):
+    s, settings, tmp_path = db
+    (j,) = _approved(s)
+    assert _claim(s, j, "alice")  # worker "crashes": never finishes
+    far = apply_state._now() + timedelta(hours=1)
+    repo = JobRepository(s)
+    # a different profile's selection sees the job as blank once the lease lapses
+    from sqlalchemy import select
+
+    visible = s.scalars(
+        select(Job).where(Job.status == A, apply_state.claimable_by("bob", far))
+    ).all()
+    assert [x.id for x in visible] == [j.id]
+    at = _claim(s, j, "bob", now=far)
+    assert at and _row(settings, j.id)["owner"] == "bob"
+    assert repo  # silence unused
+
+
+def test_retry_is_immediately_claimable(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLY_FAILED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(Application(job_id=job.id, status=ApplicationStatus.FAILED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+    s.expire_all()
+    job = s.query(Job).one()
+    at = _claim(s, job, "alice")
+    assert at is not None
+    s.close()
+    reset_engine()
+
+
+# ---- the claim is not a held transaction ------------------------------------
+
+
+def test_no_write_transaction_is_open_during_the_slow_steps(db, monkeypatch):
+    seen = {}
+
+    def other_writer(posting=None):
+        # A second connection must be able to write while the worker is busy.
+        other = get_session(settings)
+        try:
+            JobRepository(other).toggle_bookmark(other.query(Job).one().id)
+            other.commit()
+            seen["wrote"] = True
+        finally:
+            other.close()
+
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_login=other_writer,
+        on_open=other_writer,
+        on_apply=other_writer,
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    assert seen.get("wrote") and calls == ["j1"]
+
+
+# ---- sequence / invariant test ----------------------------------------------
+
+
+def test_random_interleavings_keep_the_invariants(db):
+    from sqlalchemy import text
+
+    s, settings, _ = db
+    s.execute(text("PRAGMA synchronous=OFF"))  # speed only; the logic is unchanged
+    s.commit()
+    repo = JobRepository(s)
+    rng = random.Random(7)
+    claimable = {A, JobStatus.AUTO_APPROVED}
+
+    def snapshot(job_id):
+        s.expire_all()
+        j = s.get(Job, job_id)
+        app = s.query(Application).filter_by(job_id=job_id).first()
+        return (
+            j.status,
+            j.profile_name,
+            j.apply_attempt_id,
+            j.apply_attempt_adopted,
+            None if app is None else (app.status, app.error_message),
+        )
+
+    for seq in range(150):
+        s.query(Application).delete()
+        s.query(Job).delete()
+        s.commit()
+        s.add(_job(1, "", A))
+        s.commit()
+        job_id = s.query(Job).one().id
+        clock = apply_state._now()
+        attempts: list[apply_state.Attempt] = []
+        for _ in range(25):
+            action = rng.choice(
+                [
+                    "claim_a", "claim_b", "heartbeat", "finish_ok", "finish_fail",
+                    "release", "skip", "undo_reapprove", "retry", "lapse", "bookmark",
+                ]
+            )  # fmt: skip
+            before = snapshot(job_id)
+            s.expire_all()
+            job = s.get(Job, job_id)
+            current_id = job.apply_attempt_id
+            att = rng.choice(attempts) if attempts else None
+            if action in ("claim_a", "claim_b"):
+                at = apply_state.claim(
+                    s,
+                    job_id,
+                    expected_owner=apply_state.effective_owner(job, clock),
+                    profile_id="alice" if action == "claim_a" else "bob",
+                    now=clock,
+                )
+                if at:
+                    live_before = (
+                        current_id is not None
+                        and job.apply_attempt_expires_at is not None
+                        and job.apply_attempt_expires_at > clock
+                    )
+                    assert not live_before, "two live attempts"
+                    attempts.append(at)
+            elif action == "heartbeat" and att:
+                ok = apply_state.heartbeat(s, att, now=clock)
+                assert ok == (att.attempt_id == current_id)
+            elif action in ("finish_ok", "finish_fail") and att:
+                ok = apply_state.finish(s, att, success=action == "finish_ok")
+                assert ok == (att.attempt_id == current_id and job.status in claimable)
+                if not ok:
+                    assert snapshot(job_id) == before, "superseded attempt wrote"
+            elif action == "release" and att:
+                ok = apply_state.release(s, att)
+                assert ok == (att.attempt_id == current_id)
+            elif action == "skip":
+                repo.transition_status(job_id, JobStatus.SKIPPED, frozenset(claimable))
+                s.commit()
+            elif action == "undo_reapprove":
+                j = s.get(Job, job_id)
+                if j.status in (
+                    JobStatus.SKIPPED,
+                    JobStatus.MATCHED,
+                    JobStatus.APPLIED,
+                    JobStatus.APPLY_FAILED,
+                ):
+                    j.profile_name = rng.choice(["", "alice", "bob"])
+                    j.status = A
+                    s.commit()
+            elif action == "retry":
+                j = s.get(Job, job_id)
+                if j.status == JobStatus.APPLY_FAILED:
+                    j.status = A
+                    s.commit()
+            elif action == "lapse":
+                clock = clock + timedelta(hours=1)
+            elif action == "bookmark":
+                repo.toggle_bookmark(job_id)
+                s.commit()
+
+            # invariants after every step
+            status, owner, attempt_id, adopted, _app = snapshot(job_id)
+            if attempt_id is not None:
+                assert status in claimable, "attempt outlived the approval"
+            if before[0] == JobStatus.SKIPPED and action in (
+                "heartbeat", "finish_ok", "finish_fail", "release", "claim_a", "claim_b",
+            ):  # fmt: skip
+                assert status == JobStatus.SKIPPED, "reviewer decision overwritten"
+            if attempt_id is None:
+                assert not adopted

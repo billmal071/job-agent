@@ -285,6 +285,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
             status=JobStatus.DISCOVERED,
             match_result=None,
             match_attempts=0,
+            updated_at=None,
         )
 
     postings = [
@@ -345,9 +346,14 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
     else:
 
         def _apply(**k):
-            return apply_result
+            return "applied" if apply_result else "failed"
 
     monkeypatch.setattr(pipeline, "apply_to_job", _apply)
+    monkeypatch.setattr(
+        pipeline,
+        "_begin_attempt",
+        lambda *a, **k: pipeline.apply_state.Attempt(0, "a", False),
+    )
 
     sent = MagicMock()
     with patch("job_agent.notifications.notify_all", sent):

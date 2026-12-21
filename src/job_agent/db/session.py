@@ -62,6 +62,9 @@ _MIGRATIONS = [
     ("jobs", "skip_reason", "VARCHAR(255) DEFAULT ''"),
     ("jobs", "dedupe_key", "VARCHAR(600)"),
     ("match_results", "content_hash", "VARCHAR(64)"),
+    ("jobs", "apply_attempt_id", "VARCHAR(32)"),
+    ("jobs", "apply_attempt_expires_at", "DATETIME"),
+    ("jobs", "apply_attempt_adopted", "BOOLEAN DEFAULT 0"),
 ]
 
 

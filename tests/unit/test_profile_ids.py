@@ -162,9 +162,23 @@ def test_approve_keeps_existing_owner(tmp_path, monkeypatch):
         reset_engine()
 
 
-def _patch_apply_env(monkeypatch, *, login_error=None, apply_error=None, creds=True):
-    """Fake the browser/driver/apply layers of apply_approved; return a call log."""
+def _patch_apply_env(
+    monkeypatch,
+    *,
+    login_error=None,
+    apply_error=None,
+    creds=True,
+    on_login=None,
+    on_apply=None,
+    on_open=None,
+    submitted=True,
+):
+    """Fake browser, driver, AI and credentials; the real apply_to_job runs.
+
+    Returns the list of external ids the driver actually submitted.
+    """
     import contextlib
+    from types import SimpleNamespace
 
     calls = []
 
@@ -174,8 +188,23 @@ def _patch_apply_env(monkeypatch, *, login_error=None, apply_error=None, creds=T
 
     class Driver:
         def login(self, user, pw):
+            if on_login:
+                on_login()
             if login_error:
                 raise login_error
+
+        def is_job_open(self, posting):
+            if on_open:
+                on_open(posting)
+            return True
+
+        def apply(self, posting, resume_path, cover_letter_path=""):
+            calls.append(posting.external_id)
+            if on_apply:
+                on_apply(posting)
+            if apply_error:
+                raise apply_error
+            return submitted
 
         def close(self):
             pass
@@ -184,18 +213,23 @@ def _patch_apply_env(monkeypatch, *, login_error=None, apply_error=None, creds=T
     def fake_browser(plat, settings):
         yield object()
 
-    def fake_apply(job, **kw):
-        calls.append(job.external_id)
-        if apply_error:
-            raise apply_error
-        return True
-
     monkeypatch.setattr(pipeline, "AIClient", lambda *a, **k: object())
-    monkeypatch.setattr(pipeline, "ResumeTailor", lambda *a, **k: object())
-    monkeypatch.setattr(pipeline, "CoverLetterGenerator", lambda *a, **k: object())
+    monkeypatch.setattr(
+        pipeline,
+        "ResumeTailor",
+        lambda *a, **k: SimpleNamespace(
+            tailor_and_save=lambda posting, skills: "r.pdf"
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "CoverLetterGenerator",
+        lambda *a, **k: SimpleNamespace(
+            generate_and_save=lambda posting, summary, skills: "c.pdf"
+        ),
+    )
     monkeypatch.setattr(pipeline, "_open_browser", fake_browser)
     monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
-    monkeypatch.setattr(pipeline, "apply_to_job", fake_apply)
     monkeypatch.setattr(pipeline, "decrypt", lambda x: "pw")
     monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
     monkeypatch.setattr(
@@ -268,64 +302,6 @@ def test_apply_approved_claim_rolls_back_when_attempt_raises(db, monkeypatch):
     stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
     assert stats["adopted"] == 0 and stats["failed"] == 2
     assert _owners(s)["j2"] == ""
-
-
-def test_claim_for_apply_requires_unchanged_approval(db):
-    s, _, _ = db
-    s.add_all(
-        [
-            _job(1, "", JobStatus.APPROVED),
-            _job(2, "", JobStatus.MATCHED),  # approval undone
-            _job(3, "bob", JobStatus.APPROVED),
-            _job(4, "alice", JobStatus.APPROVED),
-        ]
-    )
-    s.commit()
-    rows = {j.external_id: j for j in s.query(Job)}
-    repo = JobRepository(s)
-    at = {k: (j.id, j.profile_name or "", j.updated_at) for k, j in rows.items()}
-    assert repo.claim_for_apply(at["j1"][0], "alice", "", at["j1"][2]) is True
-    assert repo.claim_for_apply(at["j2"][0], "alice", "", at["j2"][2]) is False
-    # owner changed since load (re-approved under bob): stale worker refused
-    assert repo.claim_for_apply(at["j3"][0], "alice", "", at["j3"][2]) is False
-    # already owned by the worker's profile: ok only while unchanged
-    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", at["j4"][2]) is True
-    s.commit()
-    # a second claim from the same captured timestamp is rejected: even a
-    # same-owner claim advances updated_at
-    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", at["j4"][2]) is False
-    stale = at["j4"][2].replace(year=2001)
-    assert repo.claim_for_apply(at["j4"][0], "alice", "alice", stale) is False
-    assert _owners(s) == {"j1": "alice", "j2": "", "j3": "bob", "j4": "alice"}
-
-
-def test_apply_approved_skips_job_changed_after_login(db, monkeypatch):
-    s, settings, tmp_path = db
-    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
-    s.add_all([_job(1, "alice", JobStatus.APPROVED), _job(2, "", JobStatus.APPROVED)])
-    s.commit()
-    calls = _patch_apply_env(monkeypatch)
-
-    class Driver:
-        def login(self, user, pw):
-            # While logging in, j1 is undone and j2 re-approved under bob.
-            other = get_session(settings)
-            try:
-                j1 = other.query(Job).filter_by(external_id="j1").one()
-                j1.status = JobStatus.MATCHED
-                j2 = other.query(Job).filter_by(external_id="j2").one()
-                j2.profile_name = "bob"
-                other.commit()
-            finally:
-                other.close()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
-    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
-    assert calls == [] and stats["skipped"] == 2 and stats["adopted"] == 0
-    assert _owners(s) == {"j1": "alice", "j2": "bob"}
 
 
 def test_migration_matches_untrimmed_legacy_display_name(db):
@@ -957,116 +933,6 @@ def test_undo_with_unverifiable_marker_fails_and_changes_nothing(tmp_path, monke
         reset_engine()
 
 
-def test_mark_apply_failed_if_current_is_compare_and_set(db):
-    s, _, _ = db
-    s.add(_job(1, "alice", JobStatus.APPROVED))
-    s.commit()
-    j = s.query(Job).one()
-    at = j.updated_at
-    repo = JobRepository(s)
-    # successor approval changed the row after the claim: leave it alone
-    j.profile_name = "bob"
-    s.commit()
-    assert repo.mark_apply_failed_if_current(j.id, at) is False
-    s.rollback()
-    s.expire_all()
-    assert j.status == JobStatus.APPROVED and j.profile_name == "bob"
-    # unchanged since the claim: fails it, optionally handing the owner back
-    at2 = j.updated_at
-    assert repo.mark_apply_failed_if_current(j.id, at2, release_owner=True) is True
-    s.commit()
-    s.expire_all()
-    assert j.status == JobStatus.APPLY_FAILED and j.profile_name == ""
-
-
-def test_apply_approved_failure_does_not_fail_a_successor_approval(db, monkeypatch):
-    s, settings, tmp_path = db
-    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
-    s.add(_job(1, "", JobStatus.APPROVED))
-    s.commit()
-    calls = _patch_apply_env(monkeypatch)
-
-    def failing_apply(job, **kw):
-        # While the attempt runs, the approval is undone and re-approved
-        # under bob (a successor), then the attempt raises.
-        other = get_session(settings)
-        try:
-            row = other.query(Job).one()
-            row.profile_name = "bob"
-            other.commit()
-        finally:
-            other.close()
-        calls.append(job.external_id)
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(pipeline, "apply_to_job", failing_apply)
-    stats = pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
-    assert calls == ["j1"] and stats["failed"] == 0
-    s.expire_all()
-    j = s.query(Job).one()
-    assert j.status == JobStatus.APPROVED and j.profile_name == "bob"
-
-
-def test_claim_is_committed_before_the_slow_submit(db, monkeypatch):
-    s, settings, tmp_path = db
-    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
-    s.add(_job(1, "", JobStatus.APPROVED))
-    s.commit()
-    _patch_apply_env(monkeypatch)
-    seen = {}
-
-    def spy_apply(job, **kw):
-        other = get_session(settings)  # a separate connection sees it
-        try:
-            seen["owner"] = other.query(Job).one().profile_name
-        finally:
-            other.close()
-        return True
-
-    monkeypatch.setattr(pipeline, "apply_to_job", spy_apply)
-    pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
-    assert seen["owner"] == "alice"  # committed, so no write lock is held
-
-
-def test_normal_run_queue_skips_approval_changed_after_login(db, monkeypatch):
-    from unittest.mock import MagicMock
-
-    s, settings, _ = db
-    s.add_all([_job(1, "alice", JobStatus.APPROVED)])
-    s.commit()
-    jobs = s.query(Job).all()
-    calls = _patch_apply_env(monkeypatch)
-
-    class Driver:
-        def login(self, user, pw):
-            other = get_session(settings)
-            try:
-                row = other.query(Job).one()
-                row.profile_name = "bob"  # re-approved under another profile
-                other.commit()
-            finally:
-                other.close()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: Driver())
-    stats = {"applied": 0, "failed": 0, "skipped": 0}
-    pipeline._process_approved_queue(
-        approved_jobs=jobs,
-        settings=settings,
-        session=s,
-        app_repo=MagicMock(),
-        ai_client=object(),
-        resume_tailor=object(),
-        cover_letter_gen=object(),
-        candidate_summary="",
-        profile={},
-        stats=stats,
-    )
-    assert calls == [] and stats["skipped"] == 1
-
-
 @pytest.mark.parametrize(
     "text, expected",
     [
@@ -1096,35 +962,6 @@ def test_deeply_nested_exclusions_stay_linear():
     assert time.perf_counter() - start < 1.0
 
 
-def test_fresh_selection_cannot_claim_a_job_another_worker_is_submitting(db):
-    from datetime import timedelta
-
-    from job_agent.db.models import Application, ApplicationStatus
-    from job_agent.db.repository import ApplicationRepository
-
-    s, _, _ = db
-    s.add(_job(1, "alice", JobStatus.APPROVED))
-    s.commit()
-    job = s.query(Job).one()
-    repo, apps = JobRepository(s), ApplicationRepository(s)
-    # Worker A claims (short transaction) and is mid-submit.
-    owner, at = job.profile_name, job.updated_at
-    assert pipeline._claim_for_submit(s, repo, apps, job, owner, at, "alice")
-    # Worker B selects afresh (sees A's committed version) and is refused.
-    s.expire_all()
-    job = s.query(Job).one()
-    assert repo.claim_for_apply(job.id, "alice", "alice", job.updated_at) is False
-    s.rollback()
-    # A crashed worker's lease expires: the job becomes claimable again.
-    app = s.query(Application).one()
-    assert app.status == ApplicationStatus.PENDING
-    app.updated_at = app.updated_at - timedelta(hours=2)
-    s.commit()
-    s.expire_all()
-    job = s.query(Job).one()
-    assert repo.claim_for_apply(job.id, "alice", "alice", job.updated_at) is True
-
-
 def test_empty_square_bracket_exclusion_is_exclusion_only():
     from job_agent.utils.job_text import classify_remote
 
@@ -1147,37 +984,6 @@ def test_nested_exclusion_cost_grows_linearly():
     assert out.endswith(", canada")
     big, _ = run(80000)
     assert big < max(small, 0.01) * 12  # 4x input; quadratic would be ~16x+
-
-
-def test_failed_attempt_leaves_a_successors_in_flight_marker_alone(db, monkeypatch):
-    from job_agent.db.models import Application, ApplicationStatus
-
-    s, settings, tmp_path = db
-    profiles = _profiles(tmp_path / "pr", alice="name: Dev\n")
-    s.add(_job(1, "alice", JobStatus.APPROVED))
-    s.commit()
-    _patch_apply_env(monkeypatch)
-
-    def failing_apply(job, **kw):
-        # A successor worker re-claims the job (new version) with its own
-        # in-flight marker, then this (old) attempt raises.
-        other = get_session(settings)
-        try:
-            row = other.query(Job).one()
-            row.description = "re-claimed"  # bumps updated_at
-            app = other.query(Application).one()
-            app.status = ApplicationStatus.PENDING
-            app.error_message = "successor"
-            other.commit()
-        finally:
-            other.close()
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(pipeline, "apply_to_job", failing_apply)
-    pipeline.apply_approved(settings, str(profiles / "alice.yaml"))
-    s.expire_all()
-    app = s.query(Application).one()
-    assert app.status == ApplicationStatus.PENDING and app.error_message == "successor"
 
 
 def test_unmatched_openers_stay_linear_and_keep_their_text():

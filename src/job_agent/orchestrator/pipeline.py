@@ -20,8 +20,8 @@ from job_agent.config import (
     load_profile,
     profile_id_from_path,
 )
+from job_agent.db import apply_state
 from job_agent.db.models import (
-    ApplicationStatus,
     Job,
     JobStatus,
     MatchResult,
@@ -439,41 +439,21 @@ def _failure_reason(exc: BaseException) -> str:
     return first or type(exc).__name__
 
 
-def _claim_for_submit(
-    session,
-    job_repo: JobRepository,
-    app_repo: ApplicationRepository,
-    job: Job,
-    owner: str,
-    loaded_at,
-    profile_id: str,
-):
-    """Confirm and claim an approval in a short transaction of its own.
+def _begin_attempt(session, job: Job, owner: str, profile_id: str, statuses=None):
+    """Claim an approval for this worker (see ``db.apply_state``), or None.
 
-    Returns the claimed row version (``updated_at``) or None if the approval
-    is no longer current. Committing right away means no write transaction is
-    held while the slow work (opening the posting, AI, submitting) runs.
+    ``owner`` is the owner captured when the job was selected; the claim
+    succeeds only if the row still has it, is still approved and nobody else
+    is mid-submit. Commits at once: no write transaction spans the slow work.
     """
-    if not job_repo.claim_for_apply(job.id, profile_id, owner, loaded_at):
-        session.rollback()
-        return None
-    # In-flight marker, committed with the claim: another worker with a fresh
-    # selection is refused until this attempt finishes (or its lease expires).
-    app_repo.create_or_update(
-        job_id=job.id, status=ApplicationStatus.PENDING, error_message=""
+    kwargs = {} if statuses is None else {"statuses": statuses}
+    return apply_state.claim(
+        session, job.id, expected_owner=owner, profile_id=profile_id, **kwargs
     )
-    session.refresh(job)  # sees the claim inside this transaction
-    claimed_at = job.updated_at
-    session.commit()
-    return claimed_at
 
 
-def _end_in_flight(session, app_repo: ApplicationRepository, job_id: int, error: str):
-    """Mark an abandoned PENDING attempt FAILED so the job is retryable."""
-    app = app_repo.get_by_job_id(job_id)
-    if app is not None and app.status == ApplicationStatus.PENDING:
-        app.status = ApplicationStatus.FAILED
-        app.error_message = error[:500]
+def _selected(jobs: list[Job]) -> dict[int, str]:
+    return {j.id: apply_state.effective_owner(j) for j in jobs}
 
 
 def _process_approved_queue(
@@ -500,8 +480,8 @@ def _process_approved_queue(
         return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
-    job_repo = JobRepository(session)
-    loaded = {j.id: (j.profile_name or "", j.updated_at) for j in approved_jobs}
+    apply_state.release_expired(session)
+    loaded = _selected(approved_jobs)
 
     by_platform: dict[str, list[Job]] = {}
     for job in approved_jobs:
@@ -530,26 +510,21 @@ def _process_approved_queue(
                     bind_contextvars(job_id=job.id)
                     pending: tuple[str, str] | None = None
                     if settings.agent.dry_run:
+                        # A dry run never writes review or application state.
                         log.info("dry_run_approved", title=job.title)
-                        job.status = JobStatus.APPLIED
-                        app_repo.create_or_update(job_id=job.id, resume_path="")
                         stats["applied"] += 1
-                        session.commit()
                         continue
 
-                    claimed_at = None
+                    # Ownership is authorization the profile must still hold at
+                    # submit time; an Undo, Skip or re-approval during login
+                    # invalidates the selection.
+                    owner = loaded[job.id]
+                    attempt = _begin_attempt(session, job, owner, owner)
+                    if attempt is None:
+                        log.info("approved_job_no_longer_current")
+                        stats["skipped"] += 1
+                        continue
                     try:
-                        # The profile's ownership is authorization it must
-                        # still hold at submit time: an Undo or a re-approval
-                        # under another profile during login invalidates it.
-                        owner, loaded_at = loaded[job.id]
-                        claimed_at = _claim_for_submit(
-                            session, job_repo, app_repo, job, owner, loaded_at, owner
-                        )
-                        if claimed_at is None:
-                            log.info("approved_job_no_longer_current")
-                            stats["skipped"] += 1
-                            continue
                         posting = JobPosting(
                             external_id=job.external_id,
                             platform=job.platform,
@@ -563,41 +538,48 @@ def _process_approved_queue(
                             salary=job.salary,
                         )
                         matched_skills = get_matched_skills_for_job(job)
-                        success = apply_to_job(
+                        result = apply_to_job(
                             job=job,
                             posting=posting,
                             driver=driver,
                             resume_tailor=resume_tailor,
                             cover_letter_gen=cover_letter_gen,
-                            app_repo=app_repo,
+                            session=session,
+                            attempt=attempt,
                             candidate_summary=candidate_summary,
                             matched_skills=matched_skills,
                         )
-                        pending = ("auto_applied" if success else "failed", "")
-                        if success:
-                            stats["applied"] += 1
-                            log.info(
-                                "approved_job_applied",
-                                job_id=job.id,
-                                title=job.title,
-                                company=job.company,
-                            )
-                            generate_cold_email_draft(
-                                job=job,
-                                ai_client=ai_client,
-                                settings=settings,
-                                profile=profile,
-                                session=session,
-                            )
+                        if result == "superseded":
+                            log.info("approved_job_superseded", job_id=job.id)
+                            stats["skipped"] += 1
                         else:
-                            log.warning(
-                                "approved_job_apply_failed",
-                                job_id=job.id,
-                                title=job.title,
-                                company=job.company,
-                                platform=plat,
-                            )
+                            ok = result == "applied"
+                            pending = ("auto_applied" if ok else "failed", "")
+                            if ok:
+                                stats["applied"] += 1
+                                log.info(
+                                    "approved_job_applied",
+                                    job_id=job.id,
+                                    title=job.title,
+                                    company=job.company,
+                                )
+                                generate_cold_email_draft(
+                                    job=job,
+                                    ai_client=ai_client,
+                                    settings=settings,
+                                    profile=profile,
+                                    session=session,
+                                )
+                            else:
+                                log.warning(
+                                    "approved_job_apply_failed",
+                                    job_id=job.id,
+                                    title=job.title,
+                                    company=job.company,
+                                    platform=plat,
+                                )
                     except Exception as e:
+                        # apply_to_job already resolved the attempt.
                         log.error(
                             "approved_job_error",
                             job_id=job.id,
@@ -606,24 +588,7 @@ def _process_approved_queue(
                             platform=plat,
                             error=str(e),
                         )
-                        session.rollback()
                         pending = ("failed", type(e).__name__)
-                        # Compare-and-set on the claimed version: a successor
-                        # approval must never be failed by this old attempt,
-                        # and only then is the in-flight marker ours to end.
-                        if claimed_at is not None and (
-                            job_repo.mark_apply_failed_if_current(job.id, claimed_at)
-                        ):
-                            _end_in_flight(session, app_repo, job.id, str(e))
-                            app_repo.create_or_update(
-                                job_id=job.id,
-                                resume_path="",
-                                cover_letter_path="",
-                                status=ApplicationStatus.FAILED,
-                                error_message=str(e)[:500],
-                            )
-                        else:
-                            pending = None
 
                     session.commit()
                     if alerts is not None and pending:
@@ -1095,23 +1060,43 @@ def run_pipeline(
 
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
+                            # Persist the decision, then submit under an apply
+                            # attempt like every other path (db.apply_state).
+                            session.commit()
+                            attempt = _begin_attempt(
+                                session,
+                                job,
+                                apply_state.effective_owner(job),
+                                profile_id,
+                                statuses=frozenset({JobStatus.AUTO_APPROVED}),
+                            )
+                            if attempt is None:
+                                log.info("auto_apply_no_longer_current", job_id=job.id)
+                                stats["skipped"] += 1
+                                continue
                             try:
                                 matched_skills = get_matched_skills_for_job(job)
-                                success = apply_to_job(
+                                result = apply_to_job(
                                     job=job,
                                     posting=posting,
                                     driver=driver,
                                     resume_tailor=resume_tailor,
                                     cover_letter_gen=cover_letter_gen,
-                                    app_repo=app_repo,
+                                    session=session,
+                                    attempt=attempt,
                                     candidate_summary=candidate_summary,
                                     matched_skills=matched_skills,
                                 )
-                                pending = (
-                                    "auto_applied" if success else "failed",
-                                    "",
-                                )
-                                if success:
+                                if result == "superseded":
+                                    stats["skipped"] += 1
+                                else:
+                                    pending = (
+                                        "auto_applied"
+                                        if result == "applied"
+                                        else "failed",
+                                        "",
+                                    )
+                                if result == "applied":
                                     stats["applied"] += 1
                                     generate_cold_email_draft(
                                         job=job,
@@ -1129,15 +1114,7 @@ def run_pipeline(
                                     platform=plat,
                                     error=str(e),
                                 )
-                                job.status = JobStatus.APPLY_FAILED
                                 pending = ("failed", type(e).__name__)
-                                app_repo.create_or_update(
-                                    job_id=job.id,
-                                    resume_path="",
-                                    cover_letter_path="",
-                                    status=ApplicationStatus.FAILED,
-                                    error_message=str(e)[:500],
-                                )
                         else:
                             stats["applied"] += 1  # dry run counts
                     elif decision == "queue":
@@ -1263,7 +1240,6 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
     session = get_session(settings)
     job_repo = JobRepository(session)
-    app_repo = ApplicationRepository(session)
     ai_client = AIClient(settings)
     resume_tailor = ResumeTailor(ai_client, settings)
     cover_letter_gen = CoverLetterGenerator(ai_client, settings)
@@ -1279,13 +1255,14 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         # Blank rows are claimed per job, only once the platform login has
         # succeeded and in the same transaction as the apply attempt.
         pid = profile_id_from_path(profile_path) if profile_path else ""
+        apply_state.release_expired(session)  # lapsed attempts of crashed workers
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
             exclude_platforms=_API_PLATFORM_ENUMS,
             limit=10_000,
             claimable_by=pid or None,
         )
-        loaded = {j.id: (j.profile_name or "", j.updated_at) for j in approved_jobs}
+        loaded = _selected(approved_jobs)
         if pid:
             stats["other_profiles"] = job_repo.count_approved_owned_by_others(
                 pid, _API_PLATFORM_ENUMS
@@ -1329,37 +1306,22 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                     for job in jobs:
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
-                        claimed = False
-                        claimed_at = None
+                        # Re-read the approval right before submitting: the
+                        # selection (and a slow login) may be stale after an
+                        # Undo, Skip or re-approval under another profile. The
+                        # claim also adopts a blank owner, atomically, and
+                        # commits at once (no write transaction is held across
+                        # the slow submit).
+                        owner = loaded[job.id]
+                        attempt = _begin_attempt(session, job, owner, pid or owner)
+                        if attempt is None:
+                            log.info("approved_job_no_longer_current")
+                            stats["skipped"] += 1
+                            continue
+                        if attempt.adopted:
+                            stats["adopted"] += 1
+                            log.info("approved_job_adopted", job_id=job.id, profile=pid)
                         try:
-                            # Re-read the approval right before submitting:
-                            # the selection (and a slow login) may be stale
-                            # after an Undo or a re-approval under another
-                            # profile. Also claims a blank owner atomically, in
-                            # a short transaction of its own (never held open
-                            # across the slow submit).
-                            owner, loaded_at = loaded[job.id]
-                            claimed_at = _claim_for_submit(
-                                session,
-                                job_repo,
-                                app_repo,
-                                job,
-                                owner,
-                                loaded_at,
-                                pid or owner,
-                            )
-                            if claimed_at is None:
-                                log.info("approved_job_no_longer_current")
-                                stats["skipped"] += 1
-                                continue
-                            if pid and owner != pid:
-                                claimed = True
-                                stats["adopted"] += 1
-                                log.info(
-                                    "approved_job_adopted",
-                                    job_id=job.id,
-                                    profile=pid,
-                                )
                             posting = JobPosting(
                                 external_id=job.external_id,
                                 platform=job.platform,
@@ -1373,18 +1335,24 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 salary=job.salary,
                             )
                             matched_skills = get_matched_skills_for_job(job)
-                            success = apply_to_job(
+                            result = apply_to_job(
                                 job=job,
                                 posting=posting,
                                 driver=driver,
                                 resume_tailor=resume_tailor,
                                 cover_letter_gen=cover_letter_gen,
-                                app_repo=app_repo,
+                                session=session,
+                                attempt=attempt,
                                 candidate_summary=candidate_summary,
                                 matched_skills=matched_skills,
                             )
-                            pending = ("auto_applied" if success else "failed", "")
-                            if success:
+                            if result == "superseded":
+                                log.info("approved_job_superseded", job_id=job.id)
+                                stats["skipped"] += 1
+                                if attempt.adopted:
+                                    stats["adopted"] -= 1
+                            elif result == "applied":
+                                pending = ("auto_applied", "")
                                 stats["applied"] += 1
                                 log.info(
                                     "approved_job_applied",
@@ -1400,7 +1368,10 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     session=session,
                                 )
                             else:
+                                pending = ("failed", "")
                                 stats["failed"] += 1
+                                if attempt.adopted:
+                                    stats["adopted"] -= 1
                                 log.warning(
                                     "approved_job_apply_failed",
                                     job_id=job.id,
@@ -1409,7 +1380,8 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     platform=plat,
                                 )
                         except Exception as e:
-                            session.rollback()
+                            # apply_to_job already resolved the attempt (a
+                            # failure restores an owner this attempt adopted).
                             log.error(
                                 "approved_job_error",
                                 job_id=job.id,
@@ -1419,23 +1391,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             pending = ("failed", type(e).__name__)
-                            # Compare-and-set on the claimed version, handing
-                            # back an owner this attempt adopted; skipped when
-                            # a successor approval has taken the row over (its
-                            # in-flight marker is then not ours to touch).
-                            if claimed_at is not None and (
-                                job_repo.mark_apply_failed_if_current(
-                                    job.id, claimed_at, release_owner=claimed
-                                )
-                            ):
-                                _end_in_flight(session, app_repo, job.id, str(e))
-                                if claimed:
-                                    stats["adopted"] -= 1
-                                stats["failed"] += 1
-                            else:
-                                pending = None
-                                if claimed_at is not None:
-                                    stats["skipped"] += 1
+                            stats["failed"] += 1
+                            if attempt.adopted:
+                                stats["adopted"] -= 1
 
                         session.commit()
                         if pending:

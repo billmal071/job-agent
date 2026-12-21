@@ -1,0 +1,299 @@
+"""Apply-attempt state machine: the single owner of "who may submit this job".
+
+A reviewer approves a job; a worker (Run or Apply Approved) later submits it.
+Between those two there is slow work (login, tailoring, the submit itself) with
+no database transaction held. This module makes that handoff safe with an
+*attempt*: a lease stored on the job row.
+
+Operations (each one conditional UPDATE, committed immediately):
+
+* ``claim``      APPROVED + no live attempt -> live attempt; blank owner adopted.
+* ``heartbeat``  extend the lease; False when the attempt was superseded.
+* ``finish``     record the outcome only if the attempt is still current.
+* ``release``    give the job back untouched (nothing was submitted).
+
+Reviewer actions never call into here directly: any status change made through
+``JobRepository.transition_status``, ``update_status`` or an ORM assignment
+clears the attempt in the same UPDATE (see ``attempt_clear_values`` and the
+``before_update`` hook in ``models``), so a worker that later calls ``finish``
+finds itself superseded and changes nothing.
+
+See docs/apply-state-machine.md for the states, invariants and the one window
+that is inherent (between the last check and the click).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import and_, case, or_, select, update
+from sqlalchemy.orm import Session
+
+from job_agent.db.models import (
+    Application,
+    ApplicationStatus,
+    Job,
+    JobStatus,
+)
+
+LEASE = timedelta(minutes=30)
+CLAIMABLE = frozenset({JobStatus.APPROVED})
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """A worker's right to submit one job, valid until superseded."""
+
+    job_id: int
+    attempt_id: str
+    adopted: bool  # this attempt gave a blank owner to the claiming profile
+
+
+# -- SQL fragments shared with selection queries and reviewer writes -----------
+
+
+def live_attempt(now: datetime | None = None):
+    """SQL: the job has an attempt whose lease has not expired."""
+    now = now or _now()
+    return and_(Job.apply_attempt_id.is_not(None), Job.apply_attempt_expires_at > now)
+
+
+def expired_adopted_attempt(now: datetime | None = None):
+    """SQL: a lapsed attempt that had adopted the owner (owner is effectively blank)."""
+    now = now or _now()
+    return and_(
+        Job.apply_attempt_id.is_not(None),
+        Job.apply_attempt_expires_at <= now,
+        Job.apply_attempt_adopted.is_(True),
+    )
+
+
+def blank_owner(now: datetime | None = None):
+    """SQL: unowned, or owned only through a lapsed adopting attempt."""
+    return or_(
+        Job.profile_name == "",
+        Job.profile_name.is_(None),
+        expired_adopted_attempt(now),
+    )
+
+
+def claimable_by(profile_id: str, now: datetime | None = None):
+    """SQL: rows ``profile_id`` may select: its own and blank-owned, not in flight."""
+    return and_(
+        or_(Job.profile_name == profile_id, blank_owner(now)),
+        ~live_attempt(now),
+    )
+
+
+def effective_owner(job: Job, now: datetime | None = None) -> str:
+    """The owner as selection sees it: blank if only a lapsed attempt holds it."""
+    now = now or _now()
+    expires = getattr(job, "apply_attempt_expires_at", None)
+    if (
+        getattr(job, "apply_attempt_id", None)
+        and getattr(job, "apply_attempt_adopted", False)
+        and isinstance(expires, datetime)
+        and expires <= now
+    ):
+        return ""
+    return getattr(job, "profile_name", "") or ""
+
+
+def attempt_clear_values() -> dict:
+    """UPDATE values that end any attempt, restoring an adopted blank owner.
+
+    Merge into every status-changing Core UPDATE made on behalf of a reviewer.
+    """
+    return {
+        "profile_name": case(
+            (Job.apply_attempt_adopted.is_(True), ""), else_=Job.profile_name
+        ),
+        "apply_attempt_id": None,
+        "apply_attempt_expires_at": None,
+        "apply_attempt_adopted": False,
+    }
+
+
+# -- operations ----------------------------------------------------------------
+
+
+def claim(
+    session: Session,
+    job_id: int,
+    *,
+    expected_owner: str,
+    profile_id: str,
+    statuses: frozenset[JobStatus] = CLAIMABLE,
+    lease: timedelta = LEASE,
+    now: datetime | None = None,
+) -> Attempt | None:
+    """Start an attempt if the approval is still as the worker selected it.
+
+    One UPDATE requires: status in ``statuses``; the owner as selected (a blank
+    ``expected_owner`` matches only a blank or lapsed-adopted owner, and only
+    that case may be adopted); no live attempt. It sets the attempt and adopts
+    a blank owner. ``updated_at`` is deliberately preserved so a reviewer's
+    Undo token stays valid while the attempt runs, and unrelated edits (a
+    bookmark) never make a worker skip a still-valid approval. Commits at
+    once; returns None when anything differs.
+    """
+    now = now or _now()
+    if expected_owner and profile_id and profile_id != expected_owner:
+        return None  # never take over another profile's job
+    attempt_id = uuid.uuid4().hex
+    adopted = bool(profile_id) and not expected_owner
+    stmt = update(Job).where(
+        Job.id == job_id,
+        Job.status.in_(statuses),
+        ~live_attempt(now),
+    )
+    if expected_owner:
+        stmt = stmt.where(Job.profile_name == expected_owner)
+    else:
+        stmt = stmt.where(blank_owner(now))
+    res = session.execute(
+        stmt.values(
+            profile_name=profile_id or expected_owner,
+            apply_attempt_id=attempt_id,
+            apply_attempt_expires_at=now + lease,
+            apply_attempt_adopted=adopted,
+            updated_at=Job.updated_at,  # bookkeeping, not a reviewer-visible edit
+        ).execution_options(synchronize_session=False)
+    )
+    if not res.rowcount:
+        session.rollback()
+        return None
+    session.commit()
+    return Attempt(job_id, attempt_id, adopted)
+
+
+def heartbeat(
+    session: Session,
+    attempt: Attempt,
+    *,
+    lease: timedelta = LEASE,
+    now: datetime | None = None,
+) -> bool:
+    """Extend the lease. False means the attempt was superseded: do not submit."""
+    now = now or _now()
+    res = session.execute(
+        update(Job)
+        .where(Job.id == attempt.job_id, Job.apply_attempt_id == attempt.attempt_id)
+        .values(apply_attempt_expires_at=now + lease, updated_at=Job.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    ok = bool(res.rowcount)
+    session.commit()
+    return ok
+
+
+def is_current(session: Session, attempt: Attempt) -> bool:
+    """Cheap read: is this still the job's attempt (no lease extension)?"""
+    row = session.execute(
+        select(Job.id).where(
+            Job.id == attempt.job_id, Job.apply_attempt_id == attempt.attempt_id
+        )
+    ).first()
+    session.rollback()  # end the read transaction
+    return row is not None
+
+
+def finish(
+    session: Session,
+    attempt: Attempt,
+    *,
+    success: bool,
+    resume_path: str = "",
+    cover_letter_path: str = "",
+    error: str = "",
+) -> bool:
+    """Record the outcome iff the attempt is still current, atomically.
+
+    Job status and the application row are written in one transaction guarded
+    by the attempt id; a superseded attempt writes nothing (returns False), so a
+    reviewer's later decision (Skip, Undo, a re-approval) is never overwritten.
+    A failure hands back an owner this attempt adopted.
+    """
+    values: dict = {
+        "status": JobStatus.APPLIED if success else JobStatus.APPLY_FAILED,
+        "apply_attempt_id": None,
+        "apply_attempt_expires_at": None,
+        "apply_attempt_adopted": False,
+    }
+    if not success:
+        values["profile_name"] = case(
+            (Job.apply_attempt_adopted.is_(True), ""), else_=Job.profile_name
+        )
+    res = session.execute(
+        update(Job)
+        .where(
+            Job.id == attempt.job_id,
+            Job.apply_attempt_id == attempt.attempt_id,
+            Job.status.in_(CLAIMABLE | {JobStatus.AUTO_APPROVED}),
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if not res.rowcount:
+        session.rollback()
+        return False
+    app = session.scalars(
+        select(Application).where(Application.job_id == attempt.job_id)
+    ).first()
+    fields = {
+        "status": ApplicationStatus.SUBMITTED if success else ApplicationStatus.FAILED,
+        "resume_path": resume_path,
+        "cover_letter_path": cover_letter_path,
+        "error_message": "" if success else error[:500],
+    }
+    if app is None:
+        session.add(Application(job_id=attempt.job_id, **fields))
+    else:
+        for key, value in fields.items():
+            setattr(app, key, value)
+    session.commit()
+    return True
+
+
+def release(session: Session, attempt: Attempt) -> bool:
+    """Abandon the attempt before anything was submitted; the job stays approved.
+
+    Restores a blank owner this attempt adopted so the job returns to the
+    shared queue. No-op (False) if the attempt was already superseded.
+    """
+    res = session.execute(
+        update(Job)
+        .where(Job.id == attempt.job_id, Job.apply_attempt_id == attempt.attempt_id)
+        .values(**attempt_clear_values())
+        .execution_options(synchronize_session=False)
+    )
+    ok = bool(res.rowcount)
+    session.commit()
+    return ok
+
+
+def release_expired(session: Session, *, now: datetime | None = None) -> int:
+    """Clear lapsed attempts (a crashed worker), restoring adopted owners.
+
+    Lapsed attempts are already ignored by ``claim`` and the selection
+    queries; this tidies the row so the owner shown is the real one.
+    """
+    now = now or _now()
+    res = session.execute(
+        update(Job)
+        .where(
+            Job.apply_attempt_id.is_not(None),
+            Job.apply_attempt_expires_at <= now,
+            Job.status.in_(CLAIMABLE | {JobStatus.AUTO_APPROVED}),
+        )
+        .values(**attempt_clear_values())
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    return int(res.rowcount or 0)

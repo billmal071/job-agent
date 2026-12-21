@@ -1,0 +1,89 @@
+# Apply-attempt state machine
+
+Who may submit an approved job, and what happens when the reviewer and a
+worker disagree. All of the logic lives in `src/job_agent/db/apply_state.py`;
+the columns are `jobs.apply_attempt_id`, `jobs.apply_attempt_expires_at` and
+`jobs.apply_attempt_adopted`.
+
+## Why
+
+A reviewer approves a job in the dashboard. Later a worker (a full Run, or
+Apply Approved) logs in, tailors a resume and submits it. That takes minutes,
+and no database transaction may be held open meanwhile (SQLite would block
+every other write). So the approval is handed to the worker as an *attempt*: a
+lease stored on the job row.
+
+## States of a job's attempt
+
+| State | Meaning |
+| --- | --- |
+| none | No worker is submitting this job. |
+| live | `apply_attempt_id` set and `apply_attempt_expires_at` in the future. |
+| lapsed | An attempt whose lease ran out (a crashed worker). Ignored everywhere. |
+
+The job status is separate (`APPROVED`, `AUTO_APPROVED`, `APPLIED`, ...). An
+attempt can only exist while the status is `APPROVED` or `AUTO_APPROVED`.
+
+## Operations
+
+Each is a single conditional `UPDATE` that commits immediately.
+
+* `claim(job_id, expected_owner, expected_updated_at, profile)` starts an
+  attempt. It requires the status to be claimable, `updated_at` and the owner
+  to be exactly what the worker selected, and no live attempt. A blank owner is
+  given to the claiming profile in the same statement (`adopted = true`). It
+  does not change `updated_at`, so a reviewer's Undo token stays valid.
+* `heartbeat(attempt)` extends the lease; false means superseded.
+* `finish(attempt, success, ...)` writes the job status and the application
+  row in one transaction, only if the attempt id still matches. A failure
+  hands back an owner the attempt adopted. If the attempt is no longer current
+  it writes nothing and reports superseded.
+* `release(attempt)` abandons the attempt without recording an outcome and
+  restores an adopted blank owner. Used when the worker stops before it
+  submitted anything (for example an interrupt).
+* `release_expired()` clears lapsed attempts at the start of a run. Selection
+  queries and `claim` already treat a lapsed adopted attempt as a blank owner.
+
+## Reviewer actions
+
+Skip, reject, undo, re-approve and retry change the job status. Every such
+write also clears the attempt (and restores an adopted blank owner) in the
+same `UPDATE`: `JobRepository.transition_status` for atomic compare-and-set
+writes, and a `before_update` hook on `Job` for ORM assignments. A skip while
+an attempt is live therefore invalidates it instead of being blocked.
+
+Retry leaves the job `APPROVED` with no attempt, so it is claimable at once.
+The application row's `PENDING` status is only a label ("waiting to be
+retried"); it carries no lease.
+
+## Worker flow
+
+1. Select approved jobs (own and unowned, not mid-submit), remembering each
+   job's owner and `updated_at`.
+2. Log in to the platform.
+3. For each job: `claim`; if it fails the approval changed, skip it.
+4. Open the posting, tailor documents (no transaction held).
+5. `heartbeat` immediately before the submit; if superseded, stop.
+6. Submit, then `finish`.
+
+Dry runs and Search Only never claim, write an owner, or write applications.
+
+## Invariants
+
+* At most one live attempt per job (claim is conditional on none).
+* A superseded attempt never changes the job or the application row.
+* A reviewer's decision (`SKIPPED`, `REJECTED`, ...) is never overwritten by a
+  worker outcome.
+* A blank owner adopted by an attempt that does not succeed is returned to
+  blank (failure, release, lease expiry).
+* No write transaction is open while a worker does slow work.
+* Unrelated edits (for example bookmarking) do not affect an attempt: only the
+  attempt id decides.
+
+## Known inherent window
+
+Between the final `heartbeat` and the click that submits the application there
+is a short interval. A reviewer action in that interval cannot stop a submit
+that is already in progress; the page action cannot be made atomic with a
+database row. The attempt guarantees the result is not recorded over the
+reviewer's decision, and that the check happens as late as it reasonably can.

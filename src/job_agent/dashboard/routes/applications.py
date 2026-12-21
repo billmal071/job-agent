@@ -192,7 +192,8 @@ def retry(app_id: int):
                 400,
             )
 
-        # Reset application
+        # Reset application. PENDING only labels it "waiting to be retried";
+        # it is not a lease: eligibility lives on the job's apply attempt.
         application.status = ApplicationStatus.PENDING
         application.error_message = ""
         application.applied_at = None
@@ -201,6 +202,10 @@ def retry(app_id: int):
         job = job_repo.get_by_id(application.job_id)
         if job:
             job.status = JobStatus.APPROVED
+            # Immediately claimable: no attempt (live or lapsed) survives a retry.
+            job.apply_attempt_id = None
+            job.apply_attempt_expires_at = None
+            job.apply_attempt_adopted = False
 
         session.commit()
 

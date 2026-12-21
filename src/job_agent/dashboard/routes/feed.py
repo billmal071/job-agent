@@ -16,6 +16,7 @@ from job_agent.dashboard.routes.actions import (
     profiles_dir_display,
 )
 from job_agent.config import profile_id_from_path
+from job_agent.db import apply_state
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -116,13 +117,7 @@ def approved_apply_count(session, profile_id: str = "") -> int:
         Job.platform.not_in(api_platforms()),
     ]
     if profile_id:
-        conds.append(
-            or_(
-                Job.profile_name == profile_id,
-                Job.profile_name == "",
-                Job.profile_name.is_(None),
-            )
-        )
+        conds.append(apply_state.claimable_by(profile_id))
     return _count(session, *conds)
 
 

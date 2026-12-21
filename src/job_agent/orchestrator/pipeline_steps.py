@@ -10,15 +10,14 @@ from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher, MatchScore
 from job_agent.ai.resume_tailor import ResumeTailor
 from job_agent.config import Settings
+from job_agent.db import apply_state
 from job_agent.db.models import (
-    ApplicationStatus,
     Job,
     JobStatus,
     OutreachStatus,
     Platform,
 )
 from job_agent.db.repository import (
-    ApplicationRepository,
     MatchResultRepository,
     OutreachRepository,
 )
@@ -127,6 +126,11 @@ def decide_job(job: Job, score, settings: Settings) -> str:
         return "skip"
 
 
+APPLIED = "applied"
+FAILED = "failed"
+SUPERSEDED = "superseded"
+
+
 def apply_to_job(
     *,
     job: Job,
@@ -134,61 +138,98 @@ def apply_to_job(
     driver: PlatformDriver,
     resume_tailor: ResumeTailor,
     cover_letter_gen: CoverLetterGenerator,
-    app_repo: ApplicationRepository,
+    session,
+    attempt: apply_state.Attempt,
     candidate_summary: str,
     matched_skills: list[str],
-) -> bool:
-    """Tailor resume, generate cover letter, and apply. Returns True on success."""
-    if not driver.is_job_open(posting):
-        job.status = JobStatus.APPLY_FAILED
-        app_repo.create_or_update(
-            job_id=job.id,
-            resume_path="",
-            cover_letter_path="",
-            status=ApplicationStatus.FAILED,
-            error_message="Job closed before applying",
-        )
-        return False
+) -> str:
+    """Tailor resume, generate cover letter and submit, under an apply attempt.
 
-    resume_path = resume_tailor.tailor_and_save(posting, matched_skills)
+    Returns ``"applied"``, ``"failed"`` or ``"superseded"``. The outcome is
+    recorded only through ``apply_state.finish`` (guarded by the attempt), so a
+    reviewer's later decision is never overwritten; a superseded attempt
+    submits nothing and writes nothing. If an exception escapes, the attempt is
+    resolved first (recorded as a failure once the submit step began or the
+    posting turned out closed, otherwise released) and the exception re-raised
+    for the caller to log and alert.
 
-    cl_path = ""
+    Before the external submit the attempt is re-checked (and its lease
+    extended). A window between that check and the click remains: the page
+    action cannot be made atomic with a database row.
+    """
+    resolved = False
     try:
-        cl_path = cover_letter_gen.generate_and_save(
-            posting, candidate_summary, matched_skills
-        )
-    except Exception as e:
-        log.warning(
-            "cover_letter_generation_failed",
-            job_id=job.id,
-            company=job.company,
-            error=str(e),
-        )
+        if not driver.is_job_open(posting):
+            ok = apply_state.finish(
+                session, attempt, success=False, error="Job closed before applying"
+            )
+            resolved = True
+            return FAILED if ok else SUPERSEDED
 
-    success = driver.apply(posting, resume_path, cover_letter_path=cl_path)
+        resume_path = resume_tailor.tailor_and_save(posting, matched_skills)
 
-    if success:
-        job.status = JobStatus.APPLIED
-        app_repo.create_or_update(
-            job_id=job.id,
+        cl_path = ""
+        try:
+            cl_path = cover_letter_gen.generate_and_save(
+                posting, candidate_summary, matched_skills
+            )
+        except Exception as e:
+            log.warning(
+                "cover_letter_generation_failed",
+                job_id=job.id,
+                company=job.company,
+                error=str(e),
+            )
+
+        if not apply_state.heartbeat(session, attempt):
+            log.info("apply_attempt_superseded", job_id=attempt.job_id)
+            resolved = True
+            return SUPERSEDED
+
+        try:
+            success = driver.apply(posting, resume_path, cover_letter_path=cl_path)
+        except Exception as e:
+            session.rollback()
+            apply_state.finish(
+                session,
+                attempt,
+                success=False,
+                resume_path=resume_path,
+                cover_letter_path=cl_path,
+                error=str(e),
+            )
+            resolved = True
+            raise
+
+        error = "" if success else "Application submission returned failure"
+        recorded = apply_state.finish(
+            session,
+            attempt,
+            success=bool(success),
             resume_path=resume_path,
             cover_letter_path=cl_path,
-            status=ApplicationStatus.SUBMITTED,
-            error_message=None,
+            error=error,
         )
-        log.info("job_applied", job_id=job.id, title=job.title, company=job.company)
-    else:
-        job.status = JobStatus.APPLY_FAILED
-        app_repo.create_or_update(
-            job_id=job.id,
-            resume_path=resume_path,
-            cover_letter_path=cl_path,
-            status=ApplicationStatus.FAILED,
-            error_message="Application submission returned failure",
-        )
+        resolved = True
+        if not recorded:
+            return SUPERSEDED
+        if success:
+            log.info("job_applied", job_id=job.id, title=job.title, company=job.company)
+            return APPLIED
         log.warning("job_apply_failed", job_id=job.id, title=job.title)
-
-    return success
+        return FAILED
+    except Exception as e:
+        if not resolved:
+            # Failed before the submit step: record it (as before) rather than
+            # retrying a deterministic error on every run.
+            session.rollback()
+            apply_state.finish(session, attempt, success=False, error=str(e))
+            resolved = True
+        raise
+    finally:
+        if not resolved:  # e.g. KeyboardInterrupt: nothing was submitted
+            session.rollback()
+            apply_state.release(session, attempt)
 
 
 def generate_cold_email_draft(
