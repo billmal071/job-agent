@@ -378,6 +378,10 @@ job-agent/
 uv run pytest tests/ -v   # 161 tests
 ```
 
+## Support this project
+
+Job Agent is free and MIT licensed. If it saves you time, you can support its development via [GitHub Sponsors](https://github.com/sponsors/billmal071).
+
 ## License
 
 MIT
