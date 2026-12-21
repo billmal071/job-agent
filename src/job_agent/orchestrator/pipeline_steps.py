@@ -158,6 +158,7 @@ def apply_to_job(
     action cannot be made atomic with a database row.
     """
     resolved = False
+    submission_started = False
     try:
         if not driver.is_job_open(posting):
             ok = apply_state.finish(
@@ -186,6 +187,7 @@ def apply_to_job(
             resolved = True
             return SUPERSEDED
 
+        submission_started = True
         try:
             success = driver.apply(posting, resume_path, cover_letter_path=cl_path)
         except Exception as e:
@@ -201,8 +203,11 @@ def apply_to_job(
             resolved = True
             raise
 
+        # The outcome is known: never record the opposite or release the job,
+        # even if persisting it needs a retry.
+        resolved = True
         error = "" if success else "Application submission returned failure"
-        recorded = apply_state.finish(
+        recorded = _record_outcome(
             session,
             attempt,
             success=bool(success),
@@ -210,7 +215,6 @@ def apply_to_job(
             cover_letter_path=cl_path,
             error=error,
         )
-        resolved = True
         if not recorded:
             return SUPERSEDED
         if success:
@@ -227,9 +231,33 @@ def apply_to_job(
             resolved = True
         raise
     finally:
-        if not resolved:  # e.g. KeyboardInterrupt: nothing was submitted
+        if not resolved:
             session.rollback()
-            apply_state.release(session, attempt)
+            if submission_started:
+                # Interrupted while the submit was in flight: the outcome is
+                # unknown, so never hand the job back for another submit.
+                apply_state.finish(
+                    session,
+                    attempt,
+                    success=False,
+                    error="Interrupted during submission; check the platform "
+                    "before retrying",
+                )
+            else:  # nothing was submitted
+                apply_state.release(session, attempt)
+
+
+def _record_outcome(session, attempt, *, retries: int = 3, **outcome) -> bool:
+    """``finish`` with retries: a known submission result must not be lost."""
+    for n in range(retries):
+        try:
+            return apply_state.finish(session, attempt, **outcome)
+        except Exception:
+            session.rollback()
+            if n == retries - 1:
+                log.error("apply_outcome_not_recorded", job_id=attempt.job_id)
+                raise
+    return False
 
 
 def generate_cold_email_draft(

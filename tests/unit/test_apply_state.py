@@ -514,6 +514,11 @@ def test_random_interleavings_keep_the_invariants(db):
             current_id = job.apply_attempt_id
             att = rng.choice(attempts) if attempts else None
             if action in ("claim_a", "claim_b"):
+                live_before = (
+                    current_id is not None
+                    and job.apply_attempt_expires_at is not None
+                    and job.apply_attempt_expires_at > clock
+                )
                 at = apply_state.claim(
                     s,
                     job_id,
@@ -522,19 +527,15 @@ def test_random_interleavings_keep_the_invariants(db):
                     now=clock,
                 )
                 if at:
-                    live_before = (
-                        current_id is not None
-                        and job.apply_attempt_expires_at is not None
-                        and job.apply_attempt_expires_at > clock
-                    )
                     assert not live_before, "two live attempts"
                     attempts.append(at)
             elif action == "heartbeat" and att:
                 ok = apply_state.heartbeat(s, att, now=clock)
                 assert ok == (att.attempt_id == current_id)
             elif action in ("finish_ok", "finish_fail") and att:
+                expected = att.attempt_id == current_id and job.status in claimable
                 ok = apply_state.finish(s, att, success=action == "finish_ok")
-                assert ok == (att.attempt_id == current_id and job.status in claimable)
+                assert ok == expected
                 if not ok:
                     assert snapshot(job_id) == before, "superseded attempt wrote"
             elif action == "release" and att:
@@ -599,3 +600,40 @@ def test_auto_apply_of_another_profiles_job_goes_to_review(db):
 
     src = inspect.getsource(pipeline.run_pipeline)
     assert "effective_owner(" in src and 'decision = "queue"' in src
+
+
+def test_interrupt_after_the_submit_started_is_never_released(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt  # outcome of the click is unknown
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=interrupt)
+    _approved(s, "alice")
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    s.expire_all()
+    job = s.query(Job).one()
+    assert job.status == JobStatus.APPLY_FAILED  # not claimable again
+    app = s.query(Application).one()
+    assert "Interrupted during submission" in app.error_message
+
+
+def test_a_successful_submit_is_not_recorded_as_failed_when_persisting_fails(
+    db, monkeypatch
+):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice")
+    real = apply_state.finish
+    seen = []
+
+    def flaky(session, attempt, **kw):
+        seen.append(kw["success"])
+        if len(seen) == 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt, **kw)
+
+    monkeypatch.setattr(apply_state, "finish", flaky)
+    pipeline.apply_approved(settings, path)
+    assert seen == [True, True]  # retried as a success, never as a failure
+    assert calls == ["j1"]
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.APPLIED
