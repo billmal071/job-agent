@@ -1178,3 +1178,16 @@ def test_failed_attempt_leaves_a_successors_in_flight_marker_alone(db, monkeypat
     s.expire_all()
     app = s.query(Application).one()
     assert app.status == ApplicationStatus.PENDING and app.error_message == "successor"
+
+
+def test_unmatched_openers_stay_linear_and_keep_their_text():
+    import time
+
+    from job_agent.utils.job_text import strip_exclusions
+
+    start = time.perf_counter()
+    out = strip_exclusions("(" * 20000 + "x")
+    assert out == "(" * 20000 + "x"
+    assert time.perf_counter() - start < 1.0
+    assert strip_exclusions("us ((a except b) c, canada") == "us ((a) c, canada"
+    assert strip_exclusions("(unclosed except x, canada") == "(unclosed "

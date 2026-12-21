@@ -105,6 +105,26 @@ _SEPARATORS = ",; \t\n\r\f\v"
 _Node = list
 
 
+def _own_pieces(parts):
+    """Yield (is_child, str | node) for a frame, expanding unmatched openers.
+
+    An unmatched opener is kept as ``(None, (opener, its_parts))`` instead of
+    being copied into its parent, so malformed nesting stays linear; its text
+    counts as the parent's own text.
+    """
+    todo = [iter(parts)]
+    while todo:
+        for kind, item in todo[-1]:
+            if kind is None:
+                opener, inner = item
+                yield False, opener
+                todo.append(iter(inner))
+                break
+            yield kind, item
+        else:
+            todo.pop()
+
+
 def _clean_group(open_ch: str, parts: list[tuple[bool, object]]) -> _Node:
     """Clean one closed bracket group; ``parts`` are (is_child, str | node).
 
@@ -112,6 +132,7 @@ def _clean_group(open_ch: str, parts: list[tuple[bool, object]]) -> _Node:
     inside a child) makes the group an exclusion; then just the text before it
     is kept, children included.
     """
+    parts = list(_own_pieces(parts))
     masked = "".join("\0" if child else text for child, text in parts)  # type: ignore[misc]
     kw = _EXCLUSION_RE.search(masked)
     items: list[object] = [open_ch]
@@ -182,9 +203,8 @@ def strip_exclusions(low: str) -> str:
     # Unclosed openers stay literal text of their parent.
     while len(stack) > 1:
         open_ch, parts = stack.pop()
-        stack[-1][1].append((False, open_ch))
-        stack[-1][1].extend(parts)
-    low = _flatten([item for _, item in stack[0][1]])
+        stack[-1][1].append((None, (open_ch, parts)))  # type: ignore[arg-type]
+    low = _flatten([item for _, item in _own_pieces(stack[0][1])])
     excl = _EXCLUSION_RE.search(low)
     return low[: excl.start()] if excl else low
 
