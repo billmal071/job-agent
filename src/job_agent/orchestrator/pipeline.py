@@ -480,7 +480,8 @@ def _process_approved_queue(
         return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
-    apply_state.release_expired(session)
+    if not settings.agent.dry_run:
+        apply_state.release_expired(session)  # a dry run never writes
     loaded = _selected(approved_jobs)
 
     by_platform: dict[str, list[Job]] = {}
@@ -1058,6 +1059,14 @@ def run_pipeline(
                         decision = "queue"
                         job.status = JobStatus.QUEUED
 
+                    if decision == "auto_apply" and apply_state.effective_owner(
+                        job
+                    ) not in ("", profile_id):
+                        # Another profile's pending job: never auto-submit it
+                        # (the attempt could not be claimed); leave it for review.
+                        decision = "queue"
+                        job.status = JobStatus.QUEUED
+
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
                             # Persist the decision, then submit under an apply
@@ -1255,7 +1264,8 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         # Blank rows are claimed per job, only once the platform login has
         # succeeded and in the same transaction as the apply attempt.
         pid = profile_id_from_path(profile_path) if profile_path else ""
-        apply_state.release_expired(session)  # lapsed attempts of crashed workers
+        if not settings.agent.dry_run:
+            apply_state.release_expired(session)  # lapsed attempts of crashed workers
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
             exclude_platforms=_API_PLATFORM_ENUMS,
@@ -1306,6 +1316,11 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                     for job in jobs:
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
+                        if settings.agent.dry_run:
+                            # A dry run never claims, owns or records anything.
+                            log.info("dry_run_approved", title=job.title)
+                            stats["applied"] += 1
+                            continue
                         # Re-read the approval right before submitting: the
                         # selection (and a slow login) may be stale after an
                         # Undo, Skip or re-approval under another profile. The

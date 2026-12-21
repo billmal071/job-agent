@@ -28,11 +28,15 @@ attempt can only exist while the status is `APPROVED` or `AUTO_APPROVED`.
 
 Each is a single conditional `UPDATE` that commits immediately.
 
-* `claim(job_id, expected_owner, expected_updated_at, profile)` starts an
-  attempt. It requires the status to be claimable, `updated_at` and the owner
-  to be exactly what the worker selected, and no live attempt. A blank owner is
-  given to the claiming profile in the same statement (`adopted = true`). It
-  does not change `updated_at`, so a reviewer's Undo token stays valid.
+* `claim(job_id, expected_owner, profile)` starts an attempt. It requires the
+  status to be claimable, the owner to be the one the worker selected, and no
+  live attempt. It does not compare `updated_at`: an unrelated edit (such as a
+  bookmark) must not make a worker skip a still-valid approval, while Undo,
+  Skip and a re-approval under another profile are caught by the status, owner
+  and attempt checks. A blank owner is given to the claiming profile in the
+  same statement (`adopted = true`); a different non-blank owner is never taken
+  over. The claim leaves `updated_at` unchanged, so a reviewer's Undo token
+  stays valid while the attempt runs.
 * `heartbeat(attempt)` extends the lease; false means superseded.
 * `finish(attempt, success, ...)` writes the job status and the application
   row in one transaction, only if the attempt id still matches. A failure

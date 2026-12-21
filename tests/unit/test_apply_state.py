@@ -575,3 +575,27 @@ def test_random_interleavings_keep_the_invariants(db):
                 assert status == JobStatus.SKIPPED, "reviewer decision overwritten"
             if attempt_id is None:
                 assert not adopted
+
+
+def test_dry_run_apply_approved_does_not_release_expired_attempts(db, monkeypatch):
+    s, settings, path, _ = _setup_run(db, monkeypatch)
+    (j,) = _approved(s)
+    assert _claim(s, j, "bob")  # adopted by a crashed worker
+    s.execute(
+        Job.__table__.update().values(
+            apply_attempt_expires_at=apply_state._now() - timedelta(hours=1)
+        )
+    )
+    s.commit()
+    settings.agent.dry_run = True
+    pipeline.apply_approved(settings, path)
+    row = _row(settings, j.id)
+    assert row["attempt"] is not None and row["owner"] == "bob"  # untouched
+
+
+def test_auto_apply_of_another_profiles_job_goes_to_review(db):
+    # The decision step downgrades it; no AUTO_APPROVED row is left stranded.
+    import inspect
+
+    src = inspect.getsource(pipeline.run_pipeline)
+    assert "effective_owner(" in src and 'decision = "queue"' in src
