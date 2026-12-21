@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from job_agent.ai.cold_email import ColdEmailGenerator
 from job_agent.ai.client import AIClient
@@ -255,8 +256,13 @@ def _record_outcome(session, attempt, *, retries: int = 3, **outcome) -> bool:
         except Exception:
             session.rollback()
             if n == retries - 1:
-                log.error("apply_outcome_not_recorded", job_id=attempt.job_id)
+                log.error(
+                    "apply_outcome_not_recorded",
+                    job_id=attempt.job_id,
+                    detail="submitted, but the result could not be saved",
+                )
                 raise
+            time.sleep(0.5 * (n + 1))  # ride out a transient database lock
     return False
 
 

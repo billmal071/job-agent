@@ -91,3 +91,11 @@ is a short interval. A reviewer action in that interval cannot stop a submit
 that is already in progress; the page action cannot be made atomic with a
 database row. The attempt guarantees the result is not recorded over the
 reviewer's decision, and that the check happens as late as it reasonably can.
+
+## Known limit: a result that cannot be saved
+
+If the submit succeeded but the database stays unwritable for every retry of
+`finish` (a few seconds of backoff), nothing can be recorded. The run logs
+`apply_outcome_not_recorded` with the job id, and the job stays approved until
+the lease lapses, after which it could be claimed again. Check that job on the
+platform before running Apply Approved again.

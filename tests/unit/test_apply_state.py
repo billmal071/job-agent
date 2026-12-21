@@ -632,6 +632,9 @@ def test_a_successful_submit_is_not_recorded_as_failed_when_persisting_fails(
         return real(session, attempt, **kw)
 
     monkeypatch.setattr(apply_state, "finish", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
     pipeline.apply_approved(settings, path)
     assert seen == [True, True]  # retried as a success, never as a failure
     assert calls == ["j1"]
