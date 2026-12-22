@@ -536,9 +536,9 @@ def _process_approved_queue(
         return errors
 
     log.info("processing_approved_jobs", count=len(approved_jobs))
+    loaded = _selected(approved_jobs)  # owners as selected, before any cleanup
     if not settings.agent.dry_run:
         apply_state.release_expired(session)  # a dry run never writes
-    loaded = _selected(approved_jobs)
 
     by_platform: dict[str, list[Job]] = {}
     for job in approved_jobs:
@@ -1131,6 +1131,9 @@ def run_pipeline(
 
                     matched_skills: list[str] = []
                     if decision == "auto_apply" and not settings.agent.dry_run:
+                        # Persist the new job, its match and the decision first:
+                        # the rollback below must not discard them.
+                        session.commit()
                         try:
                             matched_skills = get_matched_skills_for_job(job)
                         except Exception as e:

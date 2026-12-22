@@ -262,7 +262,13 @@ def test_settings_page_shows_status_and_test_button():
 
 
 def _run_pipeline_with_decisions(
-    monkeypatch, decisions, apply_result, owner="", login_ok=True, held=None
+    monkeypatch,
+    decisions,
+    apply_result,
+    owner="",
+    login_ok=True,
+    held=None,
+    events=None,
 ):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
@@ -316,7 +322,10 @@ def _run_pipeline_with_decisions(
     order = iter(decisions)
 
     monkeypatch.setattr(pipeline, "load_profile", lambda p: {"search": {}})
-    monkeypatch.setattr(pipeline, "get_session", lambda s: MagicMock())
+    session_mock = MagicMock()
+    if events is not None:
+        session_mock.commit.side_effect = lambda: events.append("commit")
+    monkeypatch.setattr(pipeline, "get_session", lambda s: session_mock)
     monkeypatch.setattr(pipeline, "JobRepository", lambda s: repo)
     for name in (
         "MatchResultRepository",
@@ -346,8 +355,20 @@ def _run_pipeline_with_decisions(
     monkeypatch.setattr(
         pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
     )
-    monkeypatch.setattr(pipeline, "decide_job", lambda *a, **k: next(order))
-    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", lambda j: [])
+
+    def _decide(*a, **k):
+        if events is not None:
+            events.append("decide")
+        return next(order)
+
+    monkeypatch.setattr(pipeline, "decide_job", _decide)
+
+    def _skills(j):
+        if events is not None:
+            events.append("prep")
+        return []
+
+    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", _skills)
     monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
     apply_calls = []
     if isinstance(apply_result, Exception):
@@ -422,3 +443,11 @@ def test_held_platform_approvals_are_reported_in_the_run_notes(monkeypatch):
         and "next Run or Apply Approved" in n
         for n in notes
     )
+
+
+def test_new_job_is_committed_before_the_fallible_auto_apply_preparation(monkeypatch):
+    events: list[str] = []
+    _run_pipeline_with_decisions(monkeypatch, ["auto_apply"], True, events=events)
+    # a rollback during preparation must never discard the new job and match
+    decided = events.index("decide")
+    assert "commit" in events[decided : events.index("prep")]
