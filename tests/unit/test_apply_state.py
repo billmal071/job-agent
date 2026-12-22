@@ -988,3 +988,12 @@ def test_count_claimable_by_platform(db):
     s.commit()
     got = JobRepository(s).count_claimable_by_platform([Platform.LINKEDIN], "alice")
     assert got == {Platform.LINKEDIN: 2}
+
+
+def test_toast_undo_sends_token_and_owner_marker():
+    from pathlib import Path
+
+    js = (
+        Path(__file__).parents[2] / "src/job_agent/dashboard/static/js/app.js"
+    ).read_text()
+    assert "token: undo.token" in js and "clear_owner: undo.clear_owner" in js
