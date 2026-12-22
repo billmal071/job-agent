@@ -469,6 +469,14 @@ def _prepare_submission(job: Job) -> tuple[JobPosting, list[str]]:
     return posting, get_matched_skills_for_job(job)
 
 
+def _draft_after_submit(**kwargs) -> None:
+    """Optional follow-up that must never turn a recorded submit into a failure."""
+    try:
+        generate_cold_email_draft(**kwargs)
+    except Exception as e:
+        log.warning("cold_email_draft_failed", error=str(e))
+
+
 def _outcome_unsaved(exc, stats: dict) -> tuple[str, str]:
     """Count and describe a submit whose result could not be saved.
 
@@ -596,7 +604,7 @@ def _process_approved_queue(
                                     title=job.title,
                                     company=job.company,
                                 )
-                                generate_cold_email_draft(
+                                _draft_after_submit(
                                     job=job,
                                     ai_client=ai_client,
                                     settings=settings,
@@ -631,6 +639,7 @@ def _process_approved_queue(
 
                 driver.close()
         except Exception as e:
+            session.rollback()  # a failed statement must not poison the next platform
             log.error("approved_platform_error", platform=plat, error=str(e))
             errors[plat] = _failure_reason(e)
     return errors
@@ -1153,7 +1162,7 @@ def run_pipeline(
                                     )
                                 if result == "applied":
                                     stats["applied"] += 1
-                                    generate_cold_email_draft(
+                                    _draft_after_submit(
                                         job=job,
                                         ai_client=ai_client,
                                         settings=settings,
@@ -1421,7 +1430,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     title=job.title,
                                     company=job.company,
                                 )
-                                generate_cold_email_draft(
+                                _draft_after_submit(
                                     job=job,
                                     ai_client=ai_client,
                                     settings=settings,
@@ -1464,6 +1473,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
 
                     driver.close()
             except Exception as e:
+                session.rollback()  # a failed statement must not poison the next platform
                 log.error("approved_platform_error", platform=plat, error=str(e))
 
         log.info("apply_approved_complete", **stats)

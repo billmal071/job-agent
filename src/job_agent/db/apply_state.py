@@ -191,15 +191,19 @@ def claim(
         stmt = stmt.where(Job.profile_name == expected_owner)
     else:
         stmt = stmt.where(blank_owner(now))
-    res = session.execute(
-        stmt.values(
-            profile_name=profile_id or expected_owner,
-            apply_attempt_id=attempt_id,
-            apply_attempt_expires_at=now + lease,
-            apply_attempt_adopted=adopted,
-            updated_at=Job.updated_at,  # bookkeeping, not a reviewer-visible edit
-        ).execution_options(synchronize_session=False)
-    )
+    try:
+        res = session.execute(
+            stmt.values(
+                profile_name=profile_id or expected_owner,
+                apply_attempt_id=attempt_id,
+                apply_attempt_expires_at=now + lease,
+                apply_attempt_adopted=adopted,
+                updated_at=Job.updated_at,  # bookkeeping, not a reviewer-visible edit
+            ).execution_options(synchronize_session=False)
+        )
+    except Exception:
+        session.rollback()  # leave a usable session for the caller
+        raise
     if not res.rowcount:
         session.rollback()
         return None

@@ -805,3 +805,35 @@ def test_a_real_write_failure_leaves_a_usable_session_for_the_next_job(db, monke
     held = [j for j in rows.values() if j.status == A and j.apply_attempt_id]
     assert len(done) == 1 and len(held) == 1  # the other job is held, not lost
     assert stats["applied"] == 2  # both were submitted
+
+
+def test_claim_database_error_leaves_a_usable_session(db, monkeypatch):
+    s, settings, _ = db
+    (j,) = _approved(s)
+    real = s.execute
+    calls = {"n": 0}
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("disk I/O error")
+        return real(*a, **k)
+
+    monkeypatch.setattr(s, "execute", boom)
+    with pytest.raises(RuntimeError):
+        apply_state.claim(s, j.id, expected_owner="", profile_id="alice")
+    assert apply_state.claim(s, j.id, expected_owner="", profile_id="alice")
+
+
+def test_draft_failure_after_a_recorded_submit_keeps_the_counters(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "")
+
+    def broken(**kw):
+        raise RuntimeError("draft model down")
+
+    monkeypatch.setattr(pipeline, "generate_cold_email_draft", broken)
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["applied"] == 1 and stats["failed"] == 0 and stats["adopted"] == 1
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.APPLIED
