@@ -113,7 +113,7 @@ def approved_apply_count(session, profile_id: str = "") -> int:
     does the number shown on the button.
     """
     conds = [
-        Job.status == JobStatus.APPROVED,
+        Job.status.in_(apply_state.CLAIMABLE),
         Job.platform.not_in(api_platforms()),
     ]
     if profile_id:

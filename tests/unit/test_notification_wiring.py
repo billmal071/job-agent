@@ -261,7 +261,9 @@ def test_settings_page_shows_status_and_test_button():
             assert post.call_count == 1
 
 
-def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result, owner=""):
+def _run_pipeline_with_decisions(
+    monkeypatch, decisions, apply_result, owner="", login_ok=True, held=None
+):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -309,7 +311,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result, owner="")
 
     repo = MagicMock()
     repo.get_by_external_id.side_effect = lambda ext, plat: jobs[ext]
-    repo.list_by_status.return_value = []
+    repo.list_by_status.side_effect = lambda *a, **k: list(held or [])
     order = iter(decisions)
 
     monkeypatch.setattr(pipeline, "load_profile", lambda p: {"search": {}})
@@ -332,7 +334,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result, owner="")
         pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())
     )
     monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_login_driver", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_login_driver", lambda *a, **k: login_ok)
     monkeypatch.setattr(pipeline, "_discover_postings", lambda *a, **k: postings)
     monkeypatch.setattr(
         pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
@@ -361,7 +363,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result, owner="")
 
     sent = MagicMock()
     with patch("job_agent.notifications.notify_all", sent):
-        pipeline.run_pipeline(settings, "p.yaml", "linkedin")
+        sent.result = pipeline.run_pipeline(settings, "p.yaml", "linkedin")
     sent.jobs = jobs
     sent.apply_calls = apply_calls
     return sent
@@ -398,3 +400,20 @@ def test_auto_apply_of_own_or_unowned_job_still_submits(monkeypatch):
             monkeypatch, ["auto_apply"], True, owner=owner
         )
         assert len(sent.apply_calls) == 1
+
+
+def test_held_platform_approvals_are_reported_in_the_run_notes(monkeypatch):
+    from types import SimpleNamespace
+
+    from job_agent.db.models import Platform
+
+    held = [SimpleNamespace(platform=Platform.LINKEDIN)]
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, [], True, login_ok=False, held=held
+    )
+    notes = sent.result["notes"]
+    assert any(
+        "1 approved job not applied because discovery failed" in n
+        and "next Run or Apply Approved" in n
+        for n in notes
+    )

@@ -42,7 +42,10 @@ LEASE = timedelta(minutes=30)
 # Held from the last pre-submit check: once the click may have happened the
 # outcome is unknown until recorded, so the job stays unclaimable much longer.
 SUBMIT_LEASE = timedelta(hours=6)
-CLAIMABLE = frozenset({JobStatus.APPROVED})
+# AUTO_APPROVED is a system decision awaiting its submit: it is claimable too, so
+# an auto-apply that was interrupted (or released) is picked up by the next Run
+# or Apply Approved instead of being stranded.
+CLAIMABLE = frozenset({JobStatus.APPROVED, JobStatus.AUTO_APPROVED})
 
 
 def _now() -> datetime:
@@ -273,7 +276,7 @@ def finish(
         .where(
             Job.id == attempt.job_id,
             Job.apply_attempt_id == attempt.attempt_id,
-            Job.status.in_(CLAIMABLE | {JobStatus.AUTO_APPROVED}),
+            Job.status.in_(CLAIMABLE),
         )
         .values(**values)
         .execution_options(synchronize_session=False)
@@ -328,7 +331,7 @@ def release_expired(session: Session, *, now: datetime | None = None) -> int:
         .where(
             Job.apply_attempt_id.is_not(None),
             Job.apply_attempt_expires_at <= now,
-            Job.status.in_(CLAIMABLE | {JobStatus.AUTO_APPROVED}),
+            Job.status.in_(CLAIMABLE),
         )
         .values(**attempt_clear_values())
         .execution_options(synchronize_session=False)

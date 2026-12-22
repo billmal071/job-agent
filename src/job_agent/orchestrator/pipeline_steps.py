@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import time
 
 from job_agent.ai.cold_email import ColdEmailGenerator
@@ -143,8 +144,13 @@ def apply_to_job(
     attempt: apply_state.Attempt,
     candidate_summary: str,
     matched_skills: list[str],
+    document_dir=None,
 ) -> str:
     """Tailor resume, generate cover letter and submit, under an apply attempt.
+
+    ``document_dir`` (the data directory) scopes the generated files to this
+    attempt, so a superseded worker sharing the directory can never overwrite
+    what the current attempt uploads.
 
     Returns ``"applied"``, ``"failed"`` or ``"superseded"``. The outcome is
     recorded only through ``apply_state.finish`` (guarded by the attempt), so a
@@ -168,12 +174,20 @@ def apply_to_job(
             resolved = True
             return FAILED if ok else SUPERSEDED
 
-        resume_path = resume_tailor.tailor_and_save(posting, matched_skills)
+        doc_kwargs: dict = {}
+        cl_kwargs: dict = {}
+        if document_dir is not None:
+            base = Path(document_dir) / "attempts" / attempt.attempt_id
+            doc_kwargs = {"output_dir": str(base / "resumes")}
+            cl_kwargs = {"output_dir": str(base / "cover_letters")}
+        resume_path = resume_tailor.tailor_and_save(
+            posting, matched_skills, **doc_kwargs
+        )
 
         cl_path = ""
         try:
             cl_path = cover_letter_gen.generate_and_save(
-                posting, candidate_summary, matched_skills
+                posting, candidate_summary, matched_skills, **cl_kwargs
             )
         except Exception as e:
             log.warning(
@@ -195,7 +209,7 @@ def apply_to_job(
             session.rollback()
             resolved = True  # the failure below is the outcome; nothing may replace it
             try:
-                _record_outcome(
+                recorded_failure = _record_outcome(
                     session,
                     attempt,
                     success=False,
@@ -207,6 +221,15 @@ def apply_to_job(
                 raise apply_state.OutcomeNotRecorded(
                     attempt.job_id, False, persist_error
                 ) from e
+            if not recorded_failure:
+                # Superseded meanwhile: the reviewer's decision stands, so this
+                # is not this profile's failure to report.
+                log.info(
+                    "apply_attempt_superseded",
+                    job_id=attempt.job_id,
+                    submission_error=str(e)[:200],
+                )
+                return SUPERSEDED
             raise
 
         # The outcome is known: never record the opposite or release the job,
@@ -322,6 +345,10 @@ def generate_cold_email_draft(
         )
         log.info("cold_email_draft_generated", job_id=job.id, company=job.company)
     except Exception as e:
+        try:
+            session.rollback()  # a failed insert must not poison the next write
+        except Exception:
+            pass
         log.warning(
             "cold_email_draft_failed",
             job_id=job.id,

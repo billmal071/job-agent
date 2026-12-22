@@ -322,7 +322,13 @@ def _render_status(info: dict) -> str:
             ", ".join(
                 f"{k}: {v}"
                 for k, v in result.items()
-                if k not in ("failed_platforms", "searched_platforms", "other_profiles")
+                if k
+                not in (
+                    "failed_platforms",
+                    "searched_platforms",
+                    "other_profiles",
+                    "unsaved_results",
+                )
             )
             if isinstance(result, dict)
             else str(result)
@@ -333,6 +339,21 @@ def _render_status(info: dict) -> str:
                 f"; {others} approved job{'s' if others != 1 else ''} "
                 "belong to other profiles (not applied)"
             )
+        unsaved = result.get("unsaved_results", 0) if isinstance(result, dict) else 0
+        if unsaved:
+            details += (
+                f"; {unsaved} application result{'s' if unsaved != 1 else ''} "
+                "could not be saved: check the platform before running again"
+            )
+            if not (isinstance(result, dict) and "failed_platforms" in result):
+                return (
+                    f'<div id="action-status" data-terminal="1">'
+                    f'<div class="alert alert-warning">'
+                    f'<i class="bi bi-exclamation-triangle"></i> '
+                    f"{escape(info['name'])} completed with warnings &mdash; "
+                    f"{escape(details)}"
+                    f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+                )
         if isinstance(result, dict) and "failed_platforms" in result:
             from job_agent.orchestrator.pipeline import run_outcome
 

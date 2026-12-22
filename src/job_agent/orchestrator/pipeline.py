@@ -490,6 +490,17 @@ def _outcome_unsaved(exc, stats: dict) -> tuple[str, str]:
         submitted=exc.success,
         cause=str(exc.cause)[:200] if exc.cause else "",
     )
+    stats["unsaved_results"] = stats.get("unsaved_results", 0) + 1
+    if "notes" in stats:  # a full Run: also shows in the run notes and warnings
+        stats["notes"].append(
+            f"job {exc.job_id}: "
+            + (
+                "submitted but the result could not be saved; check the platform "
+                "before running again"
+                if exc.success
+                else "submission failed and the result could not be saved"
+            )
+        )
     if exc.success:
         stats["applied"] += 1
         return ("auto_applied", "result not saved")
@@ -568,6 +579,7 @@ def _process_approved_queue(
                     try:
                         posting, matched_skills = _prepare_submission(job)
                     except Exception as e:
+                        session.rollback()  # a failed read must not poison the next claim
                         # Nothing was claimed: the job stays approved.
                         log.error(
                             "approved_job_prepare_failed", job_id=job.id, error=str(e)
@@ -595,6 +607,7 @@ def _process_approved_queue(
                             attempt=attempt,
                             candidate_summary=candidate_summary,
                             matched_skills=matched_skills,
+                            document_dir=settings.data_dir,
                         )
                         if result == "superseded":
                             log.info("approved_job_superseded", job_id=job.id)
@@ -1121,6 +1134,7 @@ def run_pipeline(
                         try:
                             matched_skills = get_matched_skills_for_job(job)
                         except Exception as e:
+                            session.rollback()
                             # Fallible preparation happens before any claim; a
                             # job that cannot be prepared goes to review.
                             log.error(
@@ -1156,6 +1170,7 @@ def run_pipeline(
                                     attempt=attempt,
                                     candidate_summary=candidate_summary,
                                     matched_skills=matched_skills,
+                                    document_dir=settings.data_dir,
                                 )
                                 if result == "superseded":
                                     stats["skipped"] += 1
@@ -1221,9 +1236,36 @@ def run_pipeline(
                 for p in platforms_to_run
                 if p not in failed and not is_api_platform(p)
             ]
+            # Kept deliberately: a platform whose discovery just failed (login
+            # or session trouble) does not get its apply stage in the same run.
+            # Its approvals are left for the next Run or Apply Approved, and
+            # the run says so.
+            held_plats = [
+                Platform(p)
+                for p in platforms_to_run
+                if p in failed and not is_api_platform(p)
+            ]
+            if held_plats:
+                held = job_repo.list_by_status(
+                    JobStatus.APPROVED,
+                    statuses=apply_state.CLAIMABLE,
+                    exclude_platforms=_API_PLATFORM_ENUMS,
+                    platforms=held_plats,
+                    profile_name=profile_id,
+                )
+                for plat_obj in {j.platform for j in held}:
+                    n = sum(1 for j in held if j.platform == plat_obj)
+                    msg = (
+                        f"{plat_obj.value}: {n} approved job"
+                        f"{'s' if n != 1 else ''} not applied because discovery "
+                        "failed this run; left for the next Run or Apply Approved"
+                    )
+                    warnings.append(msg)
+                    stats["notes"].append(msg)
             approved_jobs = (
                 job_repo.list_by_status(
                     JobStatus.APPROVED,
+                    statuses=apply_state.CLAIMABLE,
                     exclude_platforms=_API_PLATFORM_ENUMS,
                     platforms=queue_plats,
                     profile_name=profile_id,
@@ -1331,6 +1373,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             apply_state.release_expired(session)  # lapsed attempts of crashed workers
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
+            statuses=apply_state.CLAIMABLE,
             exclude_platforms=_API_PLATFORM_ENUMS,
             limit=10_000,
             claimable_by=pid or None,
@@ -1394,6 +1437,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         try:
                             posting, matched_skills = _prepare_submission(job)
                         except Exception as e:
+                            session.rollback()  # a failed read must not poison the next claim
                             # Nothing was claimed: the job stays approved.
                             log.error(
                                 "approved_job_prepare_failed",
@@ -1422,6 +1466,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 attempt=attempt,
                                 candidate_summary=candidate_summary,
                                 matched_skills=matched_skills,
+                                document_dir=settings.data_dir,
                             )
                             if result == "superseded":
                                 log.info("approved_job_superseded", job_id=job.id)

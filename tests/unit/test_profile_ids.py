@@ -162,6 +162,15 @@ def test_approve_keeps_existing_owner(tmp_path, monkeypatch):
         reset_engine()
 
 
+DOC_DIRS: list = []
+
+
+def _doc(output_dir, name):
+    """Fake generated-document path; records the directory it was told to use."""
+    DOC_DIRS.append(output_dir)
+    return f"{output_dir}/{name}" if output_dir else name
+
+
 def _patch_apply_env(
     monkeypatch,
     *,
@@ -218,14 +227,18 @@ def _patch_apply_env(
         pipeline,
         "ResumeTailor",
         lambda *a, **k: SimpleNamespace(
-            tailor_and_save=lambda posting, skills: "r.pdf"
+            tailor_and_save=lambda posting, skills, output_dir=None: _doc(
+                output_dir, "r.pdf"
+            )
         ),
     )
     monkeypatch.setattr(
         pipeline,
         "CoverLetterGenerator",
         lambda *a, **k: SimpleNamespace(
-            generate_and_save=lambda posting, summary, skills: "c.pdf"
+            generate_and_save=lambda posting, summary, skills, output_dir=None: _doc(
+                output_dir, "c.pdf"
+            )
         ),
     )
     monkeypatch.setattr(pipeline, "_open_browser", fake_browser)

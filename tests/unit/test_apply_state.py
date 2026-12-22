@@ -752,7 +752,8 @@ def test_submission_failure_details_survive_a_transient_write_error(db, monkeypa
     s.expire_all()
     app = s.query(Application).one()
     assert "platform said no" in app.error_message
-    assert app.resume_path == "r.pdf" and app.cover_letter_path == "c.pdf"
+    assert app.resume_path.endswith("r.pdf")
+    assert app.cover_letter_path.endswith("c.pdf")
 
 
 def test_retry_hands_back_an_adopted_owner_even_when_status_is_unchanged(
@@ -834,3 +835,139 @@ def test_draft_failure_after_a_recorded_submit_keeps_the_counters(db, monkeypatc
     assert stats["applied"] == 1 and stats["failed"] == 0 and stats["adopted"] == 1
     s.expire_all()
     assert s.query(Job).one().status == JobStatus.APPLIED
+
+
+def test_generated_documents_are_scoped_to_the_attempt(db, monkeypatch):
+    from tests.unit import test_profile_ids as helpers
+
+    helpers.DOC_DIRS.clear()
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice", 2)
+    pipeline.apply_approved(settings, path)
+    dirs = [d for d in helpers.DOC_DIRS if d]
+    attempts = {d.split("attempts/")[1].split("/")[0] for d in dirs}
+    assert len(attempts) == 2  # one private directory per attempt
+    assert all(str(settings.data_dir) in d for d in dirs)
+
+
+def test_interrupted_auto_apply_is_picked_up_not_stranded(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    s.add(_job(1, "alice", JobStatus.AUTO_APPROVED))  # stopped before claiming
+    s.add(_job(2, "alice", JobStatus.AUTO_APPROVED))
+    s.commit()
+    j2 = s.query(Job).filter_by(external_id="j2").one()
+    at = apply_state.claim(s, j2.id, expected_owner="alice", profile_id="alice")
+    assert apply_state.release(s, at)  # stopped after claiming, before the submit
+    assert _row(settings, j2.id)["status"] == JobStatus.AUTO_APPROVED
+    stats = pipeline.apply_approved(settings, path)
+    assert sorted(calls) == ["j1", "j2"] and stats["applied"] == 2
+
+
+def test_failure_superseded_while_unrecorded_is_not_reported_as_a_failure(
+    db, monkeypatch
+):
+    def skip_meanwhile(posting):
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        apply_error=RuntimeError("click failed"),
+        on_apply=skip_meanwhile,
+    )
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["failed"] == 0 and stats["skipped"] == 1
+    assert _row(settings, s.query(Job).one().id)["status"] == JobStatus.SKIPPED
+
+
+def test_prep_failure_rolls_the_session_back_and_the_next_job_runs(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice", 2)
+    real = pipeline.get_matched_skills_for_job
+    seen = {"n": 0}
+    rollbacks = {"n": 0}
+    real_rollback = s.rollback
+
+    def counting_rollback():
+        rollbacks["n"] += 1
+        return real_rollback()
+
+    monkeypatch.setattr(s, "rollback", counting_rollback)
+    monkeypatch.setattr(pipeline, "get_session", lambda settings: s)
+
+    def flaky(job):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("read failed")
+        return real(job)
+
+    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", flaky)
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["failed"] == 1 and stats["applied"] == 1 and len(calls) == 1
+    assert rollbacks["n"] >= 1
+
+
+def test_draft_insert_failure_rolls_back_and_the_loop_continues(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from job_agent.orchestrator import pipeline_steps
+
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice", 2)
+
+    class Broken:
+        def __init__(self, session):
+            self.session = session
+
+        def exists_email_for_job(self, *a, **k):
+            return False
+
+        def create(self, **k):
+            # the job already has an application row: a unique violation
+            self.session.add(Application(job_id=k["related_job_id"]))
+            self.session.flush()
+
+    monkeypatch.setattr(pipeline_steps, "OutreachRepository", Broken)
+    monkeypatch.setattr(
+        pipeline_steps,
+        "ColdEmailGenerator",
+        lambda *a, **k: SimpleNamespace(generate=lambda **kw: {}),
+    )
+    monkeypatch.setattr(
+        pipeline, "generate_cold_email_draft", pipeline_steps.generate_cold_email_draft
+    )
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["applied"] == 2 and stats["failed"] == 0
+    s.expire_all()
+    assert {j.status for j in s.query(Job)} == {JobStatus.APPLIED}
+
+
+def test_unsaved_result_is_a_visible_warning(db, monkeypatch):
+    from job_agent.dashboard.routes import actions
+
+    s, settings, path, _ = _setup_run(db, monkeypatch)
+    _approved(s, "")
+    monkeypatch.setattr(
+        apply_state, "finish", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x"))
+    )
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["applied"] == 1 and stats["unsaved_results"] == 1
+    html = actions._render_status(
+        {
+            "task_id": "t",
+            "name": "Apply Approved",
+            "status": "completed",
+            "result": stats,
+        }
+    )
+    assert "alert-warning" in html and "could not be saved" in html
+    assert "unsaved_results" not in html

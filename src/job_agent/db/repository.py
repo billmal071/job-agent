@@ -56,15 +56,18 @@ class JobRepository:
         platforms: Iterable[Platform] | None = None,
         profile_name: str | None = None,
         claimable_by: str | None = None,
+        statuses: Iterable[JobStatus] | None = None,
     ) -> list[Job]:
-        """List jobs by status.
+        """List jobs by status (or by any of ``statuses`` when given).
 
         ``claimable_by=profile_id`` keeps only jobs that profile owns plus
         unowned (blank) ones that no worker is mid-submit on, filtered in SQL
         before the limit. Jobs owned by any other value are never claimable:
         the owner may be a CLI profile this process cannot see.
         """
-        stmt = select(Job).where(Job.status == status)
+        stmt = select(Job).where(
+            Job.status.in_(list(statuses)) if statuses else Job.status == status
+        )
         if exclude_platforms:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
         if platforms is not None:
@@ -81,7 +84,7 @@ class JobRepository:
     ) -> int:
         """APPROVED jobs owned by some profile other than ``profile_id``."""
         stmt = select(func.count()).where(
-            Job.status == JobStatus.APPROVED,
+            Job.status.in_(apply_state.CLAIMABLE),
             Job.profile_name.is_not(None),
             Job.profile_name != "",
             Job.profile_name != profile_id,
