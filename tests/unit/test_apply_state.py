@@ -600,14 +600,6 @@ def test_dry_run_apply_approved_does_not_release_expired_attempts(db, monkeypatc
     assert row["attempt"] is not None and row["owner"] == "bob"  # untouched
 
 
-def test_auto_apply_of_another_profiles_job_goes_to_review(db):
-    # The decision step downgrades it; no AUTO_APPROVED row is left stranded.
-    import inspect
-
-    src = inspect.getsource(pipeline.run_pipeline)
-    assert "effective_owner(" in src and 'decision = "queue"' in src
-
-
 def test_interrupt_after_the_submit_started_is_never_released(db, monkeypatch):
     def interrupt(posting):
         raise KeyboardInterrupt  # outcome of the click is unknown
@@ -681,6 +673,8 @@ def test_preparation_failure_in_the_normal_queue_leaves_the_job_unclaimed(
     s, settings, _, calls = _setup_run(db, monkeypatch)
     _approved(s, "alice")
     jobs = s.query(Job).all()
+    stats = {"applied": 0, "failed": 0, "skipped": 0, "notes": []}
+    alerts = MagicMock()
     monkeypatch.setattr(
         pipeline,
         "get_matched_skills_for_job",
@@ -696,9 +690,12 @@ def test_preparation_failure_in_the_normal_queue_leaves_the_job_unclaimed(
         cover_letter_gen=object(),
         candidate_summary="",
         profile={},
-        stats={"applied": 0, "failed": 0, "skipped": 0},
+        stats=stats,
+        alerts=alerts,
     )
     assert calls == []
+    assert stats["notes"] and "could not be prepared" in stats["notes"][0]
+    alerts.add_job.assert_called_once()
     assert _row(settings, jobs[0].id)["attempt"] is None
 
 

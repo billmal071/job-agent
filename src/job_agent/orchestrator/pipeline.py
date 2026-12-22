@@ -572,6 +572,12 @@ def _process_approved_queue(
                         log.error(
                             "approved_job_prepare_failed", job_id=job.id, error=str(e)
                         )
+                        note = (
+                            f"{job.title}: could not be prepared ({type(e).__name__})"
+                        )
+                        stats.setdefault("notes", []).append(note)
+                        if alerts is not None:
+                            alerts.add_job("failed", job, error=type(e).__name__)
                         continue
                     attempt = _begin_attempt(session, job, owner, owner)
                     if attempt is None:
@@ -1395,6 +1401,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 error=str(e),
                             )
                             stats["failed"] += 1
+                            alerts.add_job("failed", job, error=type(e).__name__)
                             continue
                         attempt = _begin_attempt(session, job, owner, pid or owner)
                         if attempt is None:

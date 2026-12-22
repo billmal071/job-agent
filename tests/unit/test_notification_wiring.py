@@ -261,7 +261,7 @@ def test_settings_page_shows_status_and_test_button():
             assert post.call_count == 1
 
 
-def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
+def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result, owner=""):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -286,6 +286,7 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
             match_result=None,
             match_attempts=0,
             updated_at=None,
+            profile_name=owner,
         )
 
     postings = [
@@ -339,13 +340,16 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
     monkeypatch.setattr(pipeline, "decide_job", lambda *a, **k: next(order))
     monkeypatch.setattr(pipeline, "get_matched_skills_for_job", lambda j: [])
     monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
+    apply_calls = []
     if isinstance(apply_result, Exception):
 
         def _apply(**k):
+            apply_calls.append(k)
             raise apply_result
     else:
 
         def _apply(**k):
+            apply_calls.append(k)
             return "applied" if apply_result else "failed"
 
     monkeypatch.setattr(pipeline, "apply_to_job", _apply)
@@ -358,6 +362,8 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
     sent = MagicMock()
     with patch("job_agent.notifications.notify_all", sent):
         pipeline.run_pipeline(settings, "p.yaml", "linkedin")
+    sent.jobs = jobs
+    sent.apply_calls = apply_calls
     return sent
 
 
@@ -376,3 +382,19 @@ def test_run_pipeline_failure_sends_rate_limited_alert(monkeypatch):
     failed = [c for c in sent.call_args_list if c.args[3] == "failed"]
     # capped individual alerts plus one "suppressed" summary
     assert len(failed) == service.MAX_FAILURE_ALERTS_PER_FLUSH + 1
+
+
+def test_auto_apply_of_another_profiles_job_is_sent_to_review(monkeypatch):
+    from job_agent.db.models import JobStatus
+
+    sent = _run_pipeline_with_decisions(monkeypatch, ["auto_apply"], True, owner="bob")
+    assert sent.apply_calls == []  # nothing was submitted
+    assert sent.jobs["e0"].status == JobStatus.QUEUED
+
+
+def test_auto_apply_of_own_or_unowned_job_still_submits(monkeypatch):
+    for owner in ("", "p"):
+        sent = _run_pipeline_with_decisions(
+            monkeypatch, ["auto_apply"], True, owner=owner
+        )
+        assert len(sent.apply_calls) == 1
