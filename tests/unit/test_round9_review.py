@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from contextlib import nullcontext
 from unittest.mock import MagicMock
@@ -416,12 +415,13 @@ def test_sqlite_path_helper_cases():
 
 
 # ---- (G) quadratic regex ----------------------------------------------------
-def test_paren_exclusion_regex_is_linear_on_whitespace():
+def test_paren_exclusion_regex_is_linear_on_whitespace(monkeypatch):
+    from tests.unit.linear_helpers import assert_linear
+
     text = "(" + " " * 16000 + ")"
-    start = time.perf_counter()
     assert strip_exclusions(text) == text
     assert detect_regions(text) == []
-    assert time.perf_counter() - start < 0.5
+    assert_linear(monkeypatch, lambda: strip_exclusions(text), len(text))
 
 
 def test_nested_exclusion_in_retained_prefix_keeps_later_regions():
@@ -429,11 +429,11 @@ def test_nested_exclusion_in_retained_prefix_keeps_later_regions():
     assert detect_regions(text) == ["US", "Canada", "Europe"]
 
 
-def test_nested_exclusion_cleanup_is_linear():
+def test_nested_exclusion_cleanup_is_linear(monkeypatch):
+    from tests.unit.linear_helpers import assert_linear
+
     text = "(" + "a (except b), " * 20000 + "except c)"
-    start = time.perf_counter()
-    strip_exclusions(text)
-    assert time.perf_counter() - start < 1.0
+    assert_linear(monkeypatch, lambda: strip_exclusions(text), len(text))
 
 
 @pytest.mark.parametrize(

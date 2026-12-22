@@ -193,29 +193,39 @@ def apply_to_job(
             success = driver.apply(posting, resume_path, cover_letter_path=cl_path)
         except Exception as e:
             session.rollback()
-            apply_state.finish(
-                session,
-                attempt,
-                success=False,
-                resume_path=resume_path,
-                cover_letter_path=cl_path,
-                error=str(e),
-            )
-            resolved = True
+            resolved = True  # the failure below is the outcome; nothing may replace it
+            try:
+                _record_outcome(
+                    session,
+                    attempt,
+                    success=False,
+                    resume_path=resume_path,
+                    cover_letter_path=cl_path,
+                    error=str(e),
+                )
+            except Exception as persist_error:
+                raise apply_state.OutcomeNotRecorded(
+                    attempt.job_id, False, persist_error
+                ) from e
             raise
 
         # The outcome is known: never record the opposite or release the job,
         # even if persisting it needs a retry.
         resolved = True
         error = "" if success else "Application submission returned failure"
-        recorded = _record_outcome(
-            session,
-            attempt,
-            success=bool(success),
-            resume_path=resume_path,
-            cover_letter_path=cl_path,
-            error=error,
-        )
+        try:
+            recorded = _record_outcome(
+                session,
+                attempt,
+                success=bool(success),
+                resume_path=resume_path,
+                cover_letter_path=cl_path,
+                error=error,
+            )
+        except Exception as persist_error:
+            raise apply_state.OutcomeNotRecorded(
+                attempt.job_id, bool(success), persist_error
+            ) from persist_error
         if not recorded:
             return SUPERSEDED
         if success:

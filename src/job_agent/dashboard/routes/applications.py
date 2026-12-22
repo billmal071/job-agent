@@ -12,6 +12,7 @@ from flask import Blueprint, render_template, request, current_app, Response, se
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
+from job_agent.db import apply_state
 from job_agent.db.models import Application, ApplicationStatus, JobStatus
 from job_agent.utils.logging import get_logger
 
@@ -202,10 +203,9 @@ def retry(app_id: int):
         job = job_repo.get_by_id(application.job_id)
         if job:
             job.status = JobStatus.APPROVED
-            # Immediately claimable: no attempt (live or lapsed) survives a retry.
-            job.apply_attempt_id = None
-            job.apply_attempt_expires_at = None
-            job.apply_attempt_adopted = False
+            # Immediately claimable: no attempt (live or lapsed) survives a
+            # retry, and an owner it adopted goes back to blank.
+            apply_state.reset_attempt_fields(job)
 
         session.commit()
 

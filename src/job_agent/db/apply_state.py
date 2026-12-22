@@ -49,6 +49,24 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+class OutcomeNotRecorded(Exception):
+    """The submit step ran but its result could not be saved.
+
+    ``success`` is the known result of the submission itself, so callers can
+    report "submitted, not saved" instead of claiming a failed submission. The
+    attempt is left in place (held for ``SUBMIT_LEASE``) for reconciliation.
+    """
+
+    def __init__(self, job_id: int, success: bool, cause: BaseException | None = None):
+        self.job_id = job_id
+        self.success = success
+        self.cause = cause
+        state = "succeeded" if success else "failed"
+        super().__init__(
+            f"submission {state} but the result for job {job_id} could not be saved"
+        )
+
+
 @dataclass(frozen=True)
 class Attempt:
     """A worker's right to submit one job, valid until superseded."""
@@ -121,6 +139,19 @@ def attempt_clear_values() -> dict:
         "apply_attempt_expires_at": None,
         "apply_attempt_adopted": False,
     }
+
+
+def reset_attempt_fields(job: Job) -> None:
+    """Clear a loaded job's attempt (ORM), restoring an adopted blank owner.
+
+    For reviewer code that edits the row without changing its status (the
+    status-change hook covers the rest). Permanent owners are untouched.
+    """
+    if job.apply_attempt_adopted:
+        job.profile_name = ""
+    job.apply_attempt_id = None
+    job.apply_attempt_expires_at = None
+    job.apply_attempt_adopted = False
 
 
 # -- operations ----------------------------------------------------------------

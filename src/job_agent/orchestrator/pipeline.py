@@ -452,6 +452,43 @@ def _begin_attempt(session, job: Job, owner: str, profile_id: str, statuses=None
     )
 
 
+def _prepare_submission(job: Job) -> tuple[JobPosting, list[str]]:
+    """Everything fallible that precedes a submit, done before claiming the job."""
+    posting = JobPosting(
+        external_id=job.external_id,
+        platform=job.platform,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        description=job.description or "",
+        url=job.url,
+        easy_apply=True,
+        remote=job.remote,
+        salary=job.salary,
+    )
+    return posting, get_matched_skills_for_job(job)
+
+
+def _outcome_unsaved(exc, stats: dict) -> tuple[str, str]:
+    """Count and describe a submit whose result could not be saved.
+
+    The submission itself is reported as what it was (applied or failed); the
+    adopted-owner counter is untouched because the owner stays with the held
+    attempt.
+    """
+    log.error(
+        "submission_outcome_not_recorded",
+        job_id=exc.job_id,
+        submitted=exc.success,
+        cause=str(exc.cause)[:200] if exc.cause else "",
+    )
+    if exc.success:
+        stats["applied"] += 1
+        return ("auto_applied", "result not saved")
+    stats["failed"] = stats.get("failed", 0) + 1
+    return ("failed", "result not saved")
+
+
 def _selected(jobs: list[Job]) -> dict[int, str]:
     return {j.id: apply_state.effective_owner(j) for j in jobs}
 
@@ -520,25 +557,20 @@ def _process_approved_queue(
                     # submit time; an Undo, Skip or re-approval during login
                     # invalidates the selection.
                     owner = loaded[job.id]
+                    try:
+                        posting, matched_skills = _prepare_submission(job)
+                    except Exception as e:
+                        # Nothing was claimed: the job stays approved.
+                        log.error(
+                            "approved_job_prepare_failed", job_id=job.id, error=str(e)
+                        )
+                        continue
                     attempt = _begin_attempt(session, job, owner, owner)
                     if attempt is None:
                         log.info("approved_job_no_longer_current")
                         stats["skipped"] += 1
                         continue
                     try:
-                        posting = JobPosting(
-                            external_id=job.external_id,
-                            platform=job.platform,
-                            title=job.title,
-                            company=job.company,
-                            location=job.location,
-                            description=job.description or "",
-                            url=job.url,
-                            easy_apply=True,
-                            remote=job.remote,
-                            salary=job.salary,
-                        )
-                        matched_skills = get_matched_skills_for_job(job)
                         result = apply_to_job(
                             job=job,
                             posting=posting,
@@ -579,6 +611,8 @@ def _process_approved_queue(
                                     company=job.company,
                                     platform=plat,
                                 )
+                    except apply_state.OutcomeNotRecorded as e:
+                        pending = _outcome_unsaved(e, stats)
                     except Exception as e:
                         # apply_to_job already resolved the attempt.
                         log.error(
@@ -1067,6 +1101,19 @@ def run_pipeline(
                         decision = "queue"
                         job.status = JobStatus.QUEUED
 
+                    matched_skills: list[str] = []
+                    if decision == "auto_apply" and not settings.agent.dry_run:
+                        try:
+                            matched_skills = get_matched_skills_for_job(job)
+                        except Exception as e:
+                            # Fallible preparation happens before any claim; a
+                            # job that cannot be prepared goes to review.
+                            log.error(
+                                "auto_apply_prepare_failed", job_id=job.id, error=str(e)
+                            )
+                            decision = "queue"
+                            job.status = JobStatus.QUEUED
+
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
                             # Persist the decision, then submit under an apply
@@ -1084,7 +1131,6 @@ def run_pipeline(
                                 stats["skipped"] += 1
                                 continue
                             try:
-                                matched_skills = get_matched_skills_for_job(job)
                                 result = apply_to_job(
                                     job=job,
                                     posting=posting,
@@ -1114,6 +1160,8 @@ def run_pipeline(
                                         profile=profile,
                                         session=session,
                                     )
+                            except apply_state.OutcomeNotRecorded as e:
+                                pending = _outcome_unsaved(e, stats)
                             except Exception as e:
                                 log.error(
                                     "apply_error",
@@ -1328,6 +1376,17 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         # commits at once (no write transaction is held across
                         # the slow submit).
                         owner = loaded[job.id]
+                        try:
+                            posting, matched_skills = _prepare_submission(job)
+                        except Exception as e:
+                            # Nothing was claimed: the job stays approved.
+                            log.error(
+                                "approved_job_prepare_failed",
+                                job_id=job.id,
+                                error=str(e),
+                            )
+                            stats["failed"] += 1
+                            continue
                         attempt = _begin_attempt(session, job, owner, pid or owner)
                         if attempt is None:
                             log.info("approved_job_no_longer_current")
@@ -1337,19 +1396,6 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                             stats["adopted"] += 1
                             log.info("approved_job_adopted", job_id=job.id, profile=pid)
                         try:
-                            posting = JobPosting(
-                                external_id=job.external_id,
-                                platform=job.platform,
-                                title=job.title,
-                                company=job.company,
-                                location=job.location,
-                                description=job.description or "",
-                                url=job.url,
-                                easy_apply=True,
-                                remote=job.remote,
-                                salary=job.salary,
-                            )
-                            matched_skills = get_matched_skills_for_job(job)
                             result = apply_to_job(
                                 job=job,
                                 posting=posting,
@@ -1394,6 +1440,8 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     company=job.company,
                                     platform=plat,
                                 )
+                        except apply_state.OutcomeNotRecorded as e:
+                            pending = _outcome_unsaved(e, stats)
                         except Exception as e:
                             # apply_to_job already resolved the attempt (a
                             # failure restores an owner this attempt adopted).

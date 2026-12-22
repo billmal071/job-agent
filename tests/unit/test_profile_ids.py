@@ -951,15 +951,14 @@ def test_region_exclusions_brackets_depth_and_workplace_phrases(text, expected):
     assert detect_regions_for(text) == expected
 
 
-def test_deeply_nested_exclusions_stay_linear():
-    import time
-
+def test_deeply_nested_exclusions_stay_linear(monkeypatch):
     from job_agent.utils.job_text import strip_exclusions
 
+    from tests.unit.linear_helpers import assert_linear
+
     text = "(" * 20000 + "except x" + ")" * 20000 + ", canada"
-    start = time.perf_counter()
+    assert_linear(monkeypatch, lambda: strip_exclusions(text), len(text))
     assert strip_exclusions(text).endswith(", canada")
-    assert time.perf_counter() - start < 1.0
 
 
 def test_empty_square_bracket_exclusion_is_exclusion_only():
@@ -969,31 +968,27 @@ def test_empty_square_bracket_exclusion_is_exclusion_only():
     assert classify_remote("Boston [except downtown]", remote_board=True)[0] is False
 
 
-def test_nested_exclusion_cost_grows_linearly():
-    import time
-
+def test_nested_exclusion_cost_grows_linearly(monkeypatch):
     from job_agent.utils.job_text import strip_exclusions
 
-    def run(n):
+    from tests.unit.linear_helpers import scanned_chars
+
+    def cost(n):
         text = "(" * n + "a except x" + ")" * n + ", canada"
-        start = time.perf_counter()
-        out = strip_exclusions(text)
-        return time.perf_counter() - start, out
+        return scanned_chars(monkeypatch, lambda: strip_exclusions(text))
 
-    small, out = run(20000)
-    assert out.endswith(", canada")
-    big, _ = run(80000)
-    assert big < max(small, 0.01) * 12  # 4x input; quadratic would be ~16x+
+    small, big = cost(20000), cost(80000)
+    # Exactly proportional for a linear parser; quadratic would be ~16x.
+    assert big <= small * 4.5
 
 
-def test_unmatched_openers_stay_linear_and_keep_their_text():
-    import time
-
+def test_unmatched_openers_stay_linear_and_keep_their_text(monkeypatch):
     from job_agent.utils.job_text import strip_exclusions
 
-    start = time.perf_counter()
-    out = strip_exclusions("(" * 20000 + "x")
-    assert out == "(" * 20000 + "x"
-    assert time.perf_counter() - start < 1.0
+    from tests.unit.linear_helpers import assert_linear
+
+    text = "(" * 20000 + "x"
+    assert_linear(monkeypatch, lambda: strip_exclusions(text), len(text))
+    assert strip_exclusions(text) == text
     assert strip_exclusions("us ((a except b) c, canada") == "us ((a) c, canada"
     assert strip_exclusions("(unclosed except x, canada") == "(unclosed "

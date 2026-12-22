@@ -443,28 +443,34 @@ def test_retry_is_immediately_claimable(tmp_path, monkeypatch):
 
 
 def test_no_write_transaction_is_open_during_the_slow_steps(db, monkeypatch):
-    seen = {}
+    done = {}
 
-    def other_writer(posting=None):
-        # A second connection must be able to write while the worker is busy.
-        other = get_session(settings)
-        try:
-            JobRepository(other).toggle_bookmark(other.query(Job).one().id)
-            other.commit()
-            seen["wrote"] = True
-        finally:
-            other.close()
+    def writer(stage):
+        def write(posting=None):
+            # A second connection must be able to write while the worker is busy.
+            other = get_session(settings)
+            try:
+                JobRepository(other).toggle_bookmark(other.query(Job).one().id)
+                other.commit()
+                done[stage] = True
+            finally:
+                other.close()
+
+        return write
 
     s, settings, path, calls = _setup_run(
         db,
         monkeypatch,
-        on_login=other_writer,
-        on_open=other_writer,
-        on_apply=other_writer,
+        on_login=writer("login"),
+        on_open=writer("open"),
+        on_apply=writer("submit"),
     )
     _approved(s, "alice")
-    pipeline.apply_approved(settings, path)
-    assert seen.get("wrote") and calls == ["j1"]
+    stats = pipeline.apply_approved(settings, path)
+    assert done == {"login": True, "open": True, "submit": True}
+    assert calls == ["j1"] and stats["applied"] == 1 and stats["failed"] == 0
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.APPLIED
 
 
 # ---- sequence / invariant test ----------------------------------------------
@@ -651,3 +657,122 @@ def test_after_the_submit_check_the_job_is_not_reclaimable_for_hours(db):
     assert _claim(s, j, "alice", now=soon) is None  # outcome still unknown
     much_later = apply_state._now() + timedelta(hours=7)
     assert _claim(s, j, "alice", now=much_later) is not None
+
+
+def test_preparation_failure_leaves_the_job_unclaimed(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "")
+
+    def broken(job):
+        raise RuntimeError("match result unreadable")
+
+    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", broken)
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == [] and stats["failed"] == 1 and stats["adopted"] == 0
+    row = _row(settings, s.query(Job).one().id)
+    assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
+
+
+def test_preparation_failure_in_the_normal_queue_leaves_the_job_unclaimed(
+    db, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    s, settings, _, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice")
+    jobs = s.query(Job).all()
+    monkeypatch.setattr(
+        pipeline,
+        "get_matched_skills_for_job",
+        lambda job: (_ for _ in ()).throw(RuntimeError("unreadable")),
+    )
+    pipeline._process_approved_queue(
+        approved_jobs=jobs,
+        settings=settings,
+        session=s,
+        app_repo=MagicMock(),
+        ai_client=object(),
+        resume_tailor=object(),
+        cover_letter_gen=object(),
+        candidate_summary="",
+        profile={},
+        stats={"applied": 0, "failed": 0, "skipped": 0},
+    )
+    assert calls == []
+    assert _row(settings, jobs[0].id)["attempt"] is None
+
+
+def _all_writes_fail(monkeypatch):
+    def broken(session, attempt, **kw):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(apply_state, "finish", broken)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+
+
+def test_unrecorded_success_is_reported_as_submitted_not_failed(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "")
+    _all_writes_fail(monkeypatch)
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == ["j1"]
+    assert stats["applied"] == 1 and stats["failed"] == 0
+    assert stats["adopted"] == 1  # the owner stays with the held attempt
+    row = _row(settings, s.query(Job).one().id)
+    assert row["attempt"] is not None and row["owner"] == "alice"
+
+
+def test_unrecorded_failure_is_counted_failed_and_keeps_the_adoption(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch, submitted=False)
+    _approved(s, "")
+    _all_writes_fail(monkeypatch)
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["failed"] == 1 and stats["applied"] == 0 and stats["adopted"] == 1
+
+
+def test_submission_failure_details_survive_a_transient_write_error(db, monkeypatch):
+    s, settings, path, _ = _setup_run(
+        db, monkeypatch, apply_error=RuntimeError("platform said no")
+    )
+    _approved(s, "alice")
+    real = apply_state.finish
+    seen = []
+
+    def flaky(session, attempt, **kw):
+        seen.append(dict(kw))
+        if len(seen) == 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt, **kw)
+
+    monkeypatch.setattr(apply_state, "finish", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    pipeline.apply_approved(settings, path)
+    assert len(seen) == 2 and seen[0] == seen[1]  # the same outcome was retried
+    s.expire_all()
+    app = s.query(Application).one()
+    assert "platform said no" in app.error_message
+    assert app.resume_path == "r.pdf" and app.cover_letter_path == "c.pdf"
+
+
+def test_retry_hands_back_an_adopted_owner_even_when_status_is_unchanged(
+    tmp_path, monkeypatch
+):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "", JobStatus.APPROVED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(Application(job_id=job.id, status=ApplicationStatus.FAILED))
+    s.commit()
+    assert apply_state.claim(s, job.id, expected_owner="", profile_id="alice")
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+    row = _row(settings, job.id)
+    assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
+    s.close()
+    reset_engine()

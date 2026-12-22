@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 
 import pytest
 from click.testing import CliRunner
@@ -137,9 +136,9 @@ def test_strip_exclusions_parity(text, expected):
     assert strip_exclusions(text) == expected
 
 
-def test_unclosed_exclusions_are_linear():
-    start = time.perf_counter()
+def test_unclosed_exclusions_are_linear(monkeypatch):
+    from tests.unit.linear_helpers import assert_linear
+
     for n in (4000, 8000):
-        strip_exclusions("(" + "except " * n)
-        strip_exclusions("(" + "a except " * n)
-    assert time.perf_counter() - start < 1.0
+        for text in ("(" + "except " * n, "(" + "a except " * n):
+            assert_linear(monkeypatch, lambda: strip_exclusions(text), len(text))
