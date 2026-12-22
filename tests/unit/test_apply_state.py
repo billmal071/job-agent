@@ -971,3 +971,20 @@ def test_unsaved_result_is_a_visible_warning(db, monkeypatch):
     )
     assert "alert-warning" in html and "could not be saved" in html
     assert "unsaved_results" not in html
+
+
+def test_count_claimable_by_platform(db):
+    from job_agent.db.models import Platform
+
+    s, _, _ = db
+    s.add_all(
+        [
+            _job(1, "alice", A),
+            _job(2, "alice", JobStatus.AUTO_APPROVED),
+            _job(3, "bob", A),
+            _job(4, "alice", JobStatus.MATCHED),
+        ]
+    )
+    s.commit()
+    got = JobRepository(s).count_claimable_by_platform([Platform.LINKEDIN], "alice")
+    assert got == {Platform.LINKEDIN: 2}

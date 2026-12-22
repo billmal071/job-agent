@@ -1246,15 +1246,8 @@ def run_pipeline(
                 if p in failed and not is_api_platform(p)
             ]
             if held_plats:
-                held = job_repo.list_by_status(
-                    JobStatus.APPROVED,
-                    statuses=apply_state.CLAIMABLE,
-                    exclude_platforms=_API_PLATFORM_ENUMS,
-                    platforms=held_plats,
-                    profile_name=profile_id,
-                )
-                for plat_obj in {j.platform for j in held}:
-                    n = sum(1 for j in held if j.platform == plat_obj)
+                held = job_repo.count_claimable_by_platform(held_plats, profile_id)
+                for plat_obj, n in held.items():
                     msg = (
                         f"{plat_obj.value}: {n} approved job"
                         f"{'s' if n != 1 else ''} not applied because discovery "

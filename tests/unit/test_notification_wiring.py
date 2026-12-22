@@ -311,7 +311,8 @@ def _run_pipeline_with_decisions(
 
     repo = MagicMock()
     repo.get_by_external_id.side_effect = lambda ext, plat: jobs[ext]
-    repo.list_by_status.side_effect = lambda *a, **k: list(held or [])
+    repo.list_by_status.return_value = []
+    repo.count_claimable_by_platform.return_value = dict(held or {})
     order = iter(decisions)
 
     monkeypatch.setattr(pipeline, "load_profile", lambda p: {"search": {}})
@@ -334,7 +335,13 @@ def _run_pipeline_with_decisions(
         pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())
     )
     monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_login_driver", lambda *a, **k: login_ok)
+
+    def _login(*a, **k):
+        if isinstance(login_ok, Exception):
+            raise login_ok
+        return login_ok
+
+    monkeypatch.setattr(pipeline, "_login_driver", _login)
     monkeypatch.setattr(pipeline, "_discover_postings", lambda *a, **k: postings)
     monkeypatch.setattr(
         pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
@@ -403,13 +410,11 @@ def test_auto_apply_of_own_or_unowned_job_still_submits(monkeypatch):
 
 
 def test_held_platform_approvals_are_reported_in_the_run_notes(monkeypatch):
-    from types import SimpleNamespace
-
     from job_agent.db.models import Platform
 
-    held = [SimpleNamespace(platform=Platform.LINKEDIN)]
+    held = {Platform.LINKEDIN: 1}
     sent = _run_pipeline_with_decisions(
-        monkeypatch, [], True, login_ok=False, held=held
+        monkeypatch, [], True, login_ok=RuntimeError("login broke"), held=held
     )
     notes = sent.result["notes"]
     assert any(

@@ -94,6 +94,21 @@ class JobRepository:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
         return int(self.session.scalar(stmt) or 0)
 
+    def count_claimable_by_platform(
+        self, platforms: Iterable[Platform], profile_name: str
+    ) -> dict[Platform, int]:
+        """Approved (claimable) jobs of ``profile_name`` per given platform."""
+        stmt = (
+            select(Job.platform, func.count())
+            .where(
+                Job.status.in_(apply_state.CLAIMABLE),
+                Job.platform.in_(list(platforms)),
+                Job.profile_name == profile_name,
+            )
+            .group_by(Job.platform)
+        )
+        return {plat: n for plat, n in self.session.execute(stmt)}
+
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)
 
