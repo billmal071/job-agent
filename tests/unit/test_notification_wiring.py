@@ -269,6 +269,9 @@ def _run_pipeline_with_decisions(
     login_ok=True,
     held=None,
     events=None,
+    new_jobs=False,
+    dry_run=False,
+    discover_only=False,
 ):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
@@ -278,8 +281,9 @@ def _run_pipeline_with_decisions(
     from job_agent.orchestrator import pipeline
 
     settings = _settings()
-    settings.agent.dry_run = False
+    settings.agent.dry_run = dry_run
     jobs = {}
+    created = []
 
     def _mk(i):
         return SimpleNamespace(
@@ -307,6 +311,9 @@ def _run_pipeline_with_decisions(
                 location="Remote",
                 description="d",
                 url=f"https://x/{i}",
+                salary=None,
+                easy_apply=False,
+                remote=False,
             ),
             False,
         )
@@ -316,7 +323,15 @@ def _run_pipeline_with_decisions(
         jobs[f"e{i}"] = _mk(i)
 
     repo = MagicMock()
-    repo.get_by_external_id.side_effect = lambda ext, plat: jobs[ext]
+    repo.get_by_external_id.side_effect = lambda ext, plat: (
+        None if new_jobs else jobs[ext]
+    )
+
+    def _create(**kw):
+        created.append(kw)
+        return jobs[kw["external_id"]]
+
+    repo.create.side_effect = _create
     repo.list_by_status.return_value = []
     repo.count_claimable_by_platform.return_value = dict(held or {})
     order = iter(decisions)
@@ -391,8 +406,11 @@ def _run_pipeline_with_decisions(
 
     sent = MagicMock()
     with patch("job_agent.notifications.notify_all", sent):
-        sent.result = pipeline.run_pipeline(settings, "p.yaml", "linkedin")
+        sent.result = pipeline.run_pipeline(
+            settings, "p.yaml", "linkedin", discover_only=discover_only
+        )
     sent.jobs = jobs
+    sent.created = created
     sent.apply_calls = apply_calls
     return sent
 
@@ -451,3 +469,13 @@ def test_new_job_is_committed_before_the_fallible_auto_apply_preparation(monkeyp
     # a rollback during preparation must never discard the new job and match
     decided = events.index("decide")
     assert "commit" in events[decided : events.index("prep")]
+
+
+def test_new_jobs_stay_unowned_in_read_only_runs(monkeypatch):
+    for kwargs in ({"discover_only": True}, {"dry_run": True}):
+        sent = _run_pipeline_with_decisions(
+            monkeypatch, ["queue"], True, new_jobs=True, **kwargs
+        )
+        assert sent.created and sent.created[0]["profile_name"] == ""
+    sent = _run_pipeline_with_decisions(monkeypatch, ["queue"], True, new_jobs=True)
+    assert sent.created[0]["profile_name"] == "p"

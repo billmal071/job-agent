@@ -1016,7 +1016,8 @@ def run_pipeline(
                             salary=posting.salary,
                             easy_apply=posting.easy_apply,
                             remote=posting.remote,
-                            profile_name=profile_id,
+                            # Search Only and dry runs never take ownership.
+                            profile_name="" if read_only else profile_id,
                             **_job_extras(posting),
                         )
                     else:
