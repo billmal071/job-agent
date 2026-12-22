@@ -776,3 +776,32 @@ def test_retry_hands_back_an_adopted_owner_even_when_status_is_unchanged(
     assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
     s.close()
     reset_engine()
+
+
+def test_a_real_write_failure_leaves_a_usable_session_for_the_next_job(db, monkeypatch):
+    from sqlalchemy import event
+
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice", 2)
+    failures = {"left": 3}  # every retry for the first job's result fails
+
+    def flaky_insert(mapper, connection, target):
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise RuntimeError("disk I/O error")
+
+    event.listen(Application, "before_insert", flaky_insert)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    try:
+        stats = pipeline.apply_approved(settings, path)
+    finally:
+        event.remove(Application, "before_insert", flaky_insert)
+    assert calls == ["j2", "j1"] or calls == ["j1", "j2"]
+    s.expire_all()
+    rows = {j.external_id: j for j in s.query(Job)}
+    done = [j for j in rows.values() if j.status == JobStatus.APPLIED]
+    held = [j for j in rows.values() if j.status == A and j.apply_attempt_id]
+    assert len(done) == 1 and len(held) == 1  # the other job is held, not lost
+    assert stats["applied"] == 2  # both were submitted
