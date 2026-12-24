@@ -302,12 +302,12 @@ def test_skip_undo_restores_approved(env):
 def test_apply_approved_button_and_labels(env):
     c, _ = env
     html = c.get("/").data.decode()
-    # one approved job plus one auto-approved job awaiting its submit
-    assert "Apply approved (2)" in html
+    # the unowned auto-approved job is not adoptable: only the approved one counts
+    assert "Apply approved (1)" in html
     assert "hx-confirm" in html
     assert "Approve for apply" in html
     assert 'id="apply-approved-wrap"' in html
-    assert "Apply approved (2)" in c.get("/feed/approved-action").data.decode()
+    assert "Apply approved (1)" in c.get("/feed/approved-action").data.decode()
 
 
 def test_queue_count_matches_feed_queued_stat(env):
