@@ -272,6 +272,9 @@ def _run_pipeline_with_decisions(
     new_jobs=False,
     dry_run=False,
     discover_only=False,
+    repo_out=None,
+    skills_error=None,
+    repo_setup=None,
 ):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
@@ -323,6 +326,10 @@ def _run_pipeline_with_decisions(
         jobs[f"e{i}"] = _mk(i)
 
     repo = MagicMock()
+    if repo_out is not None:
+        repo_out["repo"] = repo
+    if repo_setup is not None:
+        repo_setup(repo)
     repo.get_by_external_id.side_effect = lambda ext, plat: (
         None if new_jobs else jobs[ext]
     )
@@ -381,6 +388,8 @@ def _run_pipeline_with_decisions(
     def _skills(j):
         if events is not None:
             events.append("prep")
+        if skills_error is not None:
+            raise skills_error
         return []
 
     monkeypatch.setattr(pipeline, "get_matched_skills_for_job", _skills)

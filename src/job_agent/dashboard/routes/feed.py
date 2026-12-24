@@ -16,6 +16,7 @@ from job_agent.dashboard.routes.actions import (
     profiles_dir_display,
 )
 from job_agent.config import profile_id_from_path
+from job_agent.dashboard.documents import find_resume_pdf
 from job_agent.db import apply_state
 from job_agent.db.models import (
     Application,
@@ -853,7 +854,7 @@ def panel(job_id: int):
             matched_skills=parse_json_list(match.matched_skills) if match else [],
             missing_skills=parse_json_list(match.missing_skills) if match else [],
             red_flags=parse_json_list(match.red_flags) if match else [],
-            has_resume_pdf=(resume_dir / f"{safe_name}.pdf").exists(),
+            has_resume_pdf=find_resume_pdf(settings, job) is not None,
             has_resume_md=(resume_dir / f"{safe_name}.md").exists(),
             application=job.application,
         )

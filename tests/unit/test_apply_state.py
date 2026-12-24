@@ -997,3 +997,142 @@ def test_toast_undo_sends_token_and_owner_marker():
         Path(__file__).parents[2] / "src/job_agent/dashboard/static/js/app.js"
     ).read_text()
     assert "token: undo.token" in js and "clear_owner: undo.clear_owner" in js
+
+
+# ---- documents, dry-run decisions and the guarded fallback ------------------
+
+
+def _job_with_pdf(settings, tmp_path, recorded_inside=True):
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLIED))
+    s.commit()
+    job = s.query(Job).one()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir(exist_ok=True)
+    pdf_dir = (
+        settings.data_dir / "attempts" / "abc123" / "resumes"
+        if recorded_inside
+        else outside
+    )
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    pdf = pdf_dir / "r.pdf"
+    pdf.write_bytes(b"%PDF-1.4 attempt")
+    s.add(
+        Application(
+            job_id=job.id, status=ApplicationStatus.SUBMITTED, resume_path=str(pdf)
+        )
+    )
+    s.commit()
+    jid = job.id
+    s.close()
+    return jid, pdf
+
+
+def test_job_views_find_the_attempt_scoped_pdf(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # data_dir lives under HOME
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    jid, pdf = _job_with_pdf(settings, tmp_path)
+    with app.test_client() as c:
+        r = c.get(f"/jobs/{jid}/download-resume")
+        assert r.status_code == 200 and r.data == b"%PDF-1.4 attempt"
+        assert "Draft saved" not in c.get(f"/feed/{jid}/panel").data.decode()
+    reset_engine()
+
+
+def test_resume_download_never_serves_a_file_outside_the_data_dir(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # data_dir lives under HOME
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    jid, pdf = _job_with_pdf(settings, tmp_path, recorded_inside=False)
+    with app.test_client() as c:
+        assert c.get(f"/jobs/{jid}/download-resume").status_code == 404
+    reset_engine()
+
+
+def test_find_resume_pdf_falls_back_to_the_legacy_flat_file(tmp_path):
+    from types import SimpleNamespace
+
+    from job_agent.dashboard.documents import find_resume_pdf
+
+    settings = SimpleNamespace(data_dir=tmp_path)
+    job = SimpleNamespace(company="Co One", external_id="x1", application=None)
+    assert find_resume_pdf(settings, job) is None
+    flat = tmp_path / "resumes"
+    flat.mkdir()
+    (flat / "Co_One_x1.pdf").write_bytes(b"pdf")
+    assert find_resume_pdf(settings, job) == flat / "Co_One_x1.pdf"
+    # a recorded traversal path is ignored in favour of the flat file
+    job.application = SimpleNamespace(resume_path="../../etc/passwd.pdf")
+    assert find_resume_pdf(settings, job) == flat / "Co_One_x1.pdf"
+
+
+def test_blank_auto_approved_job_is_not_claimable_by_selection(db):
+    from sqlalchemy import select
+
+    s, _, _ = db
+    s.add_all(
+        [
+            _job(1, "", JobStatus.AUTO_APPROVED),  # e.g. left by an old dry run
+            _job(2, "alice", JobStatus.AUTO_APPROVED),  # interrupted auto-apply
+            _job(3, "", A),
+        ]
+    )
+    s.commit()
+    got = s.scalars(
+        select(Job).where(
+            Job.status.in_(apply_state.CLAIMABLE), apply_state.claimable_by("alice")
+        )
+    ).all()
+    assert sorted(j.external_id for j in got) == ["j2", "j3"]
+
+
+def test_dry_run_auto_apply_leaves_the_job_for_review(monkeypatch):
+    from job_agent.db.models import JobStatus as JS
+    from tests.unit.test_notification_wiring import _run_pipeline_with_decisions
+
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, ["auto_apply"], True, dry_run=True, owner="p"
+    )
+    assert sent.apply_calls == []
+    assert sent.jobs["e0"].status == JS.QUEUED  # never a claimable AUTO_APPROVED
+
+
+def test_prep_failure_fallback_is_a_conditional_transition(monkeypatch):
+    from tests.unit import test_notification_wiring as w
+
+    holder = {}
+    sent = w._run_pipeline_with_decisions(
+        monkeypatch,
+        ["auto_apply"],
+        True,
+        owner="p",
+        repo_out=holder,
+        skills_error=RuntimeError("unreadable"),
+    )
+    args = holder["repo"].transition_status.call_args.args
+    # only the still-current AUTO_APPROVED decision may be queued
+    assert args[1] == JobStatus.QUEUED
+    assert args[2] == frozenset({JobStatus.AUTO_APPROVED})
+    assert sent.apply_calls == []
+
+
+def test_prep_failure_keeps_a_reviewers_change(monkeypatch):
+    from tests.unit import test_notification_wiring as w
+
+    holder = {}
+
+    def reviewer_won(repo):
+        repo.transition_status.return_value = False  # status changed meanwhile
+
+    sent = w._run_pipeline_with_decisions(
+        monkeypatch,
+        ["auto_apply"],
+        True,
+        owner="p",
+        repo_out=holder,
+        skills_error=RuntimeError("unreadable"),
+        repo_setup=reviewer_won,
+    )
+    assert sent.apply_calls == []
+    assert sent.result["queued"] == 0  # not counted as queued

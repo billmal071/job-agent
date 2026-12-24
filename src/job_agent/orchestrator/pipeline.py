@@ -1144,8 +1144,20 @@ def run_pipeline(
                             log.error(
                                 "auto_apply_prepare_failed", job_id=job.id, error=str(e)
                             )
-                            decision = "queue"
-                            job.status = JobStatus.QUEUED
+                            # Conditional: only the still-current auto decision
+                            # is queued; a reviewer's change in the meantime
+                            # (a Skip, a re-approval) is preserved.
+                            queued_ok = job_repo.transition_status(
+                                job.id,
+                                JobStatus.QUEUED,
+                                frozenset({JobStatus.AUTO_APPROVED}),
+                            )
+                            session.commit()
+                            if queued_ok:
+                                session.refresh(job)
+                                decision = "queue"
+                            else:
+                                decision = "skip"
 
                     if decision == "auto_apply":
                         if not settings.agent.dry_run:
@@ -1208,6 +1220,9 @@ def run_pipeline(
                                 pending = ("failed", type(e).__name__)
                         else:
                             stats["applied"] += 1  # dry run counts
+                            # A hypothetical decision must not become claimable
+                            # work: leave it for review, like Search Only does.
+                            job.status = JobStatus.QUEUED
                     elif decision == "queue":
                         stats["queued"] += 1
                         pending = ("queued", "")

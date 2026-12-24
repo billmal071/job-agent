@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, render_template, request, current_app, send_file
 
+from job_agent.dashboard.documents import find_resume_pdf
 from job_agent.db.session import get_session
 from job_agent.db.repository import JobRepository
 from job_agent.db.models import JobStatus, Platform
@@ -186,7 +187,6 @@ def detail(job_id: int):
         # Check for existing tailored resume
         resume_dir = Path(settings.data_dir / "resumes")
         safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
-        existing_pdf = resume_dir / f"{safe_name}.pdf"
         existing_md = resume_dir / f"{safe_name}.md"
 
         back_url = (
@@ -202,7 +202,7 @@ def detail(job_id: int):
             matched_skills=matched_skills,
             missing_skills=missing_skills,
             red_flags=red_flags,
-            has_resume_pdf=existing_pdf.exists(),
+            has_resume_pdf=find_resume_pdf(settings, job) is not None,
             has_resume_md=existing_md.exists(),
         )
     finally:
@@ -319,11 +319,10 @@ def download_resume(job_id: int):
         if job is None:
             return "Job not found", 404
 
-        resume_dir = Path(settings.data_dir / "resumes")
         safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
-        pdf_path = resume_dir / f"{safe_name}.pdf"
+        pdf_path = find_resume_pdf(settings, job)
 
-        if not pdf_path.exists():
+        if pdf_path is None:
             return "Resume PDF not found. Generate a preview first.", 404
 
         return send_file(

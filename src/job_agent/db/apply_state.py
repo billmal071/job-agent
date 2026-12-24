@@ -109,8 +109,13 @@ def blank_owner(now: datetime | None = None):
 
 def claimable_by(profile_id: str, now: datetime | None = None):
     """SQL: rows ``profile_id`` may select: its own and blank-owned, not in flight."""
+    # A blank owner may only be adopted for an explicit approval: an
+    # AUTO_APPROVED job is its own profile's pending decision.
     return and_(
-        or_(Job.profile_name == profile_id, blank_owner(now)),
+        or_(
+            Job.profile_name == profile_id,
+            and_(blank_owner(now), Job.status == JobStatus.APPROVED),
+        ),
         ~live_attempt(now),
     )
 
