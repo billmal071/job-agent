@@ -187,8 +187,14 @@ class JobRepository:
         allowed_from: frozenset[JobStatus],
         *,
         expected_updated_at: datetime | None = None,
+        require_no_attempt: bool = False,
     ) -> bool:
         """Atomic compare-and-set: update only if current status is allowed.
+
+        ``require_no_attempt`` additionally refuses a job a worker is mid-submit
+        on (for system fallbacks that must not cancel someone's live attempt;
+        reviewer actions leave it off and thereby supersede the attempt).
+
 
         With ``expected_updated_at`` the row must also be unchanged since that
         write (every update bumps ``updated_at``), which binds the change to one
@@ -199,6 +205,8 @@ class JobRepository:
         stmt = update(Job).where(Job.id == job_id, Job.status.in_(allowed_from))
         if expected_updated_at is not None:
             stmt = stmt.where(Job.updated_at == expected_updated_at)
+        if require_no_attempt:
+            stmt = stmt.where(~apply_state.live_attempt())
         result = self.session.execute(
             stmt.values(
                 status=new, **apply_state.attempt_clear_values()

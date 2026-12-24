@@ -1136,3 +1136,65 @@ def test_prep_failure_keeps_a_reviewers_change(monkeypatch):
     )
     assert sent.apply_calls == []
     assert sent.result["queued"] == 0  # not counted as queued
+
+
+def test_normal_queue_recovers_a_lapsed_adopted_attempt_under_the_run_profile(
+    db, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    s, settings, _, calls = _setup_run(db, monkeypatch)
+    (j,) = _approved(s)
+    assert _claim(s, j, "alice")  # adopted by a worker that then died
+    s.execute(
+        Job.__table__.update().values(
+            apply_attempt_expires_at=apply_state._now() - timedelta(hours=1)
+        )
+    )
+    s.commit()
+    jobs = s.query(Job).all()  # exact-owner selection finds it as alice's
+    pipeline._process_approved_queue(
+        approved_jobs=jobs,
+        settings=settings,
+        session=s,
+        app_repo=MagicMock(),
+        ai_client=object(),
+        resume_tailor=pipeline.ResumeTailor(),
+        cover_letter_gen=pipeline.CoverLetterGenerator(),
+        candidate_summary="",
+        profile={},
+        stats={"applied": 0, "failed": 0, "skipped": 0},
+        profile_id="alice",
+    )
+    assert calls == ["j1"]
+    row = _row(settings, j.id)
+    assert row["status"] == JobStatus.APPLIED and row["owner"] == "alice"
+
+
+def test_system_fallback_never_cancels_a_live_attempt(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    s.query(Job).update({Job.status: JobStatus.AUTO_APPROVED})
+    s.commit()
+    at = _claim(s, j, "alice")
+    repo = JobRepository(s)
+    assert (
+        repo.transition_status(
+            j.id,
+            JobStatus.QUEUED,
+            frozenset({JobStatus.AUTO_APPROVED}),
+            require_no_attempt=True,
+        )
+        is False
+    )
+    s.rollback()
+    row = _row(settings, j.id)
+    assert row["status"] == JobStatus.AUTO_APPROVED and row["attempt"] == at.attempt_id
+    # without a live attempt the fallback applies
+    assert apply_state.release(s, at)
+    assert repo.transition_status(
+        j.id,
+        JobStatus.QUEUED,
+        frozenset({JobStatus.AUTO_APPROVED}),
+        require_no_attempt=True,
+    )

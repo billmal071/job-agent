@@ -525,6 +525,7 @@ def _process_approved_queue(
     profile: dict,
     stats: dict,
     alerts: AlertCollector | None = None,
+    profile_id: str = "",
 ) -> dict[str, str]:
     """Process all APPROVED jobs grouped by platform, each with its own browser.
 
@@ -591,7 +592,7 @@ def _process_approved_queue(
                         if alerts is not None:
                             alerts.add_job("failed", job, error=type(e).__name__)
                         continue
-                    attempt = _begin_attempt(session, job, owner, owner)
+                    attempt = _begin_attempt(session, job, owner, profile_id or owner)
                     if attempt is None:
                         log.info("approved_job_no_longer_current")
                         stats["skipped"] += 1
@@ -1151,6 +1152,7 @@ def run_pipeline(
                                 job.id,
                                 JobStatus.QUEUED,
                                 frozenset({JobStatus.AUTO_APPROVED}),
+                                require_no_attempt=True,
                             )
                             session.commit()
                             if queued_ok:
@@ -1301,6 +1303,7 @@ def run_pipeline(
                     profile=profile,
                     stats=stats,
                     alerts=alerts,
+                    profile_id=profile_id,
                 )
                 for plat_name in approved_plats & set(plat_status):
                     err = queue_errors.get(plat_name)
