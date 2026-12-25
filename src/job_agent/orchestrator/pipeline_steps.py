@@ -115,7 +115,10 @@ def decide_job(job: Job, score, settings: Settings) -> str:
     Returns: "auto_apply", "queue", or "skip".
     """
     if score.score >= settings.matching.auto_apply_threshold:
-        job.status = JobStatus.AUTO_APPROVED
+        # A dry run never records a claimable decision: it stays for review.
+        job.status = (
+            JobStatus.QUEUED if settings.agent.dry_run else JobStatus.AUTO_APPROVED
+        )
         log.info("job_auto_approved", job_id=job.id, score=score.score)
         return "auto_apply"
     elif score.score >= settings.matching.review_threshold:

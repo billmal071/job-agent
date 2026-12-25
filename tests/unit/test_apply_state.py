@@ -1353,3 +1353,24 @@ def test_save_resume_link_serves_the_just_saved_preview(tmp_path, monkeypatch):
 
     assert "download-resume?source=preview" in inspect.getsource(jobs.save_resume)
     reset_engine()
+
+
+def test_dry_run_pipeline_persists_no_auto_approved_job(db, monkeypatch):
+    # Whatever happens inside a dry run, the stored status is never claimable.
+    from job_agent.orchestrator import pipeline_steps
+
+    s, settings, _ = db
+    settings.agent.dry_run = True
+    settings.matching.auto_apply_threshold = 80
+    settings.matching.review_threshold = 50
+
+    class Score:
+        score = 90.0
+
+    j = _job(1, "alice", JobStatus.MATCHED)
+    s.add(j)
+    s.commit()
+    pipeline_steps.decide_job(j, Score(), settings)
+    s.commit()
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.QUEUED

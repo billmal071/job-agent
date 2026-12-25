@@ -103,6 +103,19 @@ class TestDecideJob:
         assert decision == "auto_apply"
         assert job.status == JobStatus.AUTO_APPROVED
 
+    def test_dry_run_never_records_an_auto_approval(self, settings):
+        from job_agent.orchestrator.pipeline_steps import decide_job
+
+        mock_score = MagicMock()
+        mock_score.score = 90.0
+        job = MagicMock()
+        settings.matching.auto_apply_threshold = 80
+        settings.matching.review_threshold = 50
+        settings.agent.dry_run = True
+
+        assert decide_job(job, mock_score, settings) == "auto_apply"
+        assert job.status == JobStatus.QUEUED  # never a claimable AUTO_APPROVED
+
     def test_queue_between_thresholds(self, settings):
         from job_agent.orchestrator.pipeline_steps import decide_job
 
