@@ -285,8 +285,11 @@ def test_result_is_not_written_over_a_reviewer_decision_made_during_submit(
     pipeline.apply_approved(settings, path)
     assert calls == ["j1"]  # the click was already in progress (inherent window)
     row = _row(settings, s.query(Job).one().id)
-    assert row["status"] == JobStatus.MATCHED  # not APPLIED
-    assert s.query(Application).count() == 0
+    assert row["status"] == JobStatus.MATCHED  # the reviewer's decision, not APPLIED
+    # the submit that already went out is still on record, with a note
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.SUBMITTED
+    assert "before a reviewer decision" in app.error_message
 
 
 def test_undo_and_reapprove_under_another_profile_supersedes_the_old_worker(
