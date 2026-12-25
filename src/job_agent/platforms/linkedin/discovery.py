@@ -9,7 +9,7 @@ from playwright.sync_api import Page
 
 from job_agent.browser.humanizer import human_click, human_delay, human_scroll
 from job_agent.db.models import Platform
-from job_agent.platforms.base import JobPosting, safe_text
+from job_agent.platforms.base import JobPosting, clean_text, safe_text
 from job_agent.platforms.linkedin.selectors import SELECTORS
 from job_agent.utils.logging import get_logger
 from job_agent.utils.rate_limiter import RateLimiter
@@ -135,16 +135,18 @@ class LinkedInDiscovery:
         try:
             # Extract title
             title_el = card.locator(SELECTORS.job_title).first
-            title = title_el.inner_text().strip() if title_el.count() > 0 else ""
+            title = clean_text(title_el.inner_text()) if title_el.count() > 0 else ""
 
             # Extract company
             company_el = card.locator(SELECTORS.job_company).first
-            company = company_el.inner_text().strip() if company_el.count() > 0 else ""
+            company = (
+                clean_text(company_el.inner_text()) if company_el.count() > 0 else ""
+            )
 
             # Extract location
             location_el = card.locator(SELECTORS.job_location).first
             location = (
-                location_el.inner_text().strip() if location_el.count() > 0 else ""
+                clean_text(location_el.inner_text()) if location_el.count() > 0 else ""
             )
 
             # Extract URL
@@ -254,9 +256,9 @@ class LinkedInDiscovery:
         self.page.goto(job_url, wait_until="domcontentloaded")
         human_delay(2000, 4000)
 
-        title = safe_text(self.page, SELECTORS.detail_title)
-        company = safe_text(self.page, SELECTORS.detail_company)
-        location = safe_text(self.page, SELECTORS.detail_location)
+        title = clean_text(safe_text(self.page, SELECTORS.detail_title))
+        company = clean_text(safe_text(self.page, SELECTORS.detail_company))
+        location = clean_text(safe_text(self.page, SELECTORS.detail_location))
 
         # Get full description
         description = safe_text(self.page, SELECTORS.detail_description)

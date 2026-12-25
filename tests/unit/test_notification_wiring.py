@@ -261,7 +261,21 @@ def test_settings_page_shows_status_and_test_button():
             assert post.call_count == 1
 
 
-def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
+def _run_pipeline_with_decisions(
+    monkeypatch,
+    decisions,
+    apply_result,
+    owner="",
+    login_ok=True,
+    held=None,
+    events=None,
+    new_jobs=False,
+    dry_run=False,
+    discover_only=False,
+    repo_out=None,
+    skills_error=None,
+    repo_setup=None,
+):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -270,8 +284,9 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
     from job_agent.orchestrator import pipeline
 
     settings = _settings()
-    settings.agent.dry_run = False
+    settings.agent.dry_run = dry_run
     jobs = {}
+    created = []
 
     def _mk(i):
         return SimpleNamespace(
@@ -285,6 +300,8 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
             status=JobStatus.DISCOVERED,
             match_result=None,
             match_attempts=0,
+            updated_at=None,
+            profile_name=owner,
         )
 
     postings = [
@@ -297,6 +314,9 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
                 location="Remote",
                 description="d",
                 url=f"https://x/{i}",
+                salary=None,
+                easy_apply=False,
+                remote=False,
             ),
             False,
         )
@@ -306,12 +326,28 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
         jobs[f"e{i}"] = _mk(i)
 
     repo = MagicMock()
-    repo.get_by_external_id.side_effect = lambda ext, plat: jobs[ext]
+    if repo_out is not None:
+        repo_out["repo"] = repo
+    if repo_setup is not None:
+        repo_setup(repo)
+    repo.get_by_external_id.side_effect = lambda ext, plat: (
+        None if new_jobs else jobs[ext]
+    )
+
+    def _create(**kw):
+        created.append(kw)
+        return jobs[kw["external_id"]]
+
+    repo.create.side_effect = _create
     repo.list_by_status.return_value = []
+    repo.count_claimable_by_platform.return_value = dict(held or {})
     order = iter(decisions)
 
     monkeypatch.setattr(pipeline, "load_profile", lambda p: {"search": {}})
-    monkeypatch.setattr(pipeline, "get_session", lambda s: MagicMock())
+    session_mock = MagicMock()
+    if events is not None:
+        session_mock.commit.side_effect = lambda: events.append("commit")
+    monkeypatch.setattr(pipeline, "get_session", lambda s: session_mock)
     monkeypatch.setattr(pipeline, "JobRepository", lambda s: repo)
     for name in (
         "MatchResultRepository",
@@ -330,28 +366,61 @@ def _run_pipeline_with_decisions(monkeypatch, decisions, apply_result):
         pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())
     )
     monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_login_driver", lambda *a, **k: True)
+
+    def _login(*a, **k):
+        if isinstance(login_ok, Exception):
+            raise login_ok
+        return login_ok
+
+    monkeypatch.setattr(pipeline, "_login_driver", _login)
     monkeypatch.setattr(pipeline, "_discover_postings", lambda *a, **k: postings)
     monkeypatch.setattr(
         pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
     )
-    monkeypatch.setattr(pipeline, "decide_job", lambda *a, **k: next(order))
-    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", lambda j: [])
+
+    def _decide(*a, **k):
+        if events is not None:
+            events.append("decide")
+        return next(order)
+
+    monkeypatch.setattr(pipeline, "decide_job", _decide)
+
+    def _skills(j):
+        if events is not None:
+            events.append("prep")
+        if skills_error is not None:
+            raise skills_error
+        return []
+
+    monkeypatch.setattr(pipeline, "get_matched_skills_for_job", _skills)
     monkeypatch.setattr(pipeline, "generate_cold_email_draft", lambda **k: None)
+    apply_calls = []
     if isinstance(apply_result, Exception):
 
         def _apply(**k):
+            apply_calls.append(k)
             raise apply_result
     else:
 
         def _apply(**k):
-            return apply_result
+            apply_calls.append(k)
+            return "applied" if apply_result else "failed"
 
     monkeypatch.setattr(pipeline, "apply_to_job", _apply)
+    monkeypatch.setattr(
+        pipeline,
+        "_begin_attempt",
+        lambda *a, **k: pipeline.apply_state.Attempt(0, "a", False),
+    )
 
     sent = MagicMock()
     with patch("job_agent.notifications.notify_all", sent):
-        pipeline.run_pipeline(settings, "p.yaml", "linkedin")
+        sent.result = pipeline.run_pipeline(
+            settings, "p.yaml", "linkedin", discover_only=discover_only
+        )
+    sent.jobs = jobs
+    sent.created = created
+    sent.apply_calls = apply_calls
     return sent
 
 
@@ -370,3 +439,57 @@ def test_run_pipeline_failure_sends_rate_limited_alert(monkeypatch):
     failed = [c for c in sent.call_args_list if c.args[3] == "failed"]
     # capped individual alerts plus one "suppressed" summary
     assert len(failed) == service.MAX_FAILURE_ALERTS_PER_FLUSH + 1
+
+
+def test_another_profiles_retried_job_is_left_alone(monkeypatch):
+    from job_agent.db.models import JobStatus
+
+    events: list[str] = []
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, ["auto_apply"], True, owner="bob", events=events
+    )
+    assert "decide" not in events  # never even decided by this run
+    assert sent.apply_calls == []  # nothing was submitted
+    # not decided, queued or skipped by this run: the owner's row is untouched
+    assert sent.jobs["e0"].status == JobStatus.DISCOVERED
+
+
+def test_auto_apply_of_own_or_unowned_job_still_submits(monkeypatch):
+    for owner in ("", "p"):
+        sent = _run_pipeline_with_decisions(
+            monkeypatch, ["auto_apply"], True, owner=owner
+        )
+        assert len(sent.apply_calls) == 1
+
+
+def test_held_platform_approvals_are_reported_in_the_run_notes(monkeypatch):
+    from job_agent.db.models import Platform
+
+    held = {Platform.LINKEDIN: 1}
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, [], True, login_ok=RuntimeError("login broke"), held=held
+    )
+    notes = sent.result["notes"]
+    assert any(
+        "1 approved job not applied because discovery failed" in n
+        and "next Run or Apply Approved" in n
+        for n in notes
+    )
+
+
+def test_new_job_is_committed_before_the_fallible_auto_apply_preparation(monkeypatch):
+    events: list[str] = []
+    _run_pipeline_with_decisions(monkeypatch, ["auto_apply"], True, events=events)
+    # a rollback during preparation must never discard the new job and match
+    decided = events.index("decide")
+    assert "commit" in events[decided : events.index("prep")]
+
+
+def test_new_jobs_stay_unowned_in_read_only_runs(monkeypatch):
+    for kwargs in ({"discover_only": True}, {"dry_run": True}):
+        sent = _run_pipeline_with_decisions(
+            monkeypatch, ["queue"], True, new_jobs=True, **kwargs
+        )
+        assert sent.created and sent.created[0]["profile_name"] == ""
+    sent = _run_pipeline_with_decisions(monkeypatch, ["queue"], True, new_jobs=True)
+    assert sent.created[0]["profile_name"] == "p"

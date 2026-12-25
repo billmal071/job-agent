@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from flask import Blueprint, render_template, current_app
 
 from job_agent.dashboard.routes.actions import _get_profiles, profiles_dir_display
-from job_agent.dashboard.routes.feed import queue_counts
+from job_agent.dashboard.routes.actions import default_profile_name
+from job_agent.dashboard.routes.feed import queue_counts, selected_profile_id
 from job_agent.db.session import get_session
 from job_agent.db.repository import (
     AgentRunRepository,
@@ -31,7 +32,9 @@ def index():
         # Summary counts
         status_counts = job_repo.count_by_status()
         total_jobs = sum(status_counts.values())
-        counts = queue_counts(session)
+        counts = queue_counts(
+            session, selected_profile_id(current_app.config["SETTINGS"])
+        )
         queue_size = counts["queued"]
 
         # Real totals from the DB (never a capped row list).
@@ -79,6 +82,7 @@ def index():
             profiles=profiles,
             profiles_dir=profiles_dir_display(),
             approved_count=counts["approved"],
+            default_profile=default_profile_name(current_app.config["SETTINGS"]),
         )
     finally:
         session.close()

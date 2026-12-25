@@ -9,7 +9,7 @@ import click
 
 from job_agent.config import load_settings
 from job_agent.db.models import Platform
-from job_agent.db.session import get_session, init_db
+from job_agent.db.session import get_session, init_db, schema_needs_migration
 from job_agent.utils.crypto import encrypt
 from job_agent.utils.logging import setup_logging
 
@@ -102,12 +102,18 @@ def cmd_run(
     init_db(settings)
     engine = OrchestratorEngine(settings)
     if once:
-        engine.run_once(
+        from job_agent.orchestrator.pipeline import run_outcome
+
+        stats = engine.run_once(
             profile_path=profile,
             platform=platform,
             skip_activity_check=True,
             discover_only=discover_only,
         )
+        outcome, message = run_outcome(stats) if isinstance(stats, dict) else ("", "")
+        if outcome == "failed":
+            # Scripts and cron must see the same failure the run stored.
+            raise click.ClickException(message)
     else:
         engine.start(
             profile_path=profile, platform=platform, discover_only=discover_only
@@ -152,6 +158,12 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     click.echo(
         f"Done: {stats['applied']} applied, {stats['failed']} failed, {stats['skipped']} skipped"
     )
+    if stats.get("other_profiles"):
+        click.echo(
+            f"{stats['other_profiles']} auto-approved job(s) belong to a profile and "
+            "were left alone: run the pipeline with that profile "
+            "(job-agent run -p <profile>) or use Apply approved in the dashboard."
+        )
 
 
 @cli.command("requeue-match-errors")
@@ -166,7 +178,13 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
     from job_agent.orchestrator.pipeline_steps import requeue_match_errors
 
     settings = ctx.obj["settings"]
-    init_db(settings)
+    if apply:
+        init_db(settings)
+    elif schema_needs_migration(settings):
+        # A dry run must not create, migrate or backfill the database.
+        raise click.ClickException(
+            "Database schema needs migration; run with --apply first."
+        )
     session = get_session(settings)
     try:
         stats = requeue_match_errors(session, apply=apply)
@@ -178,6 +196,128 @@ def cmd_requeue_match_errors(ctx: click.Context, apply: bool) -> None:
         click.echo(
             f"Dry run: found {stats['found']} job(s) to requeue. Re-run with --apply."
         )
+
+
+@cli.command("migrate-profile-names")
+@click.option(
+    "--profiles-dir",
+    type=click.Path(file_okay=False, exists=True),
+    default=None,
+    help="Directory of profile YAMLs (default: the dashboard's profiles dir).",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Only print the mapping; change nothing in the DB."
+)
+@click.pass_context
+def cmd_migrate_profile_names(
+    ctx: click.Context, profiles_dir: str | None, dry_run: bool
+) -> None:
+    """Re-key stored jobs from YAML display names to profile file ids.
+
+    A job's owner is the profile file stem (``williams`` for ``williams.yaml``).
+    Older rows hold the YAML ``name``; each is rewritten only when that name
+    belongs to exactly one profile file. Ambiguous or unknown names are left
+    alone and reported. Idempotent.
+    """
+    from job_agent.dashboard.routes.actions import profiles_dir as default_dir
+    from job_agent.db.profile_ids import migrate_profile_names, recorded_profile_dirs
+
+    settings = ctx.obj["settings"]
+    if dry_run:
+        if schema_needs_migration(settings):
+            raise click.ClickException(
+                "Database schema needs migration; run without --dry-run first."
+            )
+    else:
+        init_db(settings)
+    directory = Path(profiles_dir) if profiles_dir else default_dir()
+    session = get_session(settings)
+    try:
+        extra, missing = recorded_profile_dirs(session)
+        extra.append(default_dir())  # the dashboard's directory is also visible
+        report = migrate_profile_names(
+            session, directory, apply=not dry_run, extra_dirs=extra
+        )
+    finally:
+        session.close()
+    verb = "Would map" if dry_run else "Mapped"
+    for name, (target, n) in report["mapped"].items():
+        click.echo(f"{verb} {n} job(s): {name!r} -> {target!r}")
+    for name, (targets, n) in report["ambiguous"].items():
+        click.echo(
+            f"Ambiguous, left alone ({n} job(s)): {name!r} matches {', '.join(targets)}"
+        )
+    for name, n in report["unknown"].items():
+        click.echo(f"Unknown, left alone ({n} job(s)): {name!r}")
+    for path in missing:
+        click.echo(
+            f"Warning: a past run used {path!r}, which no longer exists; "
+            "legacy names of that profile cannot be verified, so review "
+            "the mapped names above"
+        )
+    for value, (pid, others, n) in report["collisions"].items():
+        click.echo(
+            f"Collision, left alone ({n} job(s)): {value!r} is the id of {pid} "
+            f"and the legacy display name of {', '.join(others)}; "
+            "resolve these rows by hand"
+        )
+    click.echo(f"{verb} {report['rows_mapped']} job(s) in total")
+
+
+@cli.command("reapply-filters")
+@click.option("--profile", "-p", required=True, help="Path to profile YAML.")
+@click.option(
+    "--dry-run", is_flag=True, help="Only print counts; change nothing in the DB."
+)
+@click.option(
+    "--include-unassigned",
+    is_flag=True,
+    help="Also judge jobs with no owning profile (e.g. from `search`). "
+    "Skipping is irreversible, so only use this when this profile should decide.",
+)
+@click.pass_context
+def cmd_reapply_filters(
+    ctx: click.Context, profile: str, dry_run: bool, include_unassigned: bool
+) -> None:
+    """Skip stored new jobs that fail the current region/seniority filters.
+
+    Also repairs duplicated "X\\nX" title/company/location text. Filter
+    reapplication excludes jobs you already acted on (queued/applied/skipped/
+    saved); text repair covers every status. Idempotent.
+    """
+    from job_agent.config import load_profile, profile_id_from_path
+    from job_agent.orchestrator.pipeline_steps import (
+        reapply_filters,
+        repair_duplicated_text,
+    )
+
+    settings = ctx.obj["settings"]
+    if dry_run:
+        # Dry run must not touch the DB at all: no create/migrate/backfill.
+        if schema_needs_migration(settings):
+            raise click.ClickException(
+                "Database schema needs migration; run without --dry-run first."
+            )
+    else:
+        init_db(settings)
+    prof = load_profile(profile)
+    session = get_session(settings)
+    try:
+        fixed = repair_duplicated_text(session, apply=not dry_run)
+        stats = reapply_filters(
+            session,
+            prof,
+            settings.discovery,
+            profile_id=profile_id_from_path(profile),
+            apply=not dry_run,
+            include_unassigned=include_unassigned,
+        )
+    finally:
+        session.close()
+    prefix = "Dry run: would repair" if dry_run else "Repaired"
+    click.echo(f"{prefix} {fixed['repaired']} job(s) with duplicated text")
+    verb = "would skip" if dry_run else "skipped"
+    click.echo(f"Checked {stats['checked']} new job(s); {verb} {stats['skipped']}")
 
 
 @cli.command("search")

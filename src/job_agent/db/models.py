@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
+    event,
+    inspect,
     Boolean,
     DateTime,
     Enum,
@@ -118,6 +120,19 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow
     )
+    # Apply-attempt lease, owned by db/apply_state.py (see
+    # docs/apply-state-machine.md). At most one live attempt per job; reviewer
+    # status changes clear it in the same UPDATE.
+    apply_attempt_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=None
+    )
+    apply_attempt_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, default=None
+    )
+    # True when the attempt gave a blank owner to the claiming profile.
+    apply_attempt_adopted: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=False
+    )
 
     match_result: Mapped[MatchResult | None] = relationship(
         back_populates="job", uselist=False, cascade="all, delete-orphan"
@@ -128,6 +143,33 @@ class Job(Base):
 
     def __repr__(self) -> str:
         return f"<Job {self.id}: {self.title} @ {self.company}>"
+
+
+@event.listens_for(Job, "before_update")
+def _reviewer_status_change_ends_attempt(mapper, connection, job) -> None:
+    """An ORM status change (skip, undo, re-approve, retry, ...) ends any live
+    apply attempt in the same transaction, handing back an owner the attempt
+    adopted.
+
+    It issues its own conditional UPDATE instead of trusting the loaded
+    attempt columns, which may be stale (a worker can claim between the
+    reviewer's read and this flush). Attempt bookkeeping itself uses Core
+    statements (db/apply_state.py), which do not pass through here.
+    """
+    if job.id is None or not inspect(job).attrs.status.history.has_changes():
+        return
+    from job_agent.db.apply_state import attempt_clear_values
+
+    connection.execute(
+        Job.__table__.update()
+        .where(
+            Job.__table__.c.id == job.id, Job.__table__.c.apply_attempt_id.is_not(None)
+        )
+        .values(**attempt_clear_values())
+    )
+    job.apply_attempt_id = None
+    job.apply_attempt_expires_at = None
+    job.apply_attempt_adopted = False
 
 
 class MatchResult(Base):

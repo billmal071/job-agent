@@ -83,12 +83,136 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
         "LATAM": r"\blatam\b|\blatin america\b",
         "North America": r"\bnorth america\b",
         "Americas": r"\bamericas\b",
-        "Africa": r"\bafrica\b",
+        "Africa": (
+            r"\bafrica\b|\b(?:egypt|nigeria|ghana|kenya|south africa|morocco"
+            r"|tunisia|ethiopia|uganda|tanzania|rwanda|senegal)\b"
+        ),
         "Australia": r"\baustralia\b",
         "India": r"\bindia\b",
     }.items()
 }
+_EXCLUSION_RE = re.compile(
+    r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?![-\s]+(?:office|person|site|house|store|branch)\b))\b"
+)
 _WORLDWIDE_RE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide)\b")
+_OPEN_TO_CLOSE = {"(": ")", "[": "]"}
+_CLOSERS = frozenset(_OPEN_TO_CLOSE.values())
+_SEPARATORS = ",; \t\n\r\f\v"
+
+
+# A cleaned group is a list of items (str or nested list); flattened once at
+# the end so deep nesting never re-copies the same text at every level.
+_Node = list
+
+
+def _own_pieces(parts):
+    """Yield (is_child, str | node) for a frame, expanding unmatched openers.
+
+    An unmatched opener is kept as ``(None, (opener, its_parts))`` instead of
+    being copied into its parent, so malformed nesting stays linear; its text
+    counts as the parent's own text.
+    """
+    todo = [iter(parts)]
+    while todo:
+        for kind, item in todo[-1]:
+            if kind is None:
+                opener, inner = item
+                yield False, opener
+                todo.append(iter(inner))
+                break
+            yield kind, item
+        else:
+            todo.pop()
+
+
+def _clean_group(open_ch: str, parts: list[tuple[bool, object]]) -> _Node:
+    """Clean one closed bracket group; ``parts`` are (is_child, str | node).
+
+    Children are already cleaned. Only a keyword in the group's own text (not
+    inside a child) makes the group an exclusion; then just the text before it
+    is kept, children included.
+    """
+    parts = list(_own_pieces(parts))
+    masked = "".join("\0" if child else text for child, text in parts)  # type: ignore[misc]
+    kw = _EXCLUSION_RE.search(masked)
+    items: list[object] = [open_ch]
+    if kw is None:
+        items.extend(item for _, item in parts)
+    else:
+        kept: list[object] = []
+        pos = 0  # position in ``masked``
+        for child, item in parts:
+            width = 1 if child else len(item)  # type: ignore[arg-type]
+            if pos + width > kw.start():
+                if not child:
+                    kept.append(item[: kw.start() - pos])  # type: ignore[index]
+                break
+            kept.append(item)
+            pos += width
+        if kept and isinstance(kept[-1], str):
+            kept[-1] = kept[-1].rstrip(_SEPARATORS)
+        items.extend(kept)
+    items.append(_OPEN_TO_CLOSE[open_ch])
+    return items
+
+
+def _flatten(root: list[object]) -> str:
+    out: list[str] = []
+    todo: list[object] = [iter(root)]
+    while todo:
+        for item in todo[-1]:  # type: ignore[union-attr]
+            if isinstance(item, str):
+                out.append(item)
+            else:
+                todo.append(iter(item))  # type: ignore[arg-type]
+                break
+        else:
+            todo.pop()
+    return "".join(out)
+
+
+def strip_exclusions(low: str) -> str:
+    """Drop exclusion clauses from lowercased location text.
+
+    A closed bracketed clause ("(...)" or "[...]", at any nesting depth) is
+    cut at its exclusion keyword alone, keeping the affirmative text around
+    it: "US (except Alaska), Canada" -> "us (), canada". An open-ended
+    exclusion has an uncertain boundary, so everything from it on is dropped:
+    "excluding Nigeria" -> "". One linear pass with a stack.
+    """
+    # Each frame: (open char or "", pieces); piece = (is_child, str | node).
+    stack: list[tuple[str, list[tuple[bool, object]]]] = [("", [])]
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            stack[-1][1].append((False, "".join(buf)))
+            buf.clear()
+
+    for ch in low:
+        if ch in _OPEN_TO_CLOSE:
+            flush()
+            stack.append((ch, []))
+        elif ch in _CLOSERS and len(stack) > 1 and _OPEN_TO_CLOSE[stack[-1][0]] == ch:
+            flush()
+            open_ch, parts = stack.pop()
+            stack[-1][1].append((True, _clean_group(open_ch, parts)))
+        else:
+            buf.append(ch)
+    flush()
+    # Unclosed openers stay literal text of their parent.
+    while len(stack) > 1:
+        open_ch, parts = stack.pop()
+        stack[-1][1].append((None, (open_ch, parts)))  # type: ignore[arg-type]
+    low = _flatten([item for _, item in _own_pieces(stack[0][1])])
+    excl = _EXCLUSION_RE.search(low)
+    return low[: excl.start()] if excl else low
+
+
+def regions_in_text(text: str) -> list[str]:
+    """Regions named anywhere in text, exclusions ignored (naive match)."""
+    low = (text or "").lower()
+    return [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
 
 
 def detect_regions(text: str) -> list[str]:
@@ -98,7 +222,7 @@ def detect_regions(text: str) -> list[str]:
     Ambiguous mixes such as "Worldwide (excluding US)" return [] so the job
     is never dropped on a guess.
     """
-    low = (text or "").lower()
+    low = strip_exclusions((text or "").lower())
     if not low.strip():
         return []
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
@@ -124,6 +248,21 @@ def mentions_remote(*texts: str) -> bool:
         for t in texts
         if (cleaned := _NOT_REMOTE_RE.sub("", t or ""))
     )
+
+
+_AFRICA_CONTINENT_RE = re.compile(r"\bafrica\b")
+_SOUTH_AFRICA_RE = re.compile(r"\bsouth\s+africa\b")
+
+
+def _has_region_signal(low: str) -> bool:
+    """True if lowercased text names a region (not just a concrete African country)."""
+    for name, rx in _REGION_PATTERNS.items():
+        if name == "Africa":
+            if _AFRICA_CONTINENT_RE.search(_SOUTH_AFRICA_RE.sub(" ", low)):
+                return True
+        elif rx.search(low):
+            return True
+    return False
 
 
 def classify_remote(
@@ -156,5 +295,15 @@ def classify_remote(
         loc = (location or "").strip().lower()
         if not loc or normalize_location(loc) == "remote" or _WORLDWIDE_RE.search(loc):
             return True, regions
-        return bool(regions), regions
+        # Region-only text counts as remote even with exclusions ("US (except
+        # Alaska)"), but a concrete country ("Luxor, Egypt") does not.
+        cleaned = strip_exclusions(loc)
+        # An exclusion-only condition ("Outside US") describes eligibility,
+        # not a concrete place, so it still reads as region-only remote.
+        return (
+            _has_region_signal(cleaned)
+            or (
+                not re.sub(r"[()\[\]\s,;]+", "", cleaned) and bool(regions_in_text(loc))
+            )
+        ), regions
     return False, regions

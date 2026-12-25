@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from job_agent.db import apply_state
 from job_agent.db.models import (
     AgentRun,
     Application,
@@ -52,12 +53,69 @@ class JobRepository:
         limit: int = 100,
         offset: int = 0,
         exclude_platforms: Iterable[Platform] | None = None,
+        platforms: Iterable[Platform] | None = None,
+        profile_name: str | None = None,
+        claimable_by: str | None = None,
+        statuses: Iterable[JobStatus] | None = None,
     ) -> list[Job]:
-        stmt = select(Job).where(Job.status == status)
+        """List jobs by status (or by any of ``statuses`` when given).
+
+        ``claimable_by=profile_id`` keeps only jobs that profile owns plus
+        unowned (blank) ones that no worker is mid-submit on, filtered in SQL
+        before the limit. Jobs owned by any other value are never claimable:
+        the owner may be a CLI profile this process cannot see.
+        """
+        stmt = select(Job).where(
+            Job.status.in_(list(statuses)) if statuses else Job.status == status
+        )
         if exclude_platforms:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        if platforms is not None:
+            stmt = stmt.where(Job.platform.in_(list(platforms)))
+        if profile_name is not None:
+            stmt = stmt.where(Job.profile_name == profile_name)
+        if claimable_by is not None:
+            stmt = stmt.where(apply_state.claimable_by(claimable_by))
         stmt = stmt.order_by(Job.discovered_at.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt).all())
+
+    def count_approved_owned_by_others(
+        self, profile_id: str, exclude_platforms: Iterable[Platform] = ()
+    ) -> int:
+        """APPROVED jobs owned by some profile other than ``profile_id``."""
+        stmt = select(func.count()).where(
+            Job.status.in_(apply_state.CLAIMABLE),
+            Job.profile_name.is_not(None),
+            Job.profile_name != "",
+            Job.profile_name != profile_id,
+            ~apply_state.expired_adopted_attempt(),
+        )
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        return int(self.session.scalar(stmt) or 0)
+
+    def count_by_statuses(
+        self, statuses: Iterable[JobStatus], exclude_platforms: Iterable[Platform] = ()
+    ) -> int:
+        stmt = select(func.count()).where(Job.status.in_(list(statuses)))
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        return int(self.session.scalar(stmt) or 0)
+
+    def count_claimable_by_platform(
+        self, platforms: Iterable[Platform], profile_name: str
+    ) -> dict[Platform, int]:
+        """Approved (claimable) jobs of ``profile_name`` per given platform."""
+        stmt = (
+            select(Job.platform, func.count())
+            .where(
+                Job.status.in_(apply_state.CLAIMABLE),
+                Job.platform.in_(list(platforms)),
+                apply_state.claimable_by(profile_name),
+            )
+            .group_by(Job.platform)
+        )
+        return {plat: n for plat, n in self.session.execute(stmt)}
 
     def list_queued(self, limit: int = 50) -> list[Job]:
         return self.list_by_status(JobStatus.QUEUED, limit=limit)
@@ -131,17 +189,36 @@ class JobRepository:
         return job
 
     def transition_status(
-        self, job_id: int, new: JobStatus, allowed_from: frozenset[JobStatus]
+        self,
+        job_id: int,
+        new: JobStatus,
+        allowed_from: frozenset[JobStatus],
+        *,
+        expected_updated_at: datetime | None = None,
+        require_no_attempt: bool = False,
     ) -> bool:
         """Atomic compare-and-set: update only if current status is allowed.
 
+        ``require_no_attempt`` additionally refuses a job a worker is mid-submit
+        on (for system fallbacks that must not cancel someone's live attempt;
+        reviewer actions leave it off and thereby supersede the attempt).
+
+
+        With ``expected_updated_at`` the row must also be unchanged since that
+        write (every update bumps ``updated_at``), which binds the change to one
+        specific earlier transition rather than just its resulting status.
+
         Returns True if a row was updated.
         """
+        stmt = update(Job).where(Job.id == job_id, Job.status.in_(allowed_from))
+        if expected_updated_at is not None:
+            stmt = stmt.where(Job.updated_at == expected_updated_at)
+        if require_no_attempt:
+            stmt = stmt.where(~apply_state.live_attempt())
         result = self.session.execute(
-            update(Job)
-            .where(Job.id == job_id, Job.status.in_(allowed_from))
-            .values(status=new)
-            .execution_options(synchronize_session=False)
+            stmt.values(
+                status=new, **apply_state.attempt_clear_values()
+            ).execution_options(synchronize_session=False)
         )
         self.session.flush()
         return result.rowcount > 0

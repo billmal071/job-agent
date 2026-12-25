@@ -676,7 +676,7 @@ def test_prefetch_runs_sources_concurrently_with_failure_isolation(cfg, monkeypa
     drivers, errors = pipeline.prefetch_api_sources(
         cfg, ["remotive", "arbeitnow", "remoteok", "linkedin"]
     )
-    assert _time.monotonic() - t0 < 2  # parallel, bounded by the timeout
+    assert _time.monotonic() - t0 < 4  # parallel; the hung source sleeps 5s
     assert set(drivers) == {"remotive"}
     assert "down" in errors["arbeitnow"]
     assert "timed out" in errors["remoteok"]

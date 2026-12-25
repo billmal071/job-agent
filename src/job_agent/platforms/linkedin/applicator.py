@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from job_agent.utils.logging import safe_url
 from job_agent.ai.screening import FormField
 from job_agent.browser.humanizer import human_delay
 from job_agent.platforms.base import JobPosting
@@ -125,6 +126,8 @@ class LinkedInApplicator(BaseApplicator):
         cover_letter_path: str,
         answers: dict[str, str] | None,
     ) -> bool:
+        # Describes this application only (the applicator is reused per job).
+        self.last_apply_confirmed = True
         # Dismiss any login popups that may have appeared
         self._dismiss_login_popup()
 
@@ -186,7 +189,7 @@ class LinkedInApplicator(BaseApplicator):
             log.warning(
                 "no_easy_apply_button",
                 job_id=job.external_id,
-                url=self.page.url,
+                url=safe_url(self.page.url),
                 closed=closed,
             )
             self._take_screenshot(f"no_easy_apply_{job.external_id}")
@@ -249,6 +252,7 @@ class LinkedInApplicator(BaseApplicator):
         """Process the Easy Apply modal/page steps."""
         max_steps = 10
         prev_step_html = ""
+        self.last_apply_confirmed = True
 
         for step in range(max_steps):
             human_delay(1500, 3000)
@@ -267,7 +271,9 @@ class LinkedInApplicator(BaseApplicator):
                 if self._check_success_confirmation():
                     log.info("application_submitted", step=step)
                     return True
-                log.info("modal_closed_unexpectedly", step=step, url=self.page.url)
+                log.info(
+                    "modal_closed_unexpectedly", step=step, url=safe_url(self.page.url)
+                )
                 self._take_screenshot(f"modal_closed_{step}")
                 self._dismiss_discard_dialog()
                 return False
@@ -308,8 +314,11 @@ class LinkedInApplicator(BaseApplicator):
                             self._take_screenshot(f"submit_errors_{step}")
                             self._dismiss_discard_dialog()
                             return False
-                        # Assume success if no errors and modal closed
-                        log.info("application_submitted")
+                        # No errors and the modal closed, but no confirmation seen:
+                        # report success as unconfirmed so it is never recorded
+                        # as a definite submission.
+                        self.last_apply_confirmed = False
+                        log.info("application_submitted_unconfirmed")
                         return True
                 else:
                     submit_btn.first.click()
@@ -317,7 +326,8 @@ class LinkedInApplicator(BaseApplicator):
                     if self._check_success_confirmation():
                         log.info("application_submitted")
                         return True
-                    log.info("application_submitted")
+                    self.last_apply_confirmed = False
+                    log.info("application_submitted_unconfirmed")
                     return True
 
             # Click Next to proceed to next step

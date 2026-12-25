@@ -95,19 +95,47 @@ def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str
 def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
-    profile_path = _resolve_profile_path(request.form.get("profile"), settings)
+    requested = (request.form.get("profile") or "").strip()
+    if requested:
+        # Resolved once, exactly: never another profile because the chosen one
+        # vanished.
+        if requested not in _get_profiles():
+            return (
+                '<div id="action-status"><div class="alert alert-danger">'
+                f"Profile {escape(requested)} is not available; reload the page."
+                "</div></div>",
+                400,
+            )
+        profile_path = str(profiles_dir() / requested)
+    else:
+        profile_path = _resolve_profile_path(None, settings)
 
     if not profile_path:
         return _no_profile_response()
 
     from job_agent.orchestrator.pipeline import apply_approved as _apply_approved
 
-    # Atomic check-and-register; if one is already running, keep polling it
-    # (rather than replacing the status element with a dead-end message).
-    task_id, _started = task_runner.run_exclusive(
-        "Apply Approved", _apply_approved, settings, profile_path
+    # Named after the selected profile so the status shown is that profile's.
+    # One Apply Approved at a time across profiles (they share the browser
+    # session and blank-owner jobs); the check-and-register is atomic.
+    label = Path(profile_path).stem
+    name = f"Apply Approved ({label})"
+    task_id, started = task_runner.run_exclusive(
+        name, _apply_approved, settings, profile_path, exclusive_group="apply-approved"
     )
-
+    if not started:
+        info = task_runner.get_status(task_id) or {}
+        running = info.get("name") if isinstance(info, dict) else None
+        if isinstance(running, str) and running != name:
+            # Another profile's run holds the slot: say so instead of showing
+            # its progress as if it were the selected profile's.
+            return (
+                '<div id="action-status"><div class="alert alert-warning">'
+                '<i class="bi bi-exclamation-triangle"></i> '
+                f"{escape(running)} is still running, so nothing was started for "
+                f"{escape(label)}. Try again when it finishes.</div></div>"
+            )
+        # Same profile already running: keep polling it.
     return _status_snippet(task_id)
 
 
@@ -302,11 +330,73 @@ def _render_status(info: dict) -> str:
         )
     elif status == "completed":
         result = info.get("result", {})
+        others = result.get("other_profiles", 0) if isinstance(result, dict) else 0
         details = (
-            ", ".join(f"{k}: {v}" for k, v in result.items())
+            ", ".join(
+                f"{k}: {v}"
+                for k, v in result.items()
+                if k
+                not in (
+                    "failed_platforms",
+                    "searched_platforms",
+                    "other_profiles",
+                    "unsaved_results",
+                    "late_submissions",
+                )
+            )
             if isinstance(result, dict)
             else str(result)
         )
+        if others:
+            # Approved jobs owned by another profile are left untouched.
+            details += (
+                f"; {others} approved job{'s' if others != 1 else ''} "
+                "belong to other profiles (not applied)"
+            )
+        late = result.get("late_submissions", 0) if isinstance(result, dict) else 0
+        if late:
+            details += (
+                f"; {late} application{'s' if late != 1 else ''} submitted before "
+                "your Skip/Undo took effect (your decision was kept; see Applications)"
+            )
+        unsaved = result.get("unsaved_results", 0) if isinstance(result, dict) else 0
+        if unsaved:
+            details += (
+                f"; {unsaved} application result{'s' if unsaved != 1 else ''} "
+                "could not be saved: check the platform before running again"
+            )
+        if unsaved or late:
+            if not (isinstance(result, dict) and "failed_platforms" in result):
+                return (
+                    f'<div id="action-status" data-terminal="1">'
+                    f'<div class="alert alert-warning">'
+                    f'<i class="bi bi-exclamation-triangle"></i> '
+                    f"{escape(info['name'])} completed with warnings &mdash; "
+                    f"{escape(details)}"
+                    f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+                )
+        if isinstance(result, dict) and "failed_platforms" in result:
+            from job_agent.orchestrator.pipeline import run_outcome
+
+            outcome, message = run_outcome(result)
+            if outcome == "failed":
+                # Stored as FAILED: never show this as a success or warning.
+                return (
+                    f'<div id="action-status" data-terminal="1">'
+                    f'<div class="alert alert-danger">'
+                    f'<i class="bi bi-exclamation-triangle"></i> '
+                    f"{escape(info['name'])} failed: {escape(message)}"
+                    f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+                )
+            if result.get("notes") or result.get("failed_platforms"):
+                return (
+                    f'<div id="action-status">'
+                    f'<div class="alert alert-warning">'
+                    f'<i class="bi bi-exclamation-triangle"></i> '
+                    f"{escape(info['name'])} completed with warnings &mdash; "
+                    f"{escape(details)}"
+                    f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+                )
         return (
             f'<div id="action-status">'
             f'<div class="alert alert-success">'
@@ -325,7 +415,7 @@ def _render_status(info: dict) -> str:
     else:
         error = info.get("error", "Unknown error")
         return (
-            f'<div id="action-status">'
+            f'<div id="action-status" data-terminal="1">'
             f'<div class="alert alert-danger">'
             f'<i class="bi bi-exclamation-triangle"></i> '
             f"{escape(info['name'])} failed: {escape(str(error))}"

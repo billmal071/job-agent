@@ -6,13 +6,17 @@ import csv
 import io
 import math
 
+from datetime import datetime
 from pathlib import Path
 
 from flask import Blueprint, render_template, request, current_app, Response, send_file
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
-from job_agent.db.models import Application, ApplicationStatus, JobStatus
+from sqlalchemy import update
+
+from job_agent.db import apply_state
+from job_agent.db.models import Application, ApplicationStatus, Job, JobStatus
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -181,10 +185,18 @@ def retry(app_id: int):
         if application is None:
             return '<div class="alert alert-danger">Application not found</div>', 404
 
-        if application.status not in (
-            ApplicationStatus.FAILED,
-            ApplicationStatus.WITHDRAWN,
-        ):
+        unconfirmed = (application.error_message or "").startswith(
+            apply_state.UNCONFIRMED_NOTE
+        )
+        # Reopening a recorded submission (a row that assumed success) is only
+        # for someone who checked the platform and found nothing was accepted.
+        reopen = request.form.get("reopen") == "1"
+        allowed = {ApplicationStatus.FAILED, ApplicationStatus.WITHDRAWN}
+        if unconfirmed:
+            allowed.add(ApplicationStatus.PENDING)  # a warning row awaiting a check
+        if reopen:
+            allowed.add(ApplicationStatus.SUBMITTED)
+        if application.status not in allowed:
             return (
                 '<div class="alert alert-warning">'
                 f"Cannot retry: status is {application.status.value}"
@@ -192,23 +204,99 @@ def retry(app_id: int):
                 400,
             )
 
-        # Reset application
-        application.status = ApplicationStatus.PENDING
-        application.error_message = ""
-        application.applied_at = None
-
-        # Reset job status to APPROVED so pipeline picks it up
-        job = job_repo.get_by_id(application.job_id)
-        if job:
-            job.status = JobStatus.APPROVED
-
+        # The form submits the revision the reviewer saw; a changed row (a newer
+        # attempt's result) is refused rather than acted on.
+        try:
+            seen = datetime.fromisoformat(request.form.get("rev", ""))
+        except ValueError:
+            return (
+                '<div class="alert alert-warning">Reload the page and retry.</div>',
+                400,
+            )
+        if (unconfirmed or reopen) and request.form.get("checked") != "1":
+            return (
+                '<div class="alert alert-warning">This application may already '
+                "have been submitted. Check the platform first, then confirm "
+                "that nothing was submitted.</div>",
+                400,
+            )
+        # Compare-and-set against that exact failure: a second, slower Retry
+        # (or one aimed at a newer result) finds the row changed and stops.
+        # An unconfirmed note stays in the history.
+        verb = "Reopened" if reopen else "Retried"
+        history = (
+            f"{verb} after checking the platform; earlier: {application.error_message}"[
+                :500
+            ]
+            if (unconfirmed or reopen)
+            else ""
+        )
+        reset = session.execute(
+            update(Application)
+            .where(
+                Application.id == app_id,
+                Application.updated_at == seen,
+                Application.status.in_(tuple(allowed)),
+            )
+            .values(
+                status=ApplicationStatus.PENDING, error_message=history, applied_at=None
+            )
+        )
+        if not reset.rowcount:
+            session.rollback()
+            return (
+                '<div class="alert alert-warning">'
+                "This application changed since the page was loaded. Reload the page."
+                "</div>",
+                409,
+            )
+        # PENDING only labels "waiting to be retried"; it is not a lease.
+        # The job goes back to APPROVED, immediately claimable, unless it was
+        # applied meanwhile or a worker holds a live attempt on it.
+        moved = session.execute(
+            update(Job)
+            .where(
+                Job.id == application.job_id,
+                # An applied job is only reopened on an explicit, checked request,
+                # and only while the job still matches the submitted record: a
+                # newer Skip or Reject is the reviewer's decision and stands.
+                (
+                    Job.status.in_(
+                        (
+                            JobStatus.APPLIED,
+                            JobStatus.APPROVED,
+                            JobStatus.AUTO_APPROVED,
+                        )
+                    )
+                    if reopen
+                    else Job.status != JobStatus.APPLIED
+                ),
+                ~apply_state.live_attempt(),
+            )
+            .values(status=JobStatus.APPROVED, **apply_state.attempt_clear_values())
+        )
+        if not moved.rowcount:
+            session.rollback()
+            return (
+                '<div class="alert alert-warning">'
+                "This job was applied, skipped or is being processed since the page "
+                "loaded; nothing was reset. Reload the page."
+                "</div>",
+                409,
+            )
         session.commit()
+        job = job_repo.get_by_id(application.job_id)
 
         job_title = job.title if job else "Unknown"
         return (
             f'<div class="alert alert-success">'
             f'Retrying: {job_title}. Run "Apply Approved" to process.'
             f"</div>"
+            # Refresh the row: the old error and "Failed" badge no longer apply.
+            f'<div id="app-error-{app_id}" hx-swap-oob="true" '
+            f'class="text-sm text-secondary" style="white-space: normal; overflow-wrap: anywhere;"></div>'
+            f'<span id="app-badge-{app_id}" hx-swap-oob="true" '
+            f'class="badge badge-amber">Pending</span>'
         )
     except Exception as e:
         session.rollback()

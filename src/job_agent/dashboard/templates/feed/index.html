@@ -20,7 +20,7 @@
         {% else %}
         <p class="run-note" role="note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> No profile found in <code>{{ profiles_dir }}</code>. Copy <code>example.yaml</code> to <code>&lt;name&gt;.yaml</code> to enable discovery.</p>
         {% endif %}
-        <div id="apply-approved-wrap" hx-get="/feed/approved-action" hx-trigger="feedstats from:body" hx-swap="innerHTML">
+        <div id="apply-approved-wrap" hx-get="/feed/approved-action" hx-include="#run-profile" hx-trigger="feedstats from:body, change from:#run-profile" hx-swap="innerHTML">
             {% include "feed/_apply_approved.html" %}
         </div>
         <button type="button" class="btn btn-primary" id="run-discovery"

@@ -15,6 +15,9 @@ from job_agent.dashboard.routes.actions import (
     default_profile_name,
     profiles_dir_display,
 )
+from job_agent.config import profile_id_from_path
+from job_agent.dashboard.documents import find_resume_pdf
+from job_agent.db import apply_state
 from job_agent.db.models import (
     Application,
     ApplicationStatus,
@@ -91,16 +94,55 @@ def api_platforms() -> list[Platform]:
     return [p for p in Platform if is_api_platform(p.value)]
 
 
-def approved_apply_count(session) -> int:
-    """Approved jobs the apply step can actually submit (API jobs are skipped)."""
-    return _count(
-        session,
-        Job.status == JobStatus.APPROVED,
+class ProfileUnavailable(LookupError):
+    """The profile file the request named is not (or no longer) available."""
+
+
+def selected_profile_id(
+    settings, requested: str | None = None, *, strict: bool = False
+) -> str:
+    """Profile id for ``requested`` (a profile file name), else the default's.
+
+    The profile list is read once. A blank request means "the default". An
+    explicitly named file that is missing falls back to the default only for
+    read-only views; with ``strict`` (every write path) it raises instead, so a
+    default is never substituted for an explicit request.
+    """
+    requested = (requested or "").strip()
+    profiles = _get_profiles()
+    if requested:
+        if requested in profiles:
+            return profile_id_from_path(requested)
+        if strict:
+            raise ProfileUnavailable(requested)
+    name = default_profile_name(settings)
+    return profile_id_from_path(name) if name else ""
+
+
+def approved_apply_count(session, profile_id: str = "") -> int:
+    """Approved jobs Apply Approved will actually submit.
+
+    API jobs are skipped, and with a profile only its own and unowned jobs
+    count: the worker never touches another profile's approvals, so neither
+    does the number shown on the button.
+    """
+    # Without a profile the worker drains explicit approvals only.
+    statuses = apply_state.CLAIMABLE if profile_id else frozenset({JobStatus.APPROVED})
+    conds = [
+        Job.status.in_(statuses),
         Job.platform.not_in(api_platforms()),
-    )
+        # a recorded submission is never submitted again (the worker would only
+        # reconcile it to applied), so it is not work on offer
+        ~apply_state.has_submitted_application(),
+        ~apply_state.live_attempt(),  # a worker mid-submit has it already
+        ~apply_state.has_standing_warning(),  # needs a platform check first
+    ]
+    if profile_id:
+        conds.append(apply_state.claimable_by(profile_id))
+    return _count(session, *conds)
 
 
-def queue_counts(session) -> dict[str, int]:
+def queue_counts(session, profile_id: str = "") -> dict[str, int]:
     """Single source of truth for the queue numbers shown everywhere.
 
     ``queued``: jobs in the Queue (queued + approved + auto-approved), which is
@@ -118,7 +160,7 @@ def queue_counts(session) -> dict[str, int]:
         "manual": _count(
             session, Job.status.in_(queued_statuses), Job.platform.in_(api)
         ),
-        "approved": approved_apply_count(session),
+        "approved": approved_apply_count(session, profile_id),
     }
 
 
@@ -433,7 +475,10 @@ def index():
             ctx["oob_chips"] = not after
             return render_template(tpl, **ctx)
         ctx["stats"] = _stats(session)
-        ctx["approved_count"] = approved_apply_count(session)
+        settings = current_app.config["SETTINGS"]
+        ctx["approved_count"] = approved_apply_count(
+            session, selected_profile_id(settings)
+        )
         ctx["profiles"] = _get_profiles()
         ctx["profiles_dir"] = profiles_dir_display()
         ctx["default_profile"] = default_profile_name(current_app.config["SETTINGS"])
@@ -468,10 +513,49 @@ def approved_action():
     """Header 'Apply approved (N)' button; refreshed when stats change."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        count = approved_apply_count(session)
+        settings = current_app.config["SETTINGS"]
+        count = approved_apply_count(
+            session, selected_profile_id(settings, request.args.get("profile"))
+        )
         return render_template("feed/_apply_approved.html", approved_count=count)
     finally:
         session.close()
+
+
+@bp.route("/feed/approved-count")
+def approved_count_json():
+    """Apply-approved count for a profile (the Overview selector's confirm text)."""
+    session = get_session(current_app.config["SETTINGS"])
+    try:
+        pid = selected_profile_id(
+            current_app.config["SETTINGS"], request.args.get("profile")
+        )
+        return {"count": approved_apply_count(session, pid)}
+    finally:
+        session.close()
+
+
+def _owner_serializer():
+    from itsdangerous import URLSafeSerializer
+
+    return URLSafeSerializer(current_app.secret_key or "", salt="undo-owner")
+
+
+def _owner_marker(job_id: int, owner: str, token: str) -> str:
+    return _owner_serializer().dumps({"job": job_id, "owner": owner, "token": token})
+
+
+def _marker_owner(marker: str, job_id: int, token: str) -> str:
+    """Owner an approval assigned, if ``marker`` is ours and bound to this undo."""
+    from itsdangerous import BadSignature
+
+    try:
+        data = _owner_serializer().loads(marker)
+    except BadSignature:
+        return ""
+    if data.get("job") != job_id or data.get("token") != token:
+        return ""
+    return str(data.get("owner") or "")
 
 
 def _toast(
@@ -521,8 +605,20 @@ def _set_status(
                 f"No longer actionable ({job.status.value})",
                 "warning",
             )
+        extra: dict = {}
         if on_success is not None:
-            on_success(session, job)
+            extra = on_success(session, job) or {}
+        owner_assigned = extra.pop("assigned_owner", "")
+        owner_note = extra.pop("owner_note", "")
+        # Capture this transition's own timestamp before committing, so a
+        # later writer cannot leak its timestamp into the token.
+        session.flush()
+        session.refresh(job)
+        token = job.updated_at.isoformat()
+        if owner_assigned:
+            # Server-signed, so Undo can tell this approval assigned the owner
+            # (and never trusts a client-supplied owner).
+            extra["clear_owner"] = _owner_marker(job_id, owner_assigned, token)
         session.commit()
         undo = None
         if allowed_from is not None and previous != status:
@@ -530,10 +626,19 @@ def _set_status(
                 "url": f"/feed/{job_id}/undo",
                 "status": previous.value,
                 "from": status.value,
+                # Binds Undo to this exact transition: any later write (an
+                # automatic refilter, a retried Undo) changes updated_at.
+                "token": token,
+                **extra,
             }
         return _toast(
             make_response("", 200),
-            f"{verb}: {job.title} at {job.company}",
+            f"{verb}: {job.title} at {job.company}"
+            + (
+                f" (owned by {owner_note}: run Apply approved with that profile)"
+                if owner_note
+                else ""
+            ),
             undo=undo,
         )
     except Exception as e:  # pragma: no cover - defensive
@@ -565,8 +670,44 @@ def apply(job_id: int):
             "Opened for manual apply",
             APPLY_FROM_STATUSES,
         )
+
+    # Resolved before the write session opens (it uses its own session). The
+    # profile selected on the page (sent with the request) wins over the
+    # default so Apply Approved, which submits the same selection, finds the
+    # job under that profile.
+    requested = (request.form.get("profile") or "").strip()
+    try:
+        active_id = selected_profile_id(
+            current_app.config["SETTINGS"], requested, strict=True
+        )
+    except ProfileUnavailable:
+        # Never fall back to another profile and persist ownership under it.
+        return _toast(
+            make_response("", 400),
+            f"Profile {requested} is not available; reload the page.",
+            "danger",
+            False,
+        )
+
+    def _assign_owner(session, job):
+        # A blank owner (e.g. from the standalone `search`) would never be
+        # picked up by a profile's run; give it the active profile's id.
+        session.refresh(job)  # an owner assigned since the first read must win
+        if active_id and not (job.profile_name or "").strip():
+            job.profile_name = active_id
+            # Undo hands the ownership back along with the status.
+            return {"assigned_owner": active_id}
+        if active_id and job.profile_name != active_id:
+            # Approved, but it stays with its existing owner: say so.
+            return {"owner_note": job.profile_name}
+        return {}
+
     return _set_status(
-        job_id, JobStatus.APPROVED, "Approved to apply", APPLY_FROM_STATUSES
+        job_id,
+        JobStatus.APPROVED,
+        "Approved to apply",
+        APPLY_FROM_STATUSES,
+        on_success=_assign_owner,
     )
 
 
@@ -598,12 +739,17 @@ def _record_manual_application(session, job: Job) -> None:
     """Create the Application row a real apply would, so the job shows up on
     the Applications page. Idempotent: an existing record is left untouched."""
     app_repo = ApplicationRepository(session)
-    if app_repo.get_by_job_id(job.id) is None:
+    existing = app_repo.get_by_job_id(job.id)
+    if existing is None:
         app_repo.create(
             job_id=job.id,
             status=ApplicationStatus.SUBMITTED,
             applied_at=datetime.now(timezone.utc),
         )
+    elif existing.status == ApplicationStatus.PENDING:
+        # A reopened row (waiting for a retry) that was then applied by hand.
+        existing.status = ApplicationStatus.SUBMITTED
+        existing.applied_at = datetime.now(timezone.utc)
 
 
 def _is_manual_application(app) -> bool:
@@ -655,11 +801,14 @@ def undo(job_id: int):
     """Restore the status a job had before Apply/Skip.
 
     Uses the atomic compare-and-set helper so it only succeeds while the job is
-    still in the state the action put it in (never clobbers a later change).
+    still in the state the action put it in, unchanged since that action (the
+    token is the job's updated_at right after it), so a retried Undo or a later
+    automatic change is never mistaken for the transition being undone.
     """
     try:
         previous = JobStatus(request.form.get("status", ""))
         current = JobStatus(request.form.get("from", ""))
+        token = datetime.fromisoformat(request.form.get("token", ""))
     except ValueError:
         return _toast(make_response("", 400), "Cannot undo", "danger", False)
     if current not in UNDO_FROM_STATUSES or previous not in SKIP_FROM_STATUSES:
@@ -672,15 +821,47 @@ def undo(job_id: int):
             job = repo.get_by_id(job_id)
             if job is None or not is_api_platform(job.platform.value):
                 return _toast(make_response("", 400), "Cannot undo", "danger", False)
-        ok = repo.transition_status(job_id, previous, frozenset({current}))
+        ok = repo.transition_status(
+            job_id, previous, frozenset({current}), expected_updated_at=token
+        )
         if not ok:
             session.rollback()
             return _toast(make_response("", 409), "Can no longer be undone", "warning")
+        marker = request.form.get("clear_owner") or ""
+        owner = _marker_owner(marker, job_id, request.form.get("token", ""))
+        if marker and not owner:
+            # The approval assigned an owner but the marker no longer verifies
+            # (e.g. the signing key changed after a restart): restoring only
+            # the status would leave the owner behind, so refuse and say so.
+            session.rollback()
+            return _toast(
+                make_response("", 409),
+                "Undo is no longer available for this approval. "
+                "Reload the page and try again.",
+                "warning",
+                False,
+            )
+        if owner and previous != JobStatus.APPROVED:
+            # This very approval assigned the owner (blank before); hand it
+            # back. The marker is signed and bound to the job and token.
+            job = repo.get_by_id(job_id)
+            if job is not None and job.profile_name == owner:
+                job.profile_name = ""
         if current == JobStatus.APPLIED:
             app_repo = ApplicationRepository(session)
             app = app_repo.get_by_job_id(job_id)
             if app is not None and _is_manual_application(app):
                 session.delete(app)
+            elif (
+                app is not None
+                and app.status == ApplicationStatus.SUBMITTED
+                and (app.error_message or "").startswith(
+                    ("Reopened after checking", "Retried after checking")
+                )
+            ):
+                # Mark applied had promoted a reopened row: put it back.
+                app.status = ApplicationStatus.PENDING
+                app.applied_at = None
         session.commit()
         return _toast(make_response("", 200), "Undone")
     except Exception as e:  # pragma: no cover - defensive
@@ -728,7 +909,7 @@ def panel(job_id: int):
             matched_skills=parse_json_list(match.matched_skills) if match else [],
             missing_skills=parse_json_list(match.missing_skills) if match else [],
             red_flags=parse_json_list(match.red_flags) if match else [],
-            has_resume_pdf=(resume_dir / f"{safe_name}.pdf").exists(),
+            has_resume_pdf=find_resume_pdf(settings, job) is not None,
             has_resume_md=(resume_dir / f"{safe_name}.md").exists(),
             application=job.application,
         )

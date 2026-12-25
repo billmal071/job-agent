@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from job_agent.utils.logging import safe_url
 from job_agent.browser.humanizer import human_delay
 from job_agent.config import Settings
 from job_agent.platforms.base import JobPosting, safe_goto
@@ -237,7 +238,7 @@ class BaseApplicator(ABC):
         redirect_page = self._find_external_redirect(platform_domain, pages_before)
         if redirect_page is None:
             return None
-        log.info("external_ats_redirect", url=redirect_page.url)
+        log.info("external_ats_redirect", url=safe_url(redirect_page.url))
         try:
             return self._apply_via_external_ats(
                 job, resume_path, cover_letter_path, page=redirect_page

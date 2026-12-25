@@ -46,7 +46,7 @@
         </button>
         {% else %}
         <button type="button" class="btn btn-success act-apply" data-job-action="apply" data-job-id="{{ job.id }}"{% if api %} data-open-url="{{ job.url }}" data-new-status="queued"{% endif %}
-                hx-post="/feed/{{ job.id }}/apply" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="{{ 'Open and apply to' if api else 'Approve' }} {{ title }} at {{ job.company }}{{ '' if api else ' for apply' }}" title="{{ 'Open the posting and queue it for manual apply (a)' if api else 'Approve for apply (a). Applications are submitted by Apply approved.' }}">
+                hx-post="/feed/{{ job.id }}/apply" hx-include="#run-profile" hx-swap="none"{% if not can_apply %} disabled{% endif %} aria-label="{{ 'Open and apply to' if api else 'Approve' }} {{ title }} at {{ job.company }}{{ '' if api else ' for apply' }}" title="{{ 'Open the posting and queue it for manual apply (a)' if api else 'Approve for apply (a). Applications are submitted by Apply approved.' }}">
             <i class="bi {{ 'bi-box-arrow-up-right' if api else 'bi-check2' }}" aria-hidden="true"></i> {{ 'Open &amp; apply'|safe if api else 'Approve' }}
         </button>
         <button type="button" class="btn btn-ghost act-skip" data-job-action="skip" data-job-id="{{ job.id }}"

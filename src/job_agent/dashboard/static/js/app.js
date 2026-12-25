@@ -76,7 +76,7 @@
       btn.addEventListener('click', function () {
         btn.disabled = true;
         clearTimeout(timer);
-        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from } })
+        htmx.ajax('POST', undo.url, { target: 'body', swap: 'none', values: { status: undo.status, from: undo.from, token: undo.token, clear_owner: undo.clear_owner || '' } })
           .then(function () {
             var f = document.getElementById('filters');
             if (f) htmx.trigger(f, 'feedrefresh'); else location.reload();
@@ -409,6 +409,33 @@
     }
   });
 
+  // ---- Overview: the Apply approved confirmation counts the selected profile ----
+  (function () {
+    var sel = document.getElementById('ov-profile');
+    var btn = document.getElementById('ov-apply-approved');
+    if (!sel || !btn) return;
+    var seq = 0;
+    sel.addEventListener('change', function () {
+      var mine = ++seq;
+      // No stale count may be confirmed while the new one is loading.
+      btn.disabled = true;
+      fetch('/feed/approved-count?profile=' + encodeURIComponent(sel.value))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (mine !== seq) return;  // a newer selection superseded this one
+          var n = d.count;
+          btn.setAttribute('hx-confirm', 'Start applying to ' + n + ' approved job' +
+            (n === 1 ? '' : 's') + ' now? This submits real applications.');
+          btn.disabled = false;
+        }).catch(function () {
+          if (mine !== seq) return;
+          // Recovery: the count is unknown, so confirm without a number.
+          btn.setAttribute('hx-confirm', 'Start applying to the approved jobs for this profile now? This submits real applications.');
+          btn.disabled = false;
+        });
+    });
+  })();
+
   // ---- Discovery run: refresh feed when finished ----
   document.body.addEventListener('htmx:afterSettle', function (e) {
     // The swap is outerHTML, so detail.target is detached; read the replacement.
@@ -416,7 +443,9 @@
     var src = e.detail.elt;
     var fromStatus = (e.detail.target && e.detail.target.id === 'action-status') ||
       (src && src.id === 'run-discovery') || (src && src.id === 'action-status');
-    if (fromStatus && t && /completed/i.test(t.textContent)) {
+    // A failed run may still have committed results, so the server marks every
+    // terminal state (data-terminal) instead of relying on the word "completed".
+    if (fromStatus && t && (t.dataset.terminal === '1' || /completed/i.test(t.textContent))) {
       var f = document.getElementById('filters');
       if (f) htmx.trigger(f, 'feedrefresh');
       htmx.trigger(document.body, 'feedstats');
@@ -425,13 +454,52 @@
 
   // ---- Roving tabindex: a chip group is one Tab stop, arrow keys move within it ----
   function initRoving(group) {
-    var items = Array.prototype.slice.call(group.querySelectorAll('input[type="checkbox"]'));
-    if (!items.length) return;
-    function setTab(cur) { items.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
-    setTab(items.filter(function (i) { return i.checked; })[0] || items[0]);
-    group.addEventListener('focusin', function (e) { if (items.indexOf(e.target) >= 0) setTab(e.target); });
+    var all = Array.prototype.slice.call(group.querySelectorAll('input[type="checkbox"]'));
+    if (!all.length) return;
+    // Chips can be hidden (empty platforms), so work from the visible ones.
+    function vis() { return all.filter(function (i) { return i.offsetParent !== null; }); }
+    var pendingFocus = false;
+    function setTab(cur) { all.forEach(function (i) { i.tabIndex = i === cur ? 0 : -1; }); }
+    function reset() {
+      var v = vis();
+      // Keep the tab stop on the focused chip so Shift+Tab leaves the group.
+      var f = v.indexOf(document.activeElement) >= 0 ? document.activeElement : null;
+      setTab(f || v.filter(function (i) { return i.checked; })[0] || v[0]);
+    }
+    reset();
+    // A toggled chip can hide itself (cleared platform with no jobs) before
+    // any swap; recompute the tab stop and rescue focus from a hidden chip.
+    group.addEventListener('change', function () {
+      var focused = all.indexOf(document.activeElement) >= 0;
+      var hidden = focused && vis().indexOf(document.activeElement) < 0;
+      reset();
+      if (hidden) {
+        var t = all.filter(function (i) { return i.tabIndex === 0; })[0];
+        if (t) t.focus();
+      }
+    });
+    // Counts refresh out-of-band, which can show or hide chips.
+    document.body.addEventListener('htmx:beforeSwap', function () {
+      pendingFocus = all.indexOf(document.activeElement) >= 0;
+    });
+    document.body.addEventListener('htmx:afterSwap', function () {
+      var had = pendingFocus;
+      pendingFocus = false;
+      var wasHidden = had && vis().indexOf(document.activeElement) < 0;
+      reset();
+      if (wasHidden) {
+        var t = all.filter(function (i) { return i.tabIndex === 0; })[0];
+        if (t) t.focus();
+      }
+    });
+    // The row can be collapsed (<=768px) until Filters opens: restore the tab
+    // stop when it opens or the viewport crosses the breakpoint.
+    var ft = document.getElementById('filters-toggle');
+    if (ft) ft.addEventListener('click', reset);
+    window.addEventListener('resize', reset);
+    group.addEventListener('focusin', function (e) { if (all.indexOf(e.target) >= 0) setTab(e.target); });
     group.addEventListener('keydown', function (e) {
-      var i = items.indexOf(e.target);
+      var items = vis(), i = items.indexOf(e.target);
       if (i < 0) return;
       var n = items.length, next = null;
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = items[(i + 1) % n];
