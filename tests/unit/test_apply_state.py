@@ -2098,3 +2098,24 @@ def test_approved_count_excludes_jobs_with_a_recorded_submission(tmp_path, monke
     with app.test_client() as c:
         assert "Apply approved (1)" in c.get("/feed/approved-action").data.decode()
     reset_engine()
+
+
+def test_interrupted_and_superseded_submit_keeps_an_unconfirmed_warning(
+    db, monkeypatch
+):
+    def skip_then_interrupt(posting):
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=skip_then_interrupt)
+    _approved(s, "alice")
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED
+    assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE

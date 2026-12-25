@@ -348,13 +348,21 @@ def apply_to_job(
             if submission_started:
                 # Interrupted while the submit was in flight: the outcome is
                 # unknown, so never hand the job back for another submit.
-                apply_state.finish(
+                recorded = apply_state.finish(
                     session,
                     attempt,
                     success=False,
                     error=f"{apply_state.UNCONFIRMED_NOTE}: interrupted during "
                     "submission",
                 )
+                if not recorded:
+                    # Superseded meanwhile: keep the uncertainty on record.
+                    apply_state.record_unconfirmed_note(
+                        session,
+                        attempt,
+                        resume_path=resume_path,
+                        cover_letter_path=cl_path,
+                    )
             else:  # nothing was submitted
                 apply_state.release(session, attempt)
 
