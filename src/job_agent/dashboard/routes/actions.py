@@ -328,6 +328,7 @@ def _render_status(info: dict) -> str:
                     "searched_platforms",
                     "other_profiles",
                     "unsaved_results",
+                    "late_submissions",
                 )
             )
             if isinstance(result, dict)
@@ -339,12 +340,19 @@ def _render_status(info: dict) -> str:
                 f"; {others} approved job{'s' if others != 1 else ''} "
                 "belong to other profiles (not applied)"
             )
+        late = result.get("late_submissions", 0) if isinstance(result, dict) else 0
+        if late:
+            details += (
+                f"; {late} application{'s' if late != 1 else ''} submitted before "
+                "your Skip/Undo took effect (your decision was kept; see Applications)"
+            )
         unsaved = result.get("unsaved_results", 0) if isinstance(result, dict) else 0
         if unsaved:
             details += (
                 f"; {unsaved} application result{'s' if unsaved != 1 else ''} "
                 "could not be saved: check the platform before running again"
             )
+        if unsaved or late:
             if not (isinstance(result, dict) and "failed_platforms" in result):
                 return (
                     f'<div id="action-status" data-terminal="1">'

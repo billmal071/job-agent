@@ -94,6 +94,14 @@ class JobRepository:
             stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
         return int(self.session.scalar(stmt) or 0)
 
+    def count_by_statuses(
+        self, statuses: Iterable[JobStatus], exclude_platforms: Iterable[Platform] = ()
+    ) -> int:
+        stmt = select(func.count()).where(Job.status.in_(list(statuses)))
+        if exclude_platforms:
+            stmt = stmt.where(Job.platform.not_in(list(exclude_platforms)))
+        return int(self.session.scalar(stmt) or 0)
+
     def count_claimable_by_platform(
         self, platforms: Iterable[Platform], profile_name: str
     ) -> dict[Platform, int]:

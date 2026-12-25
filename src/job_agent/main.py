@@ -158,6 +158,12 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     click.echo(
         f"Done: {stats['applied']} applied, {stats['failed']} failed, {stats['skipped']} skipped"
     )
+    if stats.get("other_profiles"):
+        click.echo(
+            f"{stats['other_profiles']} auto-approved job(s) belong to a profile and "
+            "were left alone: run the pipeline with that profile "
+            "(job-agent run -p <profile>) or use Apply approved in the dashboard."
+        )
 
 
 @cli.command("requeue-match-errors")

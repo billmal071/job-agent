@@ -131,6 +131,7 @@ def decide_job(job: Job, score, settings: Settings) -> str:
 APPLIED = "applied"
 FAILED = "failed"
 SUPERSEDED = "superseded"
+APPLIED_LATE = "applied_late"  # submitted, but a reviewer decision came first
 
 
 def apply_to_job(
@@ -250,7 +251,24 @@ def apply_to_job(
                 attempt.job_id, bool(success), persist_error
             ) from persist_error
         if not recorded:
-            return SUPERSEDED
+            if not success:
+                return SUPERSEDED
+            # The click succeeded but the reviewer's Skip/Undo landed first:
+            # their status decision stands, the submission is still recorded.
+            try:
+                apply_state.record_late_submission(
+                    session,
+                    attempt,
+                    resume_path=resume_path,
+                    cover_letter_path=cl_path,
+                )
+            except Exception as persist_error:
+                session.rollback()
+                raise apply_state.OutcomeNotRecorded(
+                    attempt.job_id, True, persist_error
+                ) from persist_error
+            log.warning("job_submitted_after_reviewer_decision", job_id=job.id)
+            return APPLIED_LATE
         if success:
             log.info("job_applied", job_id=job.id, title=job.title, company=job.company)
             return APPLIED

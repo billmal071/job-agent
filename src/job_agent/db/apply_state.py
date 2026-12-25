@@ -307,6 +307,39 @@ def finish(
     return True
 
 
+LATE_NOTE = "Submitted before a reviewer decision (Skip/Undo) took effect"
+
+
+def record_late_submission(
+    session: Session,
+    attempt: Attempt,
+    *,
+    resume_path: str = "",
+    cover_letter_path: str = "",
+) -> None:
+    """Keep evidence of a confirmed submit whose attempt was superseded.
+
+    The reviewer's status decision stands (the job row is not touched), but the
+    external submission really happened, so the application row records it with
+    a note. Without this the result would be recorded nowhere.
+    """
+    app = session.scalars(
+        select(Application).where(Application.job_id == attempt.job_id)
+    ).first()
+    fields = {
+        "status": ApplicationStatus.SUBMITTED,
+        "resume_path": resume_path,
+        "cover_letter_path": cover_letter_path,
+        "error_message": LATE_NOTE,
+    }
+    if app is None:
+        session.add(Application(job_id=attempt.job_id, **fields))
+    else:
+        for key, value in fields.items():
+            setattr(app, key, value)
+    session.commit()
+
+
 def release(session: Session, attempt: Attempt) -> bool:
     """Abandon the attempt before anything was submitted; the job stays approved.
 

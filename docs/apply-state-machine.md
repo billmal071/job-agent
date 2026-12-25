@@ -101,3 +101,21 @@ If the submit succeeded but the database stays unwritable for every retry of
 lease taken at the pre-submit check lasts six hours, so it is not claimable
 again for that long; check the job on the platform before running Apply
 Approved after that.
+
+## A confirmed submit that a reviewer overtook
+
+If a reviewer's Skip or Undo lands after the submit click but before the result
+is saved, the attempt is already cleared and `finish` reports superseded. A
+*failed* click is then simply dropped (the reviewer's decision stands). A
+*confirmed* success is different: the application really went out, so
+`record_late_submission` writes the application row as submitted with the note
+"Submitted before a reviewer decision (Skip/Undo) took effect", leaves the
+reviewer's job status alone, and the run reports it. A later re-approval could
+submit again, so the Applications page (and that note) is the evidence to check
+first.
+
+## Profileless drain
+
+`apply_approved` without a profile (the CLI command) drains explicit approvals
+only, as before. An `AUTO_APPROVED` job belongs to the profile that decided it
+and needs that profile's context to submit, so it is left alone and reported.

@@ -1263,3 +1263,90 @@ def test_real_document_generators_take_the_attempt_output_dir():
 
     for fn in (ResumeTailor.tailor_and_save, CoverLetterGenerator.generate_and_save):
         assert "output_dir" in inspect.signature(fn).parameters
+
+
+def test_profileless_drain_skips_owned_auto_approved_jobs(db, monkeypatch):
+    s, settings, _ = db
+    _patch_apply_env(monkeypatch)
+    calls = _patch_apply_env(monkeypatch)
+    s.add_all(
+        [_job(1, "", A), _job(2, "alice", JobStatus.AUTO_APPROVED), _job(3, "alice", A)]
+    )
+    s.commit()
+    stats = pipeline.apply_approved(settings)  # no profile loaded
+    assert sorted(calls) == ["j1", "j3"]  # explicit approvals, as before
+    assert stats["other_profiles"] == 1
+    assert _row(settings, s.query(Job).filter_by(external_id="j2").one().id)[
+        "status"
+    ] == (JobStatus.AUTO_APPROVED)
+
+
+def test_cli_apply_approved_reports_left_alone_auto_approvals(db, monkeypatch):
+    from click.testing import CliRunner
+
+    import job_agent.main as main_mod
+
+    s, settings, _ = db
+    _patch_apply_env(monkeypatch)
+    s.add(_job(1, "alice", JobStatus.AUTO_APPROVED))
+    s.commit()
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    res = CliRunner().invoke(main_mod.cli, ["apply-approved"])
+    assert res.exit_code == 0, res.output
+    assert "1 auto-approved job(s) belong to a profile" in res.output
+
+
+def test_confirmed_submit_overtaken_by_a_skip_is_still_recorded(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == ["j1"]
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED  # the reviewer's call
+    app = s.query(Application).one()  # but the application is on record
+    assert app.status == ApplicationStatus.SUBMITTED
+    assert "before a reviewer decision" in app.error_message
+    assert stats["applied"] == 1 and stats["late_submissions"] == 1
+
+
+def test_late_submission_shows_in_the_dashboard_status():
+    from job_agent.dashboard.routes import actions
+
+    html = actions._render_status(
+        {
+            "task_id": "t",
+            "name": "Apply Approved",
+            "status": "completed",
+            "result": {"applied": 1, "late_submissions": 1},
+        }
+    )
+    assert "alert-warning" in html and "before your Skip/Undo took effect" in html
+    assert "late_submissions" not in html
+
+
+def test_save_resume_link_serves_the_just_saved_preview(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    jid, recorded = _job_with_pdf(settings, tmp_path)
+    flat = settings.data_dir / "resumes"
+    flat.mkdir(parents=True, exist_ok=True)
+    (flat / "Co1_j1.pdf").write_bytes(b"%PDF-1.4 preview")
+    with app.test_client() as c:
+        assert c.get(f"/jobs/{jid}/download-resume").data == b"%PDF-1.4 attempt"
+        r = c.get(f"/jobs/{jid}/download-resume?source=preview")
+        assert r.status_code == 200 and r.data == b"%PDF-1.4 preview"
+    import inspect
+
+    from job_agent.dashboard.routes import jobs
+
+    assert "download-resume?source=preview" in inspect.getsource(jobs.save_resume)
+    reset_engine()

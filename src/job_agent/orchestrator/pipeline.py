@@ -477,6 +477,22 @@ def _draft_after_submit(**kwargs) -> None:
         log.warning("cold_email_draft_failed", error=str(e))
 
 
+def _late_submission(job, stats: dict) -> tuple[str, str]:
+    """Report a confirmed submit that a reviewer's Skip/Undo overtook.
+
+    The reviewer's decision stands and the application is recorded as
+    submitted; the run says so, since a later approval could submit again.
+    """
+    stats["applied"] += 1
+    stats["late_submissions"] = stats.get("late_submissions", 0) + 1
+    if "notes" in stats:
+        stats["notes"].append(
+            f"job {job.id}: submitted before a Skip/Undo took effect; the "
+            "reviewer's decision was kept (see Applications)"
+        )
+    return ("auto_applied", "submitted before your Skip/Undo took effect")
+
+
 def _outcome_unsaved(exc, stats: dict) -> tuple[str, str]:
     """Count and describe a submit whose result could not be saved.
 
@@ -610,7 +626,9 @@ def _process_approved_queue(
                             matched_skills=matched_skills,
                             document_dir=settings.data_dir,
                         )
-                        if result == "superseded":
+                        if result == "applied_late":
+                            pending = _late_submission(job, stats)
+                        elif result == "superseded":
                             log.info("approved_job_superseded", job_id=job.id)
                             stats["skipped"] += 1
                         else:
@@ -1190,7 +1208,9 @@ def run_pipeline(
                                     matched_skills=matched_skills,
                                     document_dir=settings.data_dir,
                                 )
-                                if result == "superseded":
+                                if result == "applied_late":
+                                    pending = _late_submission(job, stats)
+                                elif result == "superseded":
                                     stats["skipped"] += 1
                                 else:
                                     pending = (
@@ -1386,13 +1406,26 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         pid = profile_id_from_path(profile_path) if profile_path else ""
         if not settings.agent.dry_run:
             apply_state.release_expired(session)  # lapsed attempts of crashed workers
+        # Without a profile there is no candidate context, so only explicit
+        # approvals are drained (as before). An auto-approved job belongs to
+        # the profile that decided it and needs that profile to submit.
         approved_jobs = job_repo.list_by_status(
             JobStatus.APPROVED,
-            statuses=apply_state.CLAIMABLE,
+            statuses=apply_state.CLAIMABLE if pid else frozenset({JobStatus.APPROVED}),
             exclude_platforms=_API_PLATFORM_ENUMS,
             limit=10_000,
             claimable_by=pid or None,
         )
+        if not pid:
+            stats["other_profiles"] = job_repo.count_by_statuses(
+                frozenset({JobStatus.AUTO_APPROVED}), _API_PLATFORM_ENUMS
+            )
+            if stats["other_profiles"]:
+                log.warning(
+                    "auto_approved_jobs_need_a_profile",
+                    count=stats["other_profiles"],
+                    hint="run apply-approved with --profile",
+                )
         loaded = _selected(approved_jobs)
         if pid:
             stats["other_profiles"] = job_repo.count_approved_owned_by_others(
@@ -1483,7 +1516,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                 matched_skills=matched_skills,
                                 document_dir=settings.data_dir,
                             )
-                            if result == "superseded":
+                            if result == "applied_late":
+                                pending = _late_submission(job, stats)
+                            elif result == "superseded":
                                 log.info("approved_job_superseded", job_id=job.id)
                                 stats["skipped"] += 1
                                 if attempt.adopted:
