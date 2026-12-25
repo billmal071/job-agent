@@ -1416,3 +1416,16 @@ def test_late_submission_does_not_keep_a_restored_adoption_in_the_stats(
     stats = pipeline.apply_approved(settings, path)
     assert stats["late_submissions"] == 1 and stats["applied"] == 1
     assert stats["adopted"] == 0  # the reviewer's Skip handed the owner back
+
+
+def test_draft_wrapper_rolls_the_session_back_when_the_helper_raises(monkeypatch):
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    monkeypatch.setattr(
+        pipeline,
+        "generate_cold_email_draft",
+        lambda **k: (_ for _ in ()).throw(RuntimeError("flush failed")),
+    )
+    pipeline._draft_after_submit(job=object(), session=session)
+    session.rollback.assert_called_once()

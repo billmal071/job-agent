@@ -474,6 +474,12 @@ def _draft_after_submit(**kwargs) -> None:
     try:
         generate_cold_email_draft(**kwargs)
     except Exception as e:
+        session = kwargs.get("session")
+        if session is not None:
+            try:
+                session.rollback()  # leave the shared session usable
+            except Exception:
+                pass
         log.warning("cold_email_draft_failed", error=str(e))
 
 
