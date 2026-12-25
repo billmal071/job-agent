@@ -836,6 +836,16 @@ def undo(job_id: int):
             app = app_repo.get_by_job_id(job_id)
             if app is not None and _is_manual_application(app):
                 session.delete(app)
+            elif (
+                app is not None
+                and app.status == ApplicationStatus.SUBMITTED
+                and (app.error_message or "").startswith(
+                    ("Reopened after checking", "Retried after checking")
+                )
+            ):
+                # Mark applied had promoted a reopened row: put it back.
+                app.status = ApplicationStatus.PENDING
+                app.applied_at = None
         session.commit()
         return _toast(make_response("", 200), "Undone")
     except Exception as e:  # pragma: no cover - defensive

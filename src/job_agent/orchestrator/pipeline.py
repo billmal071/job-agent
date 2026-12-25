@@ -273,8 +273,9 @@ def _login_driver(
 
 def _owned_by_other(job, profile_id: str) -> bool:
     """A stored row owned by a different profile (blank rows stay eligible)."""
-    owner = (getattr(job, "profile_name", "") or "").strip()
-    return bool(profile_id and owner and owner != profile_id)
+    owner = getattr(job, "profile_name", "") or ""
+    # strip() only decides "blank"; a nonblank owner is compared exactly
+    return bool(profile_id and owner.strip() and owner != profile_id)
 
 
 def _discover_postings(
@@ -1073,8 +1074,8 @@ def run_pipeline(
                             job.dedupe_key = _job_extras(posting)["dedupe_key"]
                         # Only a real run (which reviews the job) takes
                         # ownership, never Search Only or a dry run.
-                        owner = (job.profile_name or "").strip()
-                        if owner and owner != profile_id:
+                        owner = job.profile_name or ""
+                        if owner.strip() and owner != profile_id:
                             # Another profile's row: left alone (never decided or
                             # skipped by this run), like reapply_filters does.
                             continue

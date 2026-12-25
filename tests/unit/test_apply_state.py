@@ -2503,3 +2503,108 @@ def test_uppercase_file_prefix_is_a_literal_filename():
     assert _sqlite_file_path(url).as_posix() == "FILE:present.db"
     lower = make_url("sqlite:///file:/tmp/p.db?uri=true")
     assert _sqlite_file_path(lower).as_posix() == "/tmp/p.db"
+
+
+def test_docs_describe_the_heartbeat_check_point_and_its_limit():
+    from pathlib import Path
+
+    text = (Path(__file__).parents[2] / "docs/apply-state-machine.md").read_text()
+    assert "immediately before `driver.apply`" in text
+    assert "does not stop it" in text
+
+
+def test_undo_of_mark_applied_restores_a_promoted_pending_application(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from job_agent.db.models import Platform
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    j = _job(1, "alice", JobStatus.QUEUED, plat=Platform.GREENHOUSE)
+    s.add(j)
+    s.commit()
+    jid = s.query(Job).one().id
+    s.add(
+        Application(
+            job_id=jid,
+            status=ApplicationStatus.PENDING,
+            error_message="Reopened after checking the platform; earlier: x",
+        )
+    )
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/mark-applied")
+        undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
+        assert (
+            c.post(
+                undo["url"], data={k: undo[k] for k in ("status", "from", "token")}
+            ).status_code
+            == 200
+        )
+    s = get_session(settings)
+    row = s.query(Application).one()
+    assert row.status == ApplicationStatus.PENDING and row.applied_at is None
+    assert row.error_message.startswith("Reopened after checking")  # history kept
+    s.close()
+    reset_engine()
+
+
+def test_the_superseded_fallback_route_keeps_the_unconfirmed_warning(db, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    armed = {"on": False, "fired": False}
+    real_rollback = Session.rollback
+
+    def flaky_rollback(self):
+        if armed["on"] and not armed["fired"]:
+            armed["fired"] = True
+            raise RuntimeError("rollback failed")
+        return real_rollback(self)
+
+    def skip_then_fail(posting):
+        armed["on"] = True
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+
+    s, settings, path, calls = _setup_run(
+        db, monkeypatch, apply_error=RuntimeError("boom"), on_apply=skip_then_fail
+    )
+    _approved(s, "alice")
+    monkeypatch.setattr(Session, "rollback", flaky_rollback)
+    pipeline.apply_approved(settings, path)
+    monkeypatch.setattr(Session, "rollback", real_rollback)
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED
+    assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE
+
+
+def test_interrupt_survives_a_failing_cleanup_write(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=interrupt)
+    _approved(s, "alice")
+    monkeypatch.setattr(
+        apply_state,
+        "finish",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database is busy")),
+    )
+    with pytest.raises(KeyboardInterrupt):  # not the database error
+        pipeline.apply_approved(settings, path)
+
+
+def test_profile_ids_are_compared_exactly_not_trimmed():
+    from types import SimpleNamespace
+
+    assert not pipeline._owned_by_other(
+        SimpleNamespace(profile_name="alice "), "alice "
+    )
+    assert pipeline._owned_by_other(SimpleNamespace(profile_name="alice "), "alice")
+    assert not pipeline._owned_by_other(SimpleNamespace(profile_name="  "), "alice")

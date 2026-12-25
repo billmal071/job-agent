@@ -351,40 +351,59 @@ def apply_to_job(
                     job_id=attempt.job_id,
                     error=str(e)[:200],
                 )
+                if submission_started:
+                    # The click may have gone through: keep the warning, as the
+                    # other superseded routes do.
+                    try:
+                        _retry(
+                            lambda: apply_state.record_unconfirmed_note(
+                                session,
+                                attempt,
+                                resume_path=resume_path,
+                                cover_letter_path=cl_path,
+                            ),
+                            session,
+                        )
+                    except Exception as persist_error:
+                        raise apply_state.OutcomeNotRecorded(
+                            attempt.job_id, False, persist_error
+                        ) from persist_error
                 return SUPERSEDED
         raise
     finally:
         if not resolved:
-            session.rollback()
-            if submission_started:
-                # Interrupted while the submit was in flight: the outcome is
-                # unknown, so never hand the job back for another submit.
-                recorded = apply_state.finish(
-                    session,
-                    attempt,
-                    success=False,
-                    resume_path=resume_path,
-                    cover_letter_path=cl_path,
-                    error=f"{apply_state.UNCONFIRMED_NOTE}: interrupted during "
-                    "submission",
-                )
-                if not recorded:
-                    # Superseded meanwhile: keep the uncertainty on record, but
-                    # never let a failed write replace the interruption itself.
-                    try:
+            # Cleanup never replaces the exception already propagating (for
+            # example a KeyboardInterrupt): every step here is best-effort.
+            try:
+                session.rollback()
+                if submission_started:
+                    # Interrupted while the submit was in flight: the outcome is
+                    # unknown, so never hand the job back for another submit.
+                    recorded = apply_state.finish(
+                        session,
+                        attempt,
+                        success=False,
+                        resume_path=resume_path,
+                        cover_letter_path=cl_path,
+                        error=f"{apply_state.UNCONFIRMED_NOTE}: interrupted "
+                        "during submission",
+                    )
+                    if not recorded:
+                        # Superseded meanwhile: keep the uncertainty on record.
                         apply_state.record_unconfirmed_note(
                             session,
                             attempt,
                             resume_path=resume_path,
                             cover_letter_path=cl_path,
                         )
-                    except Exception:
-                        session.rollback()
-                        log.error(
-                            "unconfirmed_note_not_recorded", job_id=attempt.job_id
-                        )
-            else:  # nothing was submitted
-                apply_state.release(session, attempt)
+                else:  # nothing was submitted
+                    apply_state.release(session, attempt)
+            except Exception:
+                log.error("attempt_cleanup_failed", job_id=attempt.job_id)
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
 
 
 def _retry(fn, session, retries: int = 3):

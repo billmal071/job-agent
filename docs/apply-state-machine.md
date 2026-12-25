@@ -204,6 +204,10 @@ keeps it, and a run that loses that claim skips the job.
 ## Holds are rechecked at the last moment
 
 `claim` refuses a job with a recorded submission or an unchecked warning, and
-`heartbeat` (the check just before the click) checks the same two holds again,
-so one recorded after the claim, for example by a superseded attempt, stops the
-submit. The attempt is then released.
+`heartbeat` checks the same two holds again immediately before `driver.apply`
+is called, so a hold recorded after the claim, for example by a superseded
+attempt, stops the submit if it lands before that check. The attempt is then
+released. The driver still has page navigation, rate-limit waits and form
+filling to do before the actual click, and a hold recorded in that interval
+does not stop it: this window is inherent (see "Known inherent window") and is
+why a confirmed late result is recorded rather than dropped.
