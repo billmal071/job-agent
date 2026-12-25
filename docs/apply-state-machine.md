@@ -129,3 +129,25 @@ driver that can raise after the platform accepted the application should
 return `True` (or catch the late error) instead. When in doubt, check the
 platform before using Retry on a failed application whose error mentions a
 navigation or confirmation problem.
+
+## Result ordering, unconfirmed submits and Retry
+
+* `finish` takes the write lock with its guarded job `UPDATE` first, then reads
+  the application row, so a late confirmation cannot land between the check
+  and the write. A recorded submission is never downgraded by a failure, and a
+  later success does not replace it: the first record stays and the later
+  attempt's documents are added to the note.
+* The hold against a second submit is the SUBMITTED application row, not the
+  lease: `claim` refuses such a job at any time, and a worker that finds one
+  shows the job as applied. The only case without a hold is a late result that
+  cannot be written at all (database unwritable after several retries); that
+  stays a documented limit.
+* A driver may mark a finished action as unconfirmed (`last_apply_confirmed =
+  False`, used by the LinkedIn applicator when it sees no confirmation). That
+  is recorded as a failed attempt with the note "Submitted but not confirmed by
+  the platform; check it before using Retry", so it can be re-checked and
+  retried locally instead of being locked in as SUBMITTED.
+* Applications Retry is a compare-and-set on the failure it read: the
+  application is reset only if it is still FAILED or WITHDRAWN, and the job only
+  if it was not applied and holds no live attempt. A second, slower request
+  stops at the first check and cannot clear a newer worker's lease.

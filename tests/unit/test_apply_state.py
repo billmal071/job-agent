@@ -1644,3 +1644,126 @@ def test_late_submission_persistence_is_retried(db, monkeypatch):
     assert n["calls"] == 2 and stats["late_submissions"] == 1
     s.expire_all()
     assert s.query(Application).one().status == ApplicationStatus.SUBMITTED
+
+
+def test_a_successor_success_keeps_the_first_submissions_evidence(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    first = _claim(s, j, "alice")
+    assert apply_state.release(s, first)  # a reviewer action cleared the lease
+    apply_state.record_late_submission(
+        s, first, resume_path="/a/r.pdf", cover_letter_path="/a/c.txt"
+    )
+    # a successor that already holds a lease finishes with success afterwards
+    s.execute(
+        Job.__table__.update().values(
+            apply_attempt_id="succ",
+            apply_attempt_expires_at=apply_state._now() + timedelta(hours=1),
+        )
+    )
+    s.commit()
+    succ = apply_state.Attempt(j.id, "succ", False)
+    assert apply_state.finish(s, succ, success=True, resume_path="/b/r.pdf")
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.resume_path == "/a/r.pdf"  # the first submission stays the record
+    assert "later attempt also submitted" in app.error_message
+    assert "/b/r.pdf" in app.error_message
+
+
+def test_late_record_is_a_hold_that_outlives_the_lease(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    assert apply_state.release(s, at)  # a reviewer action cleared the lease
+    apply_state.record_late_submission(s, at, resume_path="/a/r.pdf")
+    s.refresh(j)
+    far = apply_state._now() + timedelta(days=2)
+    assert _claim(s, j, "alice", now=far) is None  # no lease needed for the hold
+
+
+def test_unconfirmed_submission_is_not_recorded_as_submitted(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch, confirmed=False)
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == ["j1"] and stats["applied"] == 0 and stats["failed"] == 1
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.APPLY_FAILED
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.FAILED
+    assert "not confirmed" in app.error_message
+
+
+def test_linkedin_applicator_marks_unconfirmed_success():
+    import inspect
+
+    from job_agent.platforms.linkedin import applicator
+
+    src = inspect.getsource(applicator)
+    assert src.count("self.last_apply_confirmed = False") >= 2
+
+
+def test_overlapping_retry_requests_cannot_clear_a_workers_lease(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLY_FAILED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(
+        Application(job_id=job.id, status=ApplicationStatus.FAILED, error_message="x")
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+        s.expire_all()
+        at = _claim(s, s.query(Job).one(), "alice")  # a worker claims the retry
+        assert at is not None
+        # a slower, overlapping request that read the old failure
+        r = c.post(f"/applications/retry/{app_id}")
+        assert r.status_code in (400, 409)  # refused, never applied
+    row = _row(settings, job.id)
+    assert row["attempt"] == at.attempt_id  # the lease survived
+    s.close()
+    reset_engine()
+
+
+def test_retry_refuses_a_job_with_a_live_attempt_and_rolls_back(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(
+        Application(job_id=job.id, status=ApplicationStatus.FAILED, error_message="x")
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    at = _claim(s, job, "alice")
+    with app.test_client() as c:
+        assert c.post(f"/applications/retry/{app_id}").status_code == 409
+    s.expire_all()
+    assert s.query(Application).one().status == ApplicationStatus.FAILED  # rolled back
+    assert _row(settings, job.id)["attempt"] == at.attempt_id
+    s.close()
+    reset_engine()
+
+
+def test_application_errors_wrap(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLY_FAILED))
+    s.commit()
+    s.add(
+        Application(
+            job_id=s.query(Job).one().id,
+            status=ApplicationStatus.FAILED,
+            error_message="x" * 300,
+        )
+    )
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        html = c.get("/applications/").data.decode()
+    assert "overflow-wrap: anywhere" in html
+    reset_engine()

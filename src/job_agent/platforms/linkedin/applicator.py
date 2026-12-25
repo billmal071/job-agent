@@ -250,6 +250,7 @@ class LinkedInApplicator(BaseApplicator):
         """Process the Easy Apply modal/page steps."""
         max_steps = 10
         prev_step_html = ""
+        self.last_apply_confirmed = True
 
         for step in range(max_steps):
             human_delay(1500, 3000)
@@ -311,8 +312,11 @@ class LinkedInApplicator(BaseApplicator):
                             self._take_screenshot(f"submit_errors_{step}")
                             self._dismiss_discard_dialog()
                             return False
-                        # Assume success if no errors and modal closed
-                        log.info("application_submitted")
+                        # No errors and the modal closed, but no confirmation seen:
+                        # report success as unconfirmed so it is never recorded
+                        # as a definite submission.
+                        self.last_apply_confirmed = False
+                        log.info("application_submitted_unconfirmed")
                         return True
                 else:
                     submit_btn.first.click()
@@ -320,7 +324,8 @@ class LinkedInApplicator(BaseApplicator):
                     if self._check_success_confirmation():
                         log.info("application_submitted")
                         return True
-                    log.info("application_submitted")
+                    self.last_apply_confirmed = False
+                    log.info("application_submitted_unconfirmed")
                     return True
 
             # Click Next to proceed to next step

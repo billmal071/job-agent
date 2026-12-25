@@ -238,6 +238,16 @@ def apply_to_job(
         # even if persisting it needs a retry.
         resolved = True
         error = "" if success else "Application submission returned failure"
+        if success and getattr(driver, "last_apply_confirmed", True) is False:
+            # The page action finished but no confirmation was seen: not a
+            # definite submission. Recorded as failed with a clear note so the
+            # job can be re-checked and retried locally after looking at the
+            # platform, instead of being locked in as SUBMITTED.
+            success = False
+            error = (
+                "Submitted but not confirmed by the platform; check it before "
+                "using Retry"
+            )
         try:
             recorded = _record_outcome(
                 session,
@@ -265,6 +275,7 @@ def apply_to_job(
                         cover_letter_path=cl_path,
                     ),
                     session,
+                    retries=5,
                 )
             except Exception as persist_error:
                 raise apply_state.OutcomeNotRecorded(

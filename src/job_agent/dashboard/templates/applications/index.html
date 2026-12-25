@@ -54,7 +54,7 @@
                             'withdrawn': 'badge-neutral'
                         } %}
                         <span id="app-badge-{{ app.id }}" class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
-                        <div id="app-error-{{ app.id }}" class="text-sm text-secondary">
+                        <div id="app-error-{{ app.id }}" class="text-sm text-secondary" style="white-space: normal; overflow-wrap: anywhere;">
                         {% if app.error_message %}
                             {% if app.error_message|length > 120 %}
                             <details><summary>{{ app.error_message|truncate(120) }}</summary>{{ app.error_message }}</details>

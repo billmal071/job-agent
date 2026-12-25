@@ -12,8 +12,10 @@ from flask import Blueprint, render_template, request, current_app, Response, se
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
+from sqlalchemy import update
+
 from job_agent.db import apply_state
-from job_agent.db.models import Application, ApplicationStatus, JobStatus
+from job_agent.db.models import Application, ApplicationStatus, Job, JobStatus
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -193,21 +195,49 @@ def retry(app_id: int):
                 400,
             )
 
-        # Reset application. PENDING only labels it "waiting to be retried";
-        # it is not a lease: eligibility lives on the job's apply attempt.
-        application.status = ApplicationStatus.PENDING
-        application.error_message = ""
-        application.applied_at = None
-
-        # Reset job status to APPROVED so pipeline picks it up
-        job = job_repo.get_by_id(application.job_id)
-        if job:
-            job.status = JobStatus.APPROVED
-            # Immediately claimable: no attempt (live or lapsed) survives a
-            # retry, and an owner it adopted goes back to blank.
-            apply_state.reset_attempt_fields(job)
-
+        # Compare-and-set against the failure that was read: a second, slower
+        # Retry request finds the row already reset and stops here, so it can
+        # never touch work a worker has since claimed.
+        reset = session.execute(
+            update(Application)
+            .where(
+                Application.id == app_id,
+                Application.status.in_(
+                    (ApplicationStatus.FAILED, ApplicationStatus.WITHDRAWN)
+                ),
+            )
+            .values(status=ApplicationStatus.PENDING, error_message="", applied_at=None)
+        )
+        if not reset.rowcount:
+            session.rollback()
+            return (
+                '<div class="alert alert-warning">'
+                "Already retried or no longer failed. Reload the page."
+                "</div>",
+                409,
+            )
+        # PENDING only labels "waiting to be retried"; it is not a lease.
+        # The job goes back to APPROVED, immediately claimable, unless it was
+        # applied meanwhile or a worker holds a live attempt on it.
+        moved = session.execute(
+            update(Job)
+            .where(
+                Job.id == application.job_id,
+                Job.status != JobStatus.APPLIED,
+                ~apply_state.live_attempt(),
+            )
+            .values(status=JobStatus.APPROVED, **apply_state.attempt_clear_values())
+        )
+        if not moved.rowcount:
+            session.rollback()
+            return (
+                '<div class="alert alert-warning">'
+                "This job was applied or is being processed; nothing was reset."
+                "</div>",
+                409,
+            )
         session.commit()
+        job = job_repo.get_by_id(application.job_id)
 
         job_title = job.title if job else "Unknown"
         return (
@@ -216,7 +246,7 @@ def retry(app_id: int):
             f"</div>"
             # Refresh the row: the old error and "Failed" badge no longer apply.
             f'<div id="app-error-{app_id}" hx-swap-oob="true" '
-            f'class="text-sm text-secondary"></div>'
+            f'class="text-sm text-secondary" style="white-space: normal; overflow-wrap: anywhere;"></div>'
             f'<span id="app-badge-{app_id}" hx-swap-oob="true" '
             f'class="badge badge-amber">Pending</span>'
         )

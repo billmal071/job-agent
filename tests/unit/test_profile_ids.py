@@ -181,6 +181,7 @@ def _patch_apply_env(
     on_apply=None,
     on_open=None,
     submitted=True,
+    confirmed=True,
 ):
     """Fake browser, driver, AI and credentials; the real apply_to_job runs.
 
@@ -196,6 +197,8 @@ def _patch_apply_env(
         encrypted_password = "p"
 
     class Driver:
+        last_apply_confirmed = confirmed
+
         def login(self, user, pw):
             if on_login:
                 on_login()

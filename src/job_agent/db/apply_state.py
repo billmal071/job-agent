@@ -280,25 +280,16 @@ def finish(
     reviewer's later decision (Skip, Undo, a re-approval) is never overwritten.
     A failure hands back an owner this attempt adopted.
     """
-    existing = session.scalars(
-        select(Application).where(Application.job_id == attempt.job_id)
-    ).first()
-    already_submitted = existing is not None and existing.status in (
-        ApplicationStatus.SUBMITTED,
-        ApplicationStatus.CONFIRMED,
-    )
-    # A recorded confirmation is never downgraded: a later failure (even a
-    # closed posting) leaves the application as submitted and the job applied.
-    keep_submitted = already_submitted and not success
+    # The guarded job UPDATE comes first: it takes the write lock, so the
+    # application row read below cannot change under this transaction (a late
+    # confirmation cannot slip in between the check and the write).
     values: dict = {
-        "status": (
-            JobStatus.APPLIED if (success or keep_submitted) else JobStatus.APPLY_FAILED
-        ),
+        "status": JobStatus.APPLIED if success else JobStatus.APPLY_FAILED,
         "apply_attempt_id": None,
         "apply_attempt_expires_at": None,
         "apply_attempt_adopted": False,
     }
-    if not success and not keep_submitted:
+    if not success:
         values["profile_name"] = case(
             (Job.apply_attempt_adopted.is_(True), ""), else_=Job.profile_name
         )
@@ -315,10 +306,32 @@ def finish(
     if not res.rowcount:
         session.rollback()
         return False
-    if keep_submitted:
+    app = session.scalars(
+        select(Application).where(Application.job_id == attempt.job_id)
+    ).first()
+    already_submitted = app is not None and app.status in (
+        ApplicationStatus.SUBMITTED,
+        ApplicationStatus.CONFIRMED,
+    )
+    if already_submitted:
+        # An earlier submission (e.g. a late confirmation) is on record. It is
+        # never downgraded by a failure, and never overwritten by a success:
+        # both attempts' evidence stays, the first as the record.
+        if not success:
+            session.execute(
+                update(Job)
+                .where(Job.id == attempt.job_id)
+                .values(status=JobStatus.APPLIED)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            docs = ", ".join(p for p in (resume_path, cover_letter_path) if p)
+            extra = f"a later attempt also submitted (documents: {docs or '-'})"
+            app.error_message = (
+                f"{app.error_message}; {extra}" if app.error_message else extra
+            )
         session.commit()
         return True
-    app = existing
     fields = {
         "status": ApplicationStatus.SUBMITTED if success else ApplicationStatus.FAILED,
         "resume_path": resume_path,
