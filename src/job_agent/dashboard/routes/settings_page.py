@@ -15,6 +15,11 @@ from flask import (
     flash,
 )
 
+from job_agent.dashboard.routes.actions import (
+    _get_profiles,
+    profiles_dir,
+    profiles_dir_display,
+)
 from job_agent.db.session import get_session
 from job_agent.db.repository import CredentialRepository
 from job_agent.db.models import Platform
@@ -139,12 +144,9 @@ def index():
             "notification_email_set": bool(settings.notification_email),
         }
 
-        # List existing profiles
-        profiles_dir = Path("config/profiles")
-        profiles = []
-        if profiles_dir.exists():
-            for p in sorted(profiles_dir.glob("*.yaml")):
-                profiles.append(p.stem)
+        # Same directory and list as the Jobs page's profile selector (the
+        # cwd may differ from the project root, e.g. `uv run --project`).
+        profiles = [Path(name).stem for name in _get_profiles()]
 
         return render_template(
             "settings/index.html",
@@ -155,6 +157,7 @@ def index():
             provider_labels=PROVIDER_LABELS,
             email_config=email_config,
             profiles=profiles,
+            profiles_dir=profiles_dir_display(),
             notification_channels=channel_status(settings),
         )
     finally:
@@ -380,6 +383,19 @@ def generate_profile():
         flash("Please upload a CV file (PDF or DOCX).", "danger")
         return redirect(url_for("settings_page.index"))
 
+    safe_name = "".join(
+        c if c.isalnum() or c in "-_" else "-" for c in profile_name.lower()
+    )
+    profile_path = profiles_dir() / f"{safe_name}.yaml"
+    if profile_path.exists():
+        # Checked before the AI call: never overwrite a hand-edited profile.
+        flash(
+            f"A profile named {safe_name!r} already exists in "
+            f"{profiles_dir_display()}. Choose another profile name.",
+            "danger",
+        )
+        return redirect(url_for("settings_page.index"))
+
     filename = uploaded.filename.lower()
     file_bytes = uploaded.read()
 
@@ -431,13 +447,18 @@ def generate_profile():
             flash("AI generated invalid profile. Please try again.", "danger")
             return redirect(url_for("settings_page.index"))
 
-        # Save to config/profiles/
-        safe_name = "".join(
-            c if c.isalnum() or c in "-_" else "-" for c in profile_name.lower()
-        )
-        profile_path = Path("config/profiles") / f"{safe_name}.yaml"
+        # Save where the dashboard looks for profiles (the Jobs selector).
         profile_path.parent.mkdir(parents=True, exist_ok=True)
-        profile_path.write_text(yaml_output)
+        try:
+            with open(profile_path, "x") as fh:  # never clobber a racing write
+                fh.write(yaml_output)
+        except FileExistsError:
+            flash(
+                f"A profile named {safe_name!r} was created meanwhile; "
+                "choose another profile name.",
+                "danger",
+            )
+            return redirect(url_for("settings_page.index"))
 
         # Also save the uploaded CV as master resume
         resume_dir = Path("config/resumes")
@@ -447,7 +468,8 @@ def generate_profile():
         resume_path.write_bytes(file_bytes)
 
         flash(
-            f"Profile generated and saved to {profile_path}. "
+            f"Profile generated and saved to "
+            f"{profiles_dir_display()}/{profile_path.name}. "
             f"Resume saved to {resume_path}.",
             "success",
         )

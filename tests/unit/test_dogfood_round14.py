@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -215,3 +216,63 @@ def test_resume_preview_works_for_company_with_slash(client, monkeypatch):
     resp = c.post(f"/jobs/{jid}/preview-resume")
     assert resp.status_code == 200, resp.data[:300]
     assert (settings.data_dir / "resumes" / "Home_Depot___THD_a5d5.md").exists()
+
+
+# ---- Settings uses the dashboard's profile directory -----------------------
+
+
+def test_settings_lists_profiles_from_the_dashboard_directory(
+    client, tmp_path, monkeypatch
+):
+    c, _ = client
+    profiles = _profiles(tmp_path / "proj", alice="name: A\n", example="name: E\n")
+    monkeypatch.setattr(actions, "PROFILES_DIR", profiles)
+    monkeypatch.chdir(tmp_path)  # cwd has no config/profiles
+    html = c.get("/settings/").data.decode()
+    seg = html[html.index("Existing Profiles") :][:600]
+    assert "alice" in seg and "example" not in seg
+
+
+def _upload(c, name):
+    return c.post(
+        "/settings/generate-profile",
+        data={
+            "cv_file": (io.BytesIO(b"%PDF-1.4"), "cv.pdf"),
+            "profile_name": name,
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+
+
+def test_generate_profile_never_overwrites_an_existing_profile(
+    client, tmp_path, monkeypatch
+):
+    import job_agent.ai.client as ai_client
+    from job_agent.dashboard.routes import settings_page
+
+    c, _ = client
+    profiles = _profiles(tmp_path / "proj", alice="name: Mine\n")
+    monkeypatch.setattr(actions, "PROFILES_DIR", profiles)
+    monkeypatch.setattr(settings_page, "_extract_text_from_pdf", lambda b: "cv text")
+    called = []
+
+    class FakeAI:
+        def __init__(self, *a, **k):
+            pass
+
+        def complete(self, **k):
+            called.append(1)
+            return "name: Generated\n"
+
+    monkeypatch.setattr(ai_client, "AIClient", FakeAI)
+    monkeypatch.chdir(tmp_path)
+
+    resp = _upload(c, "alice")
+    assert "already exists" in resp.data.decode()
+    assert called == []  # refused before spending an AI call
+    assert (profiles / "alice.yaml").read_text() == "name: Mine\n"
+
+    resp = _upload(c, "bob")
+    assert (profiles / "bob.yaml").read_text() == "name: Generated"
+    assert not (tmp_path / "config" / "profiles" / "bob.yaml").exists()
