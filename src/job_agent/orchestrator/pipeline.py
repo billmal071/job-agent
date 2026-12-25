@@ -447,9 +447,12 @@ def _begin_attempt(session, job: Job, owner: str, profile_id: str, statuses=None
     is mid-submit. Commits at once: no write transaction spans the slow work.
     """
     kwargs = {} if statuses is None else {"statuses": statuses}
-    return apply_state.claim(
+    attempt = apply_state.claim(
         session, job.id, expected_owner=owner, profile_id=profile_id, **kwargs
     )
+    if attempt is None and apply_state.reconcile_submitted(session, job.id):
+        log.warning("job_already_submitted", job_id=job.id)  # shown as applied now
+    return attempt
 
 
 def _prepare_submission(job: Job) -> tuple[JobPosting, list[str]]:

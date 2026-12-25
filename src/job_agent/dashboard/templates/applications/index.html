@@ -53,8 +53,14 @@
                             'failed': 'badge-red',
                             'withdrawn': 'badge-neutral'
                         } %}
-                        <span class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
-                        {% if app.error_message %}<div class="text-sm text-secondary" title="{{ app.error_message }}">{{ app.error_message|truncate(120) }}</div>{% endif %}
+                        <span id="app-badge-{{ app.id }}" class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
+                        <div id="app-error-{{ app.id }}" class="text-sm text-secondary">
+                        {% if app.error_message %}
+                            {% if app.error_message|length > 120 %}
+                            <details><summary>{{ app.error_message|truncate(120) }}</summary>{{ app.error_message }}</details>
+                            {% else %}{{ app.error_message }}{% endif %}
+                        {% endif %}
+                        </div>
                     </td>
                     <td data-label="Applied">{{ (app.applied_at or app.created_at)|reltime }}</td>
                     <td data-label="Documents">

@@ -214,6 +214,11 @@ def retry(app_id: int):
             f'<div class="alert alert-success">'
             f'Retrying: {job_title}. Run "Apply Approved" to process.'
             f"</div>"
+            # Refresh the row: the old error and "Failed" badge no longer apply.
+            f'<div id="app-error-{app_id}" hx-swap-oob="true" '
+            f'class="text-sm text-secondary"></div>'
+            f'<span id="app-badge-{app_id}" hx-swap-oob="true" '
+            f'class="badge badge-amber">Pending</span>'
         )
     except Exception as e:
         session.rollback()

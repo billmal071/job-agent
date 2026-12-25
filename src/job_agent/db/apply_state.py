@@ -162,6 +162,19 @@ def reset_attempt_fields(job: Job) -> None:
     job.apply_attempt_adopted = False
 
 
+def _has_submitted_application():
+    return (
+        select(Application.id)
+        .where(
+            Application.job_id == Job.id,
+            Application.status.in_(
+                (ApplicationStatus.SUBMITTED, ApplicationStatus.CONFIRMED)
+            ),
+        )
+        .exists()
+    )
+
+
 # -- operations ----------------------------------------------------------------
 
 
@@ -194,6 +207,7 @@ def claim(
         Job.id == job_id,
         Job.status.in_(statuses),
         ~live_attempt(now),
+        ~_has_submitted_application(),  # never a second submit of a confirmed one
     )
     if expected_owner:
         stmt = stmt.where(Job.profile_name == expected_owner)
@@ -266,13 +280,25 @@ def finish(
     reviewer's later decision (Skip, Undo, a re-approval) is never overwritten.
     A failure hands back an owner this attempt adopted.
     """
+    existing = session.scalars(
+        select(Application).where(Application.job_id == attempt.job_id)
+    ).first()
+    already_submitted = existing is not None and existing.status in (
+        ApplicationStatus.SUBMITTED,
+        ApplicationStatus.CONFIRMED,
+    )
+    # A recorded confirmation is never downgraded: a later failure (even a
+    # closed posting) leaves the application as submitted and the job applied.
+    keep_submitted = already_submitted and not success
     values: dict = {
-        "status": JobStatus.APPLIED if success else JobStatus.APPLY_FAILED,
+        "status": (
+            JobStatus.APPLIED if (success or keep_submitted) else JobStatus.APPLY_FAILED
+        ),
         "apply_attempt_id": None,
         "apply_attempt_expires_at": None,
         "apply_attempt_adopted": False,
     }
-    if not success:
+    if not success and not keep_submitted:
         values["profile_name"] = case(
             (Job.apply_attempt_adopted.is_(True), ""), else_=Job.profile_name
         )
@@ -289,9 +315,10 @@ def finish(
     if not res.rowcount:
         session.rollback()
         return False
-    app = session.scalars(
-        select(Application).where(Application.job_id == attempt.job_id)
-    ).first()
+    if keep_submitted:
+        session.commit()
+        return True
+    app = existing
     fields = {
         "status": ApplicationStatus.SUBMITTED if success else ApplicationStatus.FAILED,
         "resume_path": resume_path,
@@ -352,18 +379,42 @@ def record_late_submission(
             )
         )
     else:
-        # A newer attempt left a failure (or a pending row). This submit really
-        # happened, so the outcome becomes submitted, but that attempt's
-        # documents and diagnostic stay on record.
+        # The documents actually submitted are this attempt's; the
+        # replacement's paths and diagnostic move into the note instead of
+        # standing as the submitted evidence.
         previous = app.error_message
+        other_docs = ", ".join(p for p in (app.resume_path, app.cover_letter_path) if p)
         app.status = ApplicationStatus.SUBMITTED
-        app.resume_path = app.resume_path or resume_path
-        app.cover_letter_path = app.cover_letter_path or cover_letter_path
+        app.resume_path = resume_path or app.resume_path
+        app.cover_letter_path = cover_letter_path or app.cover_letter_path
         app.applied_at = _now()
+        parts = [previous] if previous else []
+        if other_docs:
+            parts.append(f"its documents: {other_docs}")
         app.error_message = (
-            f"{LATE_NOTE}; earlier: {previous}" if previous else LATE_NOTE
+            f"{LATE_NOTE}; replacement attempt: {'; '.join(parts)}"
+            if parts
+            else LATE_NOTE
         )
     session.commit()
+
+
+def reconcile_submitted(session: Session, job_id: int) -> bool:
+    """Move a claimable job that already has a confirmed submission to APPLIED.
+
+    A reviewer can send such a job back to APPROVED (Undo after a late
+    confirmation). It must not be submitted again, so it is shown as applied.
+    """
+    res = session.execute(
+        update(Job)
+        .where(
+            Job.id == job_id, Job.status.in_(CLAIMABLE), _has_submitted_application()
+        )
+        .values(status=JobStatus.APPLIED, **attempt_clear_values())
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    return bool(res.rowcount)
 
 
 def release(session: Session, attempt: Attempt) -> bool:

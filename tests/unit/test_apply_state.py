@@ -1448,8 +1448,9 @@ def test_late_submission_over_a_newer_failure_keeps_its_evidence(db):
     s.expire_all()
     app = s.query(Application).one()
     assert app.status == ApplicationStatus.SUBMITTED  # A really submitted
-    assert app.resume_path == "/b/resume.pdf"  # B's documents kept
-    assert "B failed: timeout" in app.error_message and app.applied_at is not None
+    assert app.resume_path == "/a/resume.pdf"  # the submitting attempt's documents
+    assert "B failed: timeout" in app.error_message  # B's diagnostic kept as a note
+    assert "/b/resume.pdf" in app.error_message and app.applied_at is not None
 
 
 def test_submissions_record_the_applied_time(db):
@@ -1521,3 +1522,70 @@ def test_repair_handles_a_missing_location(db):
     s.add(j)
     s.commit()
     assert repair_duplicated_text(s, apply=True)["repaired"] == 1
+
+
+def test_confirmed_submission_cannot_be_claimed_again_and_shows_as_applied(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(Application(job_id=j.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    assert apply_state.release(s, at)  # job is APPROVED again (Undo after a Skip)
+    s.refresh(j)
+    assert _claim(s, j, "alice") is None  # never a second submit
+    assert apply_state.reconcile_submitted(s, j.id) is True
+    assert _row(settings, j.id)["status"] == JobStatus.APPLIED
+
+
+def test_worker_reconciles_an_already_submitted_approval(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    (j,) = _approved(s, "alice")
+    s.add(Application(job_id=j.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == [] and stats["skipped"] == 1
+    assert _row(settings, j.id)["status"] == JobStatus.APPLIED
+
+
+def test_a_later_failure_never_downgrades_a_submitted_application(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(
+            job_id=j.id,
+            status=ApplicationStatus.SUBMITTED,
+            resume_path="/a/r.pdf",
+        )
+    )
+    s.commit()
+    assert apply_state.finish(s, at, success=False, error="Job closed before applying")
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.SUBMITTED and app.resume_path == "/a/r.pdf"
+    assert _row(settings, j.id)["status"] == JobStatus.APPLIED
+
+
+def test_applications_page_error_is_readable_without_hover(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLY_FAILED))
+    s.commit()
+    jid = s.query(Job).one().id
+    long_error = "boom " * 60
+    s.add(
+        Application(
+            job_id=jid, status=ApplicationStatus.FAILED, error_message=long_error
+        )
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        html = c.get("/applications/").data.decode()
+        assert "<details>" in html and long_error.strip() in html  # expandable
+        assert f'id="app-error-{app_id}"' in html
+        r = c.post(f"/applications/retry/{app_id}").data.decode()
+    assert f'id="app-error-{app_id}"' in r and "hx-swap-oob" in r  # row refreshed
+    assert "Pending" in r
+    reset_engine()
