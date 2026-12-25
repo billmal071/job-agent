@@ -1613,3 +1613,34 @@ def test_late_submission_records_exactly_the_submitted_documents(db):
     app = s.query(Application).one()
     assert app.resume_path == "/a/resume.pdf" and app.cover_letter_path == ""
     assert "/b/cl.txt" in app.error_message  # kept only as a diagnostic
+
+
+def test_late_submission_persistence_is_retried(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    real = apply_state.record_late_submission
+    n = {"calls": 0}
+
+    def flaky(*a, **k):
+        n["calls"] += 1
+        if n["calls"] == 1:
+            raise RuntimeError("database is busy")
+        return real(*a, **k)
+
+    monkeypatch.setattr(apply_state, "record_late_submission", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    stats = pipeline.apply_approved(settings, path)
+    assert n["calls"] == 2 and stats["late_submissions"] == 1
+    s.expire_all()
+    assert s.query(Application).one().status == ApplicationStatus.SUBMITTED

@@ -257,14 +257,16 @@ def apply_to_job(
             # The click succeeded but the reviewer's Skip/Undo landed first:
             # their status decision stands, the submission is still recorded.
             try:
-                apply_state.record_late_submission(
+                _retry(
+                    lambda: apply_state.record_late_submission(
+                        session,
+                        attempt,
+                        resume_path=resume_path,
+                        cover_letter_path=cl_path,
+                    ),
                     session,
-                    attempt,
-                    resume_path=resume_path,
-                    cover_letter_path=cl_path,
                 )
             except Exception as persist_error:
-                session.rollback()
                 raise apply_state.OutcomeNotRecorded(
                     attempt.job_id, True, persist_error
                 ) from persist_error
@@ -309,6 +311,18 @@ def apply_to_job(
                 )
             else:  # nothing was submitted
                 apply_state.release(session, attempt)
+
+
+def _retry(fn, session, retries: int = 3):
+    """Run ``fn`` with rollbacks and backoff between attempts (transient locks)."""
+    for n in range(retries):
+        try:
+            return fn()
+        except Exception:
+            session.rollback()
+            if n == retries - 1:
+                raise
+            time.sleep(0.5 * (n + 1))
 
 
 def _record_outcome(session, attempt, *, retries: int = 3, **outcome) -> bool:
