@@ -385,8 +385,8 @@ def record_late_submission(
         previous = app.error_message
         other_docs = ", ".join(p for p in (app.resume_path, app.cover_letter_path) if p)
         app.status = ApplicationStatus.SUBMITTED
-        app.resume_path = resume_path or app.resume_path
-        app.cover_letter_path = cover_letter_path or app.cover_letter_path
+        app.resume_path = resume_path  # exactly what was submitted, even if empty
+        app.cover_letter_path = cover_letter_path
         app.applied_at = _now()
         parts = [previous] if previous else []
         if other_docs:

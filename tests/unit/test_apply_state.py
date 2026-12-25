@@ -1589,3 +1589,27 @@ def test_applications_page_error_is_readable_without_hover(tmp_path, monkeypatch
     assert f'id="app-error-{app_id}"' in r and "hx-swap-oob" in r  # row refreshed
     assert "Pending" in r
     reset_engine()
+
+
+def test_late_submission_records_exactly_the_submitted_documents(db):
+    s, _, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(
+            job_id=j.id,
+            status=ApplicationStatus.FAILED,
+            resume_path="/b/resume.pdf",
+            cover_letter_path="/b/cl.txt",
+            error_message="B failed",
+        )
+    )
+    s.commit()
+    # A's cover letter generation failed, so it submitted without one.
+    apply_state.record_late_submission(
+        s, at, resume_path="/a/resume.pdf", cover_letter_path=""
+    )
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.resume_path == "/a/resume.pdf" and app.cover_letter_path == ""
+    assert "/b/cl.txt" in app.error_message  # kept only as a diagnostic

@@ -119,3 +119,13 @@ first.
 `apply_approved` without a profile (the CLI command) drains explicit approvals
 only, as before. An `AUTO_APPROVED` job belongs to the profile that decided it
 and needs that profile's context to submit, so it is left alone and reported.
+
+## Driver contract
+
+An exception escaping a platform driver's `apply()` is recorded as a failed
+attempt with the error text, and the application page shows it. Drivers are
+expected to return `False` or raise only when no application was accepted; a
+driver that can raise after the platform accepted the application should
+return `True` (or catch the late error) instead. When in doubt, check the
+platform before using Retry on a failed application whose error mentions a
+navigation or confirmation problem.
