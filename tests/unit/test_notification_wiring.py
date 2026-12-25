@@ -441,12 +441,13 @@ def test_run_pipeline_failure_sends_rate_limited_alert(monkeypatch):
     assert len(failed) == service.MAX_FAILURE_ALERTS_PER_FLUSH + 1
 
 
-def test_auto_apply_of_another_profiles_job_is_sent_to_review(monkeypatch):
+def test_another_profiles_retried_job_is_left_alone(monkeypatch):
     from job_agent.db.models import JobStatus
 
     sent = _run_pipeline_with_decisions(monkeypatch, ["auto_apply"], True, owner="bob")
     assert sent.apply_calls == []  # nothing was submitted
-    assert sent.jobs["e0"].status == JobStatus.QUEUED
+    # not decided, queued or skipped by this run: the owner's row is untouched
+    assert sent.jobs["e0"].status == JobStatus.DISCOVERED
 
 
 def test_auto_apply_of_own_or_unowned_job_still_submits(monkeypatch):
