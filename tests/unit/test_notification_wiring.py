@@ -444,7 +444,11 @@ def test_run_pipeline_failure_sends_rate_limited_alert(monkeypatch):
 def test_another_profiles_retried_job_is_left_alone(monkeypatch):
     from job_agent.db.models import JobStatus
 
-    sent = _run_pipeline_with_decisions(monkeypatch, ["auto_apply"], True, owner="bob")
+    events: list[str] = []
+    sent = _run_pipeline_with_decisions(
+        monkeypatch, ["auto_apply"], True, owner="bob", events=events
+    )
+    assert "decide" not in events  # never even decided by this run
     assert sent.apply_calls == []  # nothing was submitted
     # not decided, queued or skipped by this run: the owner's row is untouched
     assert sent.jobs["e0"].status == JobStatus.DISCOVERED
