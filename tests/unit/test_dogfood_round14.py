@@ -286,3 +286,23 @@ def test_queued_api_job_label_does_not_claim_it_was_opened():
 
     job = SimpleNamespace(status=JobStatus.QUEUED, platform=Platform.GREENHOUSE)
     assert status_tag(job, "review") == "Manual apply"
+
+
+# ---- search hint -----------------------------------------------------------
+
+
+def test_search_board_source_without_companies_explains_the_empty_result(
+    monkeypatch,
+):
+    from job_agent import main
+
+    monkeypatch.setattr(main, "init_db", lambda s: None)
+    monkeypatch.setattr(main, "load_settings", lambda *a, **k: Settings(_env_file=None))
+    monkeypatch.setattr(pipeline, "discover_jobs", lambda **k: [])
+    out = CliRunner().invoke(main.cli, ["search", "-P", "greenhouse", "-q", "python"])
+    assert out.exit_code == 0, out.output
+    assert "no greenhouse company boards are configured" in out.output
+    assert "platforms.greenhouse.companies" in out.output
+
+    out = CliRunner().invoke(main.cli, ["search", "-P", "remotive", "-q", "python"])
+    assert "Hint" not in out.output

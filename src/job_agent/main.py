@@ -366,6 +366,19 @@ def cmd_search(
     click.echo(f"Found {len(jobs)} jobs:")
     for j in jobs:
         click.echo(f"  [{j.platform.value}] {j.title} @ {j.company} - {j.url}")
+    if not jobs and platform in _BOARD_SOURCES:
+        cfg = getattr(settings.platforms, platform, None)
+        if cfg is not None and not [c for c in cfg.companies if c.strip()]:
+            # Board sources only read the company boards you list; with none
+            # configured the empty result says nothing about the query.
+            click.echo(
+                f"Hint: no {platform} company boards are configured. Add board "
+                f"slugs under platforms.{platform}.companies in "
+                'config/default.yaml (e.g. companies: ["anthropic"]).'
+            )
+
+
+_BOARD_SOURCES = ("greenhouse", "lever", "ashby")
 
 
 @cli.command("dashboard")
