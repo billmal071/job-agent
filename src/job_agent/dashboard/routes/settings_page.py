@@ -451,7 +451,12 @@ def generate_profile():
         profile_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(profile_path, "x") as fh:  # never clobber a racing write
-                fh.write(yaml_output)
+                try:
+                    fh.write(yaml_output)
+                except Exception:
+                    fh.close()
+                    profile_path.unlink(missing_ok=True)  # ours: partial file
+                    raise
         except FileExistsError:
             flash(
                 f"A profile named {safe_name!r} was created meanwhile; "
@@ -460,12 +465,18 @@ def generate_profile():
             )
             return redirect(url_for("settings_page.index"))
 
-        # Also save the uploaded CV as master resume
-        resume_dir = Path("config/resumes")
-        resume_dir.mkdir(parents=True, exist_ok=True)
-        ext = ".pdf" if filename.endswith(".pdf") else ".docx"
-        resume_path = resume_dir / f"master{ext}"
-        resume_path.write_bytes(file_bytes)
+        try:
+            # Also save the uploaded CV as master resume
+            resume_dir = Path("config/resumes")
+            resume_dir.mkdir(parents=True, exist_ok=True)
+            ext = ".pdf" if filename.endswith(".pdf") else ".docx"
+            resume_path = resume_dir / f"master{ext}"
+            resume_path.write_bytes(file_bytes)
+        except Exception:
+            # Reported as a failure: do not leave a profile behind that would
+            # block a retry under the same name.
+            profile_path.unlink(missing_ok=True)
+            raise
 
         flash(
             f"Profile generated and saved to "

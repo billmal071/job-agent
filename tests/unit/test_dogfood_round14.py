@@ -77,10 +77,30 @@ def test_apply_approved_login_failure_is_reported_not_a_silent_success(db, monke
 
     stats = pipeline.apply_approved(settings, path)
 
-    assert stats["notes"] == [
-        "linkedin: stopped before finishing its approved jobs (captcha wall)"
-    ]
+    assert stats["notes"] == ["linkedin: 1 approved job not applied (captcha wall)"]
     assert "alert-warning" in _render(stats)
+
+
+def test_apply_approved_cleanup_failure_after_all_jobs_is_not_a_warning(
+    db, monkeypatch
+):
+    s, settings, tmp_path = db
+    path = str(_profiles(tmp_path / "pr", alice="name: Dev\n") / "alice.yaml")
+    calls = _patch_apply_env(monkeypatch)
+    real_driver = pipeline.get_platform_driver(None)
+
+    def close():
+        raise RuntimeError("browser already closed")
+
+    real_driver.close = close
+    monkeypatch.setattr(pipeline, "get_platform_driver", lambda *a, **k: real_driver)
+    s.add(_job(1, "alice", A))
+    s.commit()
+
+    stats = pipeline.apply_approved(settings, path)
+
+    assert calls == ["j1"] and stats["applied"] == 1
+    assert stats["notes"] == []
 
 
 def test_clean_apply_approved_result_is_still_a_success():
@@ -272,6 +292,21 @@ def test_generate_profile_never_overwrites_an_existing_profile(
     assert "already exists" in resp.data.decode()
     assert called == []  # refused before spending an AI call
     assert (profiles / "alice.yaml").read_text() == "name: Mine\n"
+
+    # A failed save leaves no profile behind, so the same name can be retried.
+    real_write = settings_page.Path.write_bytes
+    fail = {"on": True}
+
+    def flaky(self, data):
+        if fail["on"]:
+            raise OSError("disk full")
+        return real_write(self, data)
+
+    monkeypatch.setattr(settings_page.Path, "write_bytes", flaky)
+    resp = _upload(c, "carol")
+    assert "AI generation failed" in resp.data.decode()
+    assert not (profiles / "carol.yaml").exists()
+    fail["on"] = False
 
     resp = _upload(c, "bob")
     assert (profiles / "bob.yaml").read_text() == "name: Generated"

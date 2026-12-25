@@ -1440,6 +1440,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                 )
                 continue
 
+            started = 0  # jobs reached; the rest were never attempted
             try:
                 with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
@@ -1449,6 +1450,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         driver.set_ai_context(ai_client, profile)
 
                     for job in jobs:
+                        started += 1
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
                         if settings.agent.dry_run:
@@ -1556,10 +1558,12 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             except Exception as e:
                 session.rollback()  # a failed statement must not poison the next platform
                 log.error("approved_platform_error", platform=plat, error=str(e))
-                stats["notes"].append(
-                    f"{plat}: stopped before finishing its "
-                    f"approved jobs ({_failure_reason(e)})"
-                )
+                # Only jobs never reached are "not applied"; a failure while
+                # closing the browser after the last job is not worth a warning.
+                if len(jobs) - started > 0:
+                    stats["notes"].append(
+                        _not_applied_note(plat, len(jobs) - started, _failure_reason(e))
+                    )
 
         log.info("apply_approved_complete", **stats)
         return stats
