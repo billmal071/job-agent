@@ -151,3 +151,22 @@ navigation or confirmation problem.
   application is reset only if it is still FAILED or WITHDRAWN, and the job only
   if it was not applied and holds no live attempt. A second, slower request
   stops at the first check and cannot clear a newer worker's lease.
+
+## Retry confirmation, revision and downgrades
+
+* Retry submits the revision (`updated_at`) of the application the reviewer saw
+  and is a compare-and-set on it: a row changed by a newer attempt is refused
+  with a "reload" message. A result marked "not confirmed by the platform"
+  also needs an explicit confirmation that the platform was checked and nothing
+  was submitted; that note is kept in the application's history after the reset.
+* The Feed refuses an approval that names a profile which is not available,
+  instead of silently using the default and recording ownership under it.
+
+## Operator prerequisite for a rollback
+
+The apply attempt is a lease stored on the job row, and only code that knows
+about it honours it. Before downgrading to a version without this state
+machine, stop every worker (Run, Apply Approved, scheduled jobs), let any
+in-flight submission finish, and check the Applications page for rows noted as
+submitted late or unconfirmed. Old code ignores live attempts and could submit a
+job that a newer worker still holds.

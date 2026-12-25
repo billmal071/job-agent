@@ -649,9 +649,16 @@ def apply(job_id: int):
     # profile selected on the page (sent with the request) wins over the
     # default so Apply Approved, which submits the same selection, finds the
     # job under that profile.
-    active_id = selected_profile_id(
-        current_app.config["SETTINGS"], request.form.get("profile")
-    )
+    requested = (request.form.get("profile") or "").strip()
+    if requested and requested not in _get_profiles():
+        # Never fall back to another profile and persist ownership under it.
+        return _toast(
+            make_response("", 400),
+            f"Profile {requested} is not available; reload the page.",
+            "danger",
+            False,
+        )
+    active_id = selected_profile_id(current_app.config["SETTINGS"], requested)
 
     def _assign_owner(session, job):
         # A blank owner (e.g. from the standalone `search`) would never be

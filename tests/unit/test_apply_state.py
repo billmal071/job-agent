@@ -65,6 +65,16 @@ def _claim(s, job, profile="alice", **kw):
     )
 
 
+def _post_retry(client, settings, app_id, **extra):
+    """POST Retry with the revision the reviewer's page would carry."""
+    other = get_session(settings)
+    try:
+        rev = other.get(Application, app_id).updated_at.isoformat()
+    finally:
+        other.close()
+    return client.post(f"/applications/retry/{app_id}", data={"rev": rev, **extra})
+
+
 def _row(settings, job_id):
     other = get_session(settings)
     try:
@@ -433,7 +443,7 @@ def test_retry_is_immediately_claimable(tmp_path, monkeypatch):
     s.commit()
     app_id = s.query(Application).one().id
     with app.test_client() as c:
-        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+        assert _post_retry(c, settings, app_id).status_code == 200
     s.expire_all()
     job = s.query(Job).one()
     at = _claim(s, job, "alice")
@@ -778,7 +788,7 @@ def test_retry_hands_back_an_adopted_owner_even_when_status_is_unchanged(
     s.commit()
     app_id = s.query(Application).one().id
     with app.test_client() as c:
-        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+        assert _post_retry(c, settings, app_id).status_code == 200
     row = _row(settings, job.id)
     assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
     s.close()
@@ -1591,7 +1601,7 @@ def test_applications_page_error_is_readable_without_hover(tmp_path, monkeypatch
         html = c.get("/applications/").data.decode()
         assert "<details>" in html and long_error.strip() in html  # expandable
         assert f'id="app-error-{app_id}"' in html
-        r = c.post(f"/applications/retry/{app_id}").data.decode()
+        r = _post_retry(c, settings, app_id).data.decode()
     assert f'id="app-error-{app_id}"' in r and "hx-swap-oob" in r  # row refreshed
     assert "Pending" in r
     reset_engine()
@@ -1721,12 +1731,12 @@ def test_overlapping_retry_requests_cannot_clear_a_workers_lease(tmp_path, monke
     s.commit()
     app_id = s.query(Application).one().id
     with app.test_client() as c:
-        assert c.post(f"/applications/retry/{app_id}").status_code == 200
+        assert _post_retry(c, settings, app_id).status_code == 200
         s.expire_all()
         at = _claim(s, s.query(Job).one(), "alice")  # a worker claims the retry
         assert at is not None
         # a slower, overlapping request that read the old failure
-        r = c.post(f"/applications/retry/{app_id}")
+        r = _post_retry(c, settings, app_id)
         assert r.status_code in (400, 409)  # refused, never applied
     row = _row(settings, job.id)
     assert row["attempt"] == at.attempt_id  # the lease survived
@@ -1747,7 +1757,7 @@ def test_retry_refuses_a_job_with_a_live_attempt_and_rolls_back(tmp_path, monkey
     app_id = s.query(Application).one().id
     at = _claim(s, job, "alice")
     with app.test_client() as c:
-        assert c.post(f"/applications/retry/{app_id}").status_code == 409
+        assert _post_retry(c, settings, app_id).status_code == 409
     s.expire_all()
     assert s.query(Application).one().status == ApplicationStatus.FAILED  # rolled back
     assert _row(settings, job.id)["attempt"] == at.attempt_id
@@ -1795,3 +1805,101 @@ def test_confirmation_flag_is_reset_for_every_application():
     src = inspect.getsource(applicator.LinkedInApplicator._do_apply)
     # reset before any early return, so a prior unconfirmed job cannot leak
     assert src.index("self.last_apply_confirmed = True") < src.index("return")
+
+
+def _failed_app(tmp_path, monkeypatch, note=""):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLY_FAILED))
+    s.commit()
+    s.add(
+        Application(
+            job_id=s.query(Job).one().id,
+            status=ApplicationStatus.FAILED,
+            error_message=note,
+        )
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    return app, settings, app_id
+
+
+def test_retry_of_an_unconfirmed_result_needs_explicit_confirmation(
+    tmp_path, monkeypatch
+):
+    app, settings, app_id = _failed_app(
+        tmp_path, monkeypatch, apply_state.UNCONFIRMED_NOTE
+    )
+    with app.test_client() as c:
+        assert _post_retry(c, settings, app_id).status_code == 400  # not confirmed
+        assert _post_retry(c, settings, app_id, checked="1").status_code == 200
+    s = get_session(settings)
+    row = s.query(Application).one()
+    assert row.status == ApplicationStatus.PENDING
+    assert "not confirmed by the platform" in row.error_message  # kept in history
+    s.close()
+    reset_engine()
+
+
+def test_retry_is_a_compare_and_set_on_the_revision_the_reviewer_saw(
+    tmp_path, monkeypatch
+):
+    app, settings, app_id = _failed_app(tmp_path, monkeypatch, "old failure")
+    with app.test_client() as c:
+        stale = "2000-01-01T00:00:00"  # the page was loaded before a newer result
+        r = c.post(f"/applications/retry/{app_id}", data={"rev": stale})
+        assert r.status_code == 409
+        assert c.post(f"/applications/retry/{app_id}").status_code == 400  # no rev
+    s = get_session(settings)
+    assert s.query(Application).one().status == ApplicationStatus.FAILED  # untouched
+    s.close()
+    reset_engine()
+
+
+def test_feed_apply_refuses_an_unavailable_profile(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "ghost.yaml"})
+        assert r.status_code == 400
+    s = get_session(settings)
+    j = s.get(Job, jid)
+    assert j.status == JobStatus.QUEUED and j.profile_name == ""  # nothing persisted
+    s.close()
+    reset_engine()
+
+
+def test_failed_adopted_attempt_keeps_the_owner_of_a_submitted_job(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "")
+    at = _claim(s, j, "alice")  # adopts
+    s.add(Application(job_id=j.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    assert apply_state.finish(s, at, success=False, error="posting closed")
+    row = _row(settings, j.id)
+    assert row["status"] == JobStatus.APPLIED and row["owner"] == "alice"
+
+
+def test_superseded_unconfirmed_result_keeps_its_note(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        confirmed=False,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED  # the reviewer's call
+    app = s.query(Application).one()
+    assert app.error_message == apply_state.UNCONFIRMED_NOTE

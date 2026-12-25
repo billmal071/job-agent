@@ -78,6 +78,8 @@
                         {% if app.status.value in ('failed', 'withdrawn') %}
                         <button class="btn btn-ghost btn-sm"
                                 hx-post="/applications/retry/{{ app.id }}"
+                                hx-vals='{"rev": "{{ app.updated_at.isoformat() }}"{% if (app.error_message or '').startswith('Submitted but not confirmed') %}, "checked": "1"{% endif %}}'
+                                {% if (app.error_message or '').startswith('Submitted but not confirmed') %}hx-confirm="This application may already have been submitted. Have you checked the platform and confirmed nothing was submitted?"{% endif %}
                                 hx-target="#retry-result-{{ app.id }}"
                                 hx-swap="innerHTML"
                                 title="Retry this application">

@@ -290,8 +290,16 @@ def finish(
         "apply_attempt_adopted": False,
     }
     if not success:
+        # Hand an adopted owner back, unless a submission is already on record.
         values["profile_name"] = case(
-            (Job.apply_attempt_adopted.is_(True), ""), else_=Job.profile_name
+            (
+                and_(
+                    Job.apply_attempt_adopted.is_(True),
+                    ~_has_submitted_application(),
+                ),
+                "",
+            ),
+            else_=Job.profile_name,
         )
     res = session.execute(
         update(Job)
@@ -349,6 +357,9 @@ def finish(
     return True
 
 
+UNCONFIRMED_NOTE = (
+    "Submitted but not confirmed by the platform; check it before using Retry"
+)
 LATE_NOTE = "Submitted before a reviewer decision (Skip/Undo) took effect"
 
 
@@ -410,6 +421,34 @@ def record_late_submission(
             else LATE_NOTE
         )
     session.commit()
+
+
+def record_unconfirmed_note(
+    session: Session,
+    attempt: Attempt,
+    *,
+    resume_path: str = "",
+    cover_letter_path: str = "",
+) -> None:
+    """Keep the "submitted but unconfirmed" warning when the attempt was superseded.
+
+    The job's status is the reviewer's; only an application row carrying the
+    note is created (an existing application is left as it is).
+    """
+    app = session.scalars(
+        select(Application).where(Application.job_id == attempt.job_id)
+    ).first()
+    if app is None:
+        session.add(
+            Application(
+                job_id=attempt.job_id,
+                status=ApplicationStatus.FAILED,
+                resume_path=resume_path,
+                cover_letter_path=cover_letter_path,
+                error_message=UNCONFIRMED_NOTE,
+            )
+        )
+        session.commit()
 
 
 def reconcile_submitted(session: Session, job_id: int) -> bool:

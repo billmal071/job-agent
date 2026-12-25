@@ -244,10 +244,7 @@ def apply_to_job(
             # job can be re-checked and retried locally after looking at the
             # platform, instead of being locked in as SUBMITTED.
             success = False
-            error = (
-                "Submitted but not confirmed by the platform; check it before "
-                "using Retry"
-            )
+            error = apply_state.UNCONFIRMED_NOTE
         try:
             recorded = _record_outcome(
                 session,
@@ -263,6 +260,23 @@ def apply_to_job(
             ) from persist_error
         if not recorded:
             if not success:
+                if error == apply_state.UNCONFIRMED_NOTE:
+                    # Superseded, but the click may have gone through: keep the
+                    # warning on record rather than dropping it.
+                    try:
+                        _retry(
+                            lambda: apply_state.record_unconfirmed_note(
+                                session,
+                                attempt,
+                                resume_path=resume_path,
+                                cover_letter_path=cl_path,
+                            ),
+                            session,
+                        )
+                    except Exception:
+                        log.error(
+                            "unconfirmed_note_not_recorded", job_id=attempt.job_id
+                        )
                 return SUPERSEDED
             # The click succeeded but the reviewer's Skip/Undo landed first:
             # their status decision stands, the submission is still recorded.

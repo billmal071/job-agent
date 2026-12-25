@@ -6,6 +6,7 @@ import csv
 import io
 import math
 
+from datetime import datetime
 from pathlib import Path
 
 from flask import Blueprint, render_template, request, current_app, Response, send_file
@@ -195,24 +196,53 @@ def retry(app_id: int):
                 400,
             )
 
-        # Compare-and-set against the failure that was read: a second, slower
-        # Retry request finds the row already reset and stops here, so it can
-        # never touch work a worker has since claimed.
+        # The form submits the revision the reviewer saw; a changed row (a newer
+        # attempt's result) is refused rather than acted on.
+        try:
+            seen = datetime.fromisoformat(request.form.get("rev", ""))
+        except ValueError:
+            return (
+                '<div class="alert alert-warning">Reload the page and retry.</div>',
+                400,
+            )
+        unconfirmed = (application.error_message or "").startswith(
+            apply_state.UNCONFIRMED_NOTE
+        )
+        if unconfirmed and request.form.get("checked") != "1":
+            return (
+                '<div class="alert alert-warning">This application may already '
+                "have been submitted. Check the platform first, then confirm "
+                "that nothing was submitted.</div>",
+                400,
+            )
+        # Compare-and-set against that exact failure: a second, slower Retry
+        # (or one aimed at a newer result) finds the row changed and stops.
+        # An unconfirmed note stays in the history.
+        history = (
+            f"Retried after checking the platform; earlier: {application.error_message}"[
+                :500
+            ]
+            if unconfirmed
+            else ""
+        )
         reset = session.execute(
             update(Application)
             .where(
                 Application.id == app_id,
+                Application.updated_at == seen,
                 Application.status.in_(
                     (ApplicationStatus.FAILED, ApplicationStatus.WITHDRAWN)
                 ),
             )
-            .values(status=ApplicationStatus.PENDING, error_message="", applied_at=None)
+            .values(
+                status=ApplicationStatus.PENDING, error_message=history, applied_at=None
+            )
         )
         if not reset.rowcount:
             session.rollback()
             return (
                 '<div class="alert alert-warning">'
-                "Already retried or no longer failed. Reload the page."
+                "This application changed since the page was loaded. Reload the page."
                 "</div>",
                 409,
             )
