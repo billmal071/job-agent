@@ -2303,3 +2303,29 @@ def test_windows_uri_drive_paths_are_normalised():
     assert _native_uri_path("/C:/data/jobs.db", windows=True) == "C:/data/jobs.db"
     assert _native_uri_path("/C:/data/jobs.db", windows=False) == "/C:/data/jobs.db"
     assert _native_uri_path("/tmp/jobs.db", windows=True) == "/tmp/jobs.db"
+
+
+def test_blank_owner_claim_loses_to_a_profile_that_got_there_first(db):
+    s, settings, _ = db
+    s.add(_job(1, "", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()  # this run read the job while it was unowned
+    other = get_session(settings)
+    other.query(Job).update({Job.profile_name: "alice"})
+    other.commit()
+    other.close()
+    pipeline._claim_blank_owner(job, "bob", session=s)
+    s.commit()
+    s.expire_all()
+    assert s.query(Job).one().profile_name == "alice"  # first claim stands
+
+
+def test_blank_owner_claim_assigns_when_still_unowned(db):
+    s, _, _ = db
+    s.add(_job(1, "", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()
+    pipeline._claim_blank_owner(job, "bob", session=s)
+    s.commit()
+    s.expire_all()
+    assert s.query(Job).one().profile_name == "bob"

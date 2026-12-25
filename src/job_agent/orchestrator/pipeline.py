@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
@@ -1061,7 +1061,9 @@ def run_pipeline(
                             job.dedupe_key = _job_extras(posting)["dedupe_key"]
                         # Only a real run (which reviews the job) takes
                         # ownership, never Search Only or a dry run.
-                        _claim_blank_owner(job, profile_id, read_only=read_only)
+                        _claim_blank_owner(
+                            job, profile_id, read_only=read_only, session=session
+                        )
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
@@ -1376,7 +1378,9 @@ def run_pipeline(
         session.close()
 
 
-def _claim_blank_owner(job, profile_id: str, *, read_only: bool = False) -> None:
+def _claim_blank_owner(
+    job, profile_id: str, *, read_only: bool = False, session=None
+) -> None:
     """A retried job found unowned (e.g. from standalone search) joins this run.
 
     Never on a read-only run (Search Only, dry run): a standalone search must
@@ -1387,7 +1391,24 @@ def _claim_blank_owner(job, profile_id: str, *, read_only: bool = False) -> None
         and profile_id
         and not (getattr(job, "profile_name", None) or "").strip()
     ):
-        job.profile_name = profile_id
+        if session is None:
+            job.profile_name = profile_id
+            return
+        # Conditional on the owner still being blank in the database: a profile
+        # that got there first keeps the job.
+        claimed = session.execute(
+            update(Job)
+            .where(
+                Job.id == job.id,
+                or_(Job.profile_name == "", Job.profile_name.is_(None)),
+            )
+            .values(profile_name=profile_id)
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount:
+            job.profile_name = profile_id  # keep the loaded object in step
+        else:
+            session.refresh(job)  # lost the race: show the real owner
 
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
