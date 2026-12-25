@@ -326,17 +326,33 @@ def record_late_submission(
     app = session.scalars(
         select(Application).where(Application.job_id == attempt.job_id)
     ).first()
-    fields = {
-        "status": ApplicationStatus.SUBMITTED,
-        "resume_path": resume_path,
-        "cover_letter_path": cover_letter_path,
-        "error_message": LATE_NOTE,
-    }
-    if app is None:
-        session.add(Application(job_id=attempt.job_id, **fields))
+    if app is not None and app.status in (
+        ApplicationStatus.SUBMITTED,
+        ApplicationStatus.CONFIRMED,
+    ):
+        # A newer attempt already recorded its submit: keep its evidence and
+        # only add this one's, so neither is lost.
+        extra = (
+            f"{LATE_NOTE} (documents: {resume_path or '-'}, {cover_letter_path or '-'})"
+        )
+        app.error_message = (
+            f"{app.error_message}; {extra}" if app.error_message else extra
+        )
+    elif app is None:
+        session.add(
+            Application(
+                job_id=attempt.job_id,
+                status=ApplicationStatus.SUBMITTED,
+                resume_path=resume_path,
+                cover_letter_path=cover_letter_path,
+                error_message=LATE_NOTE,
+            )
+        )
     else:
-        for key, value in fields.items():
-            setattr(app, key, value)
+        app.status = ApplicationStatus.SUBMITTED
+        app.resume_path = resume_path
+        app.cover_letter_path = cover_letter_path
+        app.error_message = LATE_NOTE
     session.commit()
 
 

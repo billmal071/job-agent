@@ -1518,6 +1518,9 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                             )
                             if result == "applied_late":
                                 pending = _late_submission(job, stats)
+                                if attempt.adopted:
+                                    # the reviewer's action handed the owner back
+                                    stats["adopted"] -= 1
                             elif result == "superseded":
                                 log.info("approved_job_superseded", job_id=job.id)
                                 stats["skipped"] += 1

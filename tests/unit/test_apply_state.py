@@ -1374,3 +1374,45 @@ def test_dry_run_pipeline_persists_no_auto_approved_job(db, monkeypatch):
     s.commit()
     s.expire_all()
     assert s.query(Job).one().status == JobStatus.QUEUED
+
+
+def test_late_submission_keeps_a_newer_attempts_evidence(db):
+    s, settings, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(
+            job_id=j.id,
+            status=ApplicationStatus.SUBMITTED,
+            resume_path="/b/resume.pdf",
+            cover_letter_path="/b/cl.txt",
+            error_message="",
+        )
+    )
+    s.commit()
+    apply_state.record_late_submission(
+        s, at, resume_path="/a/resume.pdf", cover_letter_path="/a/cl.txt"
+    )
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.resume_path == "/b/resume.pdf" and app.cover_letter_path == "/b/cl.txt"
+    assert "/a/resume.pdf" in app.error_message  # both attempts stay on record
+
+
+def test_late_submission_does_not_keep_a_restored_adoption_in_the_stats(
+    db, monkeypatch
+):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "")  # blank: the worker adopts it
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["late_submissions"] == 1 and stats["applied"] == 1
+    assert stats["adopted"] == 0  # the reviewer's Skip handed the owner back
