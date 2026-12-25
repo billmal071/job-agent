@@ -85,8 +85,10 @@ def reason_parts(reasoning: str | None) -> dict[str, str]:
 
 # API-source jobs are applied by hand, so their "queued" state is never implied
 # by the list: it is the persistent "I opened this, now finish it" marker.
+# QUEUED is also where the pipeline puts new API-source jobs, so the label
+# must not claim the posting was opened.
 _MANUAL_LABELS = {
-    "queued": "Opened · manual apply",
+    "queued": "Manual apply",
     "approved": "Manual apply",
     "auto_approved": "Manual apply",
 }
@@ -139,6 +141,26 @@ def humanize_seconds(secs: int) -> str:
     return f"{days}d {hours}h" if hours else f"{days}d"
 
 
+RUN_KIND_LABELS = {
+    "pipeline": "Search and apply",
+    "discover": "Search only",
+    "apply_approved": "Apply approved",
+}
+
+
+def run_kind(run) -> str:
+    """What started a run, for display ("Search only", "Apply approved"...)."""
+    kind = getattr(run, "kind", "") or "pipeline"
+    return RUN_KIND_LABELS.get(kind, kind.replace("_", " ").capitalize())
+
+
+def profile_label(value: str) -> str:
+    """Profile file name for display; runs store the full path they used."""
+    from pathlib import PurePath
+
+    return PurePath(value or "").name or (value or "")
+
+
 RUN_REASON_MAX = 90
 
 
@@ -171,5 +193,7 @@ def register(app) -> None:
     env.filters["reason_parts"] = reason_parts
     env.filters["duration"] = duration_label
     env.filters["run_reason"] = run_reason
+    env.filters["run_kind"] = run_kind
+    env.filters["profile_label"] = profile_label
     env.filters["truncate_reason"] = truncate_reason
     env.globals["status_tag"] = status_tag

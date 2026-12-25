@@ -282,6 +282,11 @@ class PlatformCredential(Base):
         return f"<PlatformCredential {self.platform.value}>"
 
 
+RUN_KIND_PIPELINE = "pipeline"
+RUN_KIND_DISCOVER = "discover"
+RUN_KIND_APPLY_APPROVED = "apply_approved"
+
+
 class AgentRun(Base):
     __tablename__ = "agent_runs"
 
@@ -291,6 +296,10 @@ class AgentRun(Base):
     )
     profile_name: Mapped[str] = mapped_column(String(255), default="")
     platform: Mapped[str] = mapped_column(String(50), default="")
+    # What started the run: "pipeline", "discover" (search only) or
+    # "apply_approved"; dry_run marks runs that submitted nothing.
+    kind: Mapped[str] = mapped_column(String(20), default=RUN_KIND_PIPELINE)
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False)
     jobs_discovered: Mapped[int] = mapped_column(Integer, default=0)
     jobs_matched: Mapped[int] = mapped_column(Integer, default=0)
     jobs_applied: Mapped[int] = mapped_column(Integer, default=0)

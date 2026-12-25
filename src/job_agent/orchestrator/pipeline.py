@@ -22,12 +22,15 @@ from job_agent.config import (
 )
 from job_agent.db import apply_state
 from job_agent.db.models import (
+    RUN_KIND_APPLY_APPROVED,
     Job,
     JobStatus,
     MatchResult,
     Platform,
+    RunStatus,
 )
 from job_agent.db.repository import (
+    AgentRunRepository,
     ApplicationRepository,
     CredentialRepository,
     JobRepository,
@@ -86,6 +89,16 @@ class AIBudget:
 
     def charge(self, n: int) -> None:
         self.used += max(0, n)
+
+
+_PLATFORM_LABELS = {
+    "linkedin": "LinkedIn",
+    "ziprecruiter": "ZipRecruiter",
+}
+
+
+def _jobs_phrase(n: int) -> str:
+    return f"{n} job" if n == 1 else f"{n} jobs"
 
 
 def run_outcome(stats: dict) -> tuple[str, str]:
@@ -488,6 +501,25 @@ def _prepare_submission(job: Job) -> tuple[JobPosting, list[str]]:
     return posting, get_matched_skills_for_job(job)
 
 
+def _note_failure(stats: dict, job, reason: str) -> None:
+    try:
+        what = f"{job.title} at {job.company}"
+    except Exception:  # detached or expired row
+        what = "a job"
+    stats.setdefault("failures", []).append(
+        f"{what}: {reason or 'no reason recorded'}"[:240]
+    )
+
+
+def _recorded_failure(session, job) -> str:
+    """The recorded error of a failed apply, for its alert ("" if unknown)."""
+    try:
+        app = ApplicationRepository(session).get_by_job_id(job.id)
+        return ((app.error_message if app else "") or "")[:200]
+    except Exception:
+        return ""
+
+
 def _draft_after_submit(**kwargs) -> None:
     """Optional follow-up that must never turn a recorded submit into a failure."""
     try:
@@ -658,7 +690,11 @@ def _process_approved_queue(
                             stats["skipped"] += 1
                         else:
                             ok = result == "applied"
-                            pending = ("auto_applied" if ok else "failed", "")
+                            pending = (
+                                ("auto_applied", "")
+                                if ok
+                                else ("failed", _recorded_failure(session, job))
+                            )
                             if ok:
                                 stats["applied"] += 1
                                 log.info(
@@ -1432,14 +1468,94 @@ def _claim_blank_owner(
     return True
 
 
-def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:
-    """Apply to all APPROVED jobs from the review queue (skips discovery)."""
-    stats = {
+def apply_approved(settings: Settings, profile_path: str = "") -> dict:
+    """Apply to all APPROVED jobs from the review queue (skips discovery).
+
+    Recorded on the Runs page like a pipeline run (kind ``apply_approved``).
+    """
+    run_id = _start_run_record(settings, RUN_KIND_APPLY_APPROVED, profile_path)
+    try:
+        stats = _apply_approved(settings, profile_path)
+    except BaseException as e:
+        _finish_run_record(
+            settings, run_id, RunStatus.FAILED, error_message=str(e) or type(e).__name__
+        )
+        raise
+    status, message = apply_approved_outcome(stats)
+    _finish_run_record(
+        settings,
+        run_id,
+        status,
+        error_message=message,
+        jobs_applied=stats["applied"],
+        jobs_skipped=stats["skipped"],
+    )
+    return stats
+
+
+def apply_approved_outcome(stats: dict) -> tuple[RunStatus, str]:
+    """Run status and message for a finished Apply Approved."""
+    notes = [n for n in (stats.get("notes") or []) if n]
+    failed = int(stats.get("failed", 0))
+    detail = "".join(f"; {n}" for n in [*(stats.get("failures") or [])[:5], *notes])
+    if failed:
+        plural = "application" if failed == 1 else "applications"
+        if not stats.get("applied"):
+            return RunStatus.FAILED, f"{failed} {plural} failed{detail}"
+        return RunStatus.COMPLETED, f"Completed with {failed} failed {plural}{detail}"
+    if notes:
+        plural = "warning" if len(notes) == 1 else "warnings"
+        return RunStatus.COMPLETED, f"Completed with {len(notes)} {plural}{detail}"
+    return RunStatus.COMPLETED, ""
+
+
+def _start_run_record(settings: Settings, kind: str, profile_path: str) -> int | None:
+    """Add a RUNNING row to the run history; never fails the caller."""
+    session = get_session(settings)
+    try:
+        run = AgentRunRepository(session).create(
+            profile_name=profile_path,
+            platform="all",
+            kind=kind,
+            dry_run=bool(settings.agent.dry_run),
+        )
+        session.commit()
+        return run.id
+    except Exception as e:
+        session.rollback()
+        log.warning("run_record_start_failed", kind=kind, error=str(e))
+        return None
+    finally:
+        session.close()
+
+
+def _finish_run_record(
+    settings: Settings, run_id: int | None, status: RunStatus, **fields
+) -> None:
+    if run_id is None:
+        return
+    session = get_session(settings)
+    try:
+        AgentRunRepository(session).finish(run_id, status, **fields)
+        session.commit()
+    except Exception as e:
+        session.rollback()
+        log.warning("run_record_finish_failed", run_id=run_id, error=str(e))
+    finally:
+        session.close()
+
+
+def _apply_approved(settings: Settings, profile_path: str = "") -> dict:
+    stats: dict = {
         "applied": 0,
         "failed": 0,
         "skipped": 0,
         "adopted": 0,
         "other_profiles": 0,
+        "not_tried": 0,
+        "dry_run": bool(settings.agent.dry_run),
+        "notes": [],
+        "failures": [],  # "title at company: reason", shown with the run
     }
 
     session = get_session(settings)
@@ -1510,10 +1626,17 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                 stats["skipped"] += len(jobs)
                 continue
             cred = CredentialRepository(session).get(Platform(plat))
+            name = _PLATFORM_LABELS.get(plat, plat.title())
             if not cred:
                 log.warning("no_credentials_for_approved", platform=plat)
+                stats["not_tried"] += len(jobs)
+                stats["notes"].append(
+                    f"{_jobs_phrase(len(jobs))} on {name} not tried: no saved "
+                    f"login for {name} (add one in Settings)"
+                )
                 continue
 
+            started = 0
             try:
                 with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
@@ -1523,6 +1646,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         driver.set_ai_context(ai_client, profile)
 
                     for job in jobs:
+                        started += 1
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
                         if settings.agent.dry_run:
@@ -1549,6 +1673,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                             )
                             stats["failed"] += 1
                             alerts.add_job("failed", job, error=type(e).__name__)
+                            _note_failure(stats, job, type(e).__name__)
                             continue
                         attempt = _begin_attempt(session, job, owner, pid or owner)
                         if attempt is None:
@@ -1598,7 +1723,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                                     session=session,
                                 )
                             else:
-                                pending = ("failed", "")
+                                pending = ("failed", _recorded_failure(session, job))
                                 stats["failed"] += 1
                                 if attempt.adopted:
                                     stats["adopted"] -= 1
@@ -1630,11 +1755,21 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                         session.commit()
                         if pending:
                             alerts.add_job(pending[0], job, error=pending[1])
+                            if pending[0] == "failed":
+                                _note_failure(stats, job, pending[1])
 
                     driver.close()
             except Exception as e:
                 session.rollback()  # a failed statement must not poison the next platform
                 log.error("approved_platform_error", platform=plat, error=str(e))
+                # The job in progress (if any) was already counted by its handler.
+                left = len(jobs) - started
+                stats["not_tried"] += left
+                reason = _failure_reason(e)
+                stats["notes"].append(
+                    f"{name} stopped: {reason}"
+                    + (f" ({_jobs_phrase(left)} not tried)" if left else "")
+                )
 
         log.info("apply_approved_complete", **stats)
         return stats

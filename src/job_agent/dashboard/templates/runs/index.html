@@ -21,6 +21,15 @@
         </select>
     </div>
     <div class="field">
+        <label class="form-label" for="r-kind">Type</label>
+        <select id="r-kind" name="kind" class="form-select">
+            <option value="">Any type</option>
+            {% for value, label in kinds.items() %}
+            <option value="{{ value }}" {% if filter_kind == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="field">
         <label class="form-label" for="r-status">Status</label>
         <select id="r-status" name="status" class="form-select">
             <option value="">Any status</option>
@@ -30,7 +39,7 @@
         </select>
     </div>
     <button type="submit" class="btn btn-primary"><i class="bi bi-funnel" aria-hidden="true"></i> Filter</button>
-    {% if filter_platform or filter_status %}<a href="/runs/" class="btn btn-ghost">Clear</a>{% endif %}
+    {% if filter_platform or filter_status or filter_kind %}<a href="/runs/" class="btn btn-ghost">Clear</a>{% endif %}
 </form>
 
 <div id="runs-content">
@@ -41,6 +50,7 @@
             <thead>
                 <tr>
                     <th scope="col">Run</th>
+                    <th scope="col">Type</th>
                     <th scope="col">Started</th>
                     <th scope="col" class="num">Took</th>
                     <th scope="col">Platform</th>
@@ -57,6 +67,7 @@
                 {% set took = run|duration %}
                 <tr class="row-link" onclick="window.location='/runs/{{ run.id }}'">
                     <td><a href="/runs/{{ run.id }}">#{{ run.id }}</a></td>
+                    <td class="run-kind">{{ run|run_kind }}{% if run.dry_run %} <span class="badge badge-neutral" title="Dry run: nothing was submitted">Dry run</span>{% endif %}</td>
                     <td>{{ run.started_at|reltime }}</td>
                     <td class="num run-dur">{% if took %}{{ took }}{% elif run.status.value == 'running' %}<span class="badge badge-blue">Running</span>{% else %}<span class="dim" title="This run was interrupted, so its length is unknown">&ndash;</span>{% endif %}</td>
                     <td>{{ 'All at once' if run.platform == 'all' else (run.platform|platform_name if run.platform else '') }}</td>
@@ -82,9 +93,9 @@
 
     {% if total_pages > 1 %}
     <nav class="pager" aria-label="Pages">
-        {% if page > 1 %}<a href="/runs/?page={{ page - 1 }}&platform={{ filter_platform }}&status={{ filter_status }}" class="btn btn-ghost btn-sm">Previous</a>{% endif %}
+        {% if page > 1 %}<a href="/runs/?page={{ page - 1 }}&platform={{ filter_platform|urlencode }}&status={{ filter_status|urlencode }}&kind={{ filter_kind|urlencode }}" class="btn btn-ghost btn-sm">Previous</a>{% endif %}
         <span>Page {{ page }} of {{ total_pages }}</span>
-        {% if page < total_pages %}<a href="/runs/?page={{ page + 1 }}&platform={{ filter_platform }}&status={{ filter_status }}" class="btn btn-ghost btn-sm">Next</a>{% endif %}
+        {% if page < total_pages %}<a href="/runs/?page={{ page + 1 }}&platform={{ filter_platform|urlencode }}&status={{ filter_status|urlencode }}&kind={{ filter_kind|urlencode }}" class="btn btn-ghost btn-sm">Next</a>{% endif %}
     </nav>
     {% endif %}
 

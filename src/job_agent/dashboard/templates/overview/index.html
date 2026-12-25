@@ -86,7 +86,8 @@
             </button>
             <button type="button" class="btn btn-success" id="ov-apply-approved"{{ no_profile_attrs }}
                     hx-post="/actions/apply-approved"
-                    hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
+                    hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? {{ apply_note }}"
+                    data-apply-note="{{ apply_note }}"
                     hx-target="#action-status"
                     hx-swap="outerHTML"
                     hx-include="closest form">
@@ -148,6 +149,7 @@
                 <thead>
                     <tr>
                         <th>Started</th>
+                        <th>Type</th>
                         <th>Status</th>
                         <th>Profile</th>
                         <th>Discovered</th>
@@ -160,6 +162,7 @@
                     {% for run in recent_runs %}
                     <tr>
                         <td class="mono" style="font-size: 0.8rem;">{{ run.started_at|reltime }}</td>
+                        <td>{{ run|run_kind }}{% if run.dry_run %} <span class="badge badge-neutral" title="Dry run: nothing was submitted">Dry run</span>{% endif %}</td>
                         <td>
                             {% if run.status.value == 'completed' and (run.error_message or '').startswith('Completed with') %}
                             <span class="badge badge-amber" title="{{ run.error_message }}">{{ run.error_message.split(';')[0] }}</span>
@@ -167,13 +170,15 @@
                             <span class="badge badge-green">{{ run.status.value }}</span>
                             {% elif run.status.value == 'running' %}
                             <span class="badge badge-blue">{{ run.status.value }}</span>
+                            {% elif run.status.value == 'failed' and (run.error_message or '').startswith('Interrupted') %}
+                            <span class="badge badge-amber" title="{{ run.error_message }}">interrupted</span>
                             {% elif run.status.value == 'failed' %}
-                            <span class="badge badge-red">{{ run.status.value }}</span>
+                            <span class="badge badge-red" title="{{ run.error_message }}">{{ run.status.value }}</span>
                             {% else %}
                             <span class="badge badge-neutral">{{ run.status.value }}</span>
                             {% endif %}
                         </td>
-                        <td>{{ run.profile_name }}</td>
+                        <td title="{{ run.profile_name }}">{{ run.profile_name|profile_label }}</td>
                         <td class="mono">{{ run.jobs_discovered }}</td>
                         <td class="mono">{{ run.jobs_applied }}</td>
                         <td class="mono">{{ run.jobs_queued }}</td>

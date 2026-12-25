@@ -17,7 +17,7 @@
 <div class="page-header">
     <div>
         <h2>Run #{{ run.id }}</h2>
-        <p class="page-sub">{{ run.started_at|reltime }}{% if took %}, took {{ took }}{% endif %}</p>
+        <p class="page-sub">{{ run|run_kind }}{% if run.dry_run %} (dry run: nothing was submitted){% endif %}, {{ run.started_at|reltime }}{% if took %}, took {{ took }}{% endif %}</p>
     </div>
     {% if run.status.value == 'completed' and (run.error_message or '').startswith('Completed with') %}<span class="badge badge-amber">{{ run.error_message.split(';')[0] }}</span>
     {% elif run.status.value == 'completed' %}<span class="badge badge-green">Completed</span>
@@ -28,10 +28,12 @@
 </div>
 
 <div class="stat-grid">
+    {% if run.kind != 'apply_approved' %}{# Apply approved never searches #}
     <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_discovered }}</div><div class="stat-label">Found</div></div><div class="stat-icon"><i class="bi bi-search" aria-hidden="true"></i></div></div>
     <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_matched }}</div><div class="stat-label">Matched</div></div><div class="stat-icon"><i class="bi bi-bullseye" aria-hidden="true"></i></div></div>
     <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_queued }}</div><div class="stat-label">Queued</div></div><div class="stat-icon amber"><i class="bi bi-inbox" aria-hidden="true"></i></div></div>
-    <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_applied }}</div><div class="stat-label">Applied</div></div><div class="stat-icon green"><i class="bi bi-check-circle" aria-hidden="true"></i></div></div>
+    {% endif %}
+    <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_applied }}</div><div class="stat-label">{{ 'Would apply' if run.dry_run else 'Applied' }}</div></div><div class="stat-icon green"><i class="bi bi-check-circle" aria-hidden="true"></i></div></div>
     <div class="stat-card"><div class="stat-info"><div class="stat-value">{{ run.jobs_skipped }}</div><div class="stat-label">Skipped</div></div><div class="stat-icon"><i class="bi bi-skip-forward" aria-hidden="true"></i></div></div>
 </div>
 
@@ -39,8 +41,9 @@
     <div class="card-header"><h5>Details</h5></div>
     <div class="card-body">
         <div class="config-row">
+            <div class="config-item"><span class="config-label">Type</span><span class="config-value">{{ run|run_kind }}{% if run.dry_run %} <span class="badge badge-neutral">Dry run</span>{% endif %}</span></div>
             <div class="config-item"><span class="config-label">Platform</span><span class="config-value">{{ 'All at once' if run.platform == 'all' else (run.platform|platform_name if run.platform else '-') }}</span></div>
-            <div class="config-item"><span class="config-label">Profile</span><span class="config-value">{{ run.profile_name or '-' }}</span></div>
+            <div class="config-item"><span class="config-label">Profile</span><span class="config-value" title="{{ run.profile_name }}">{{ run.profile_name|profile_label or '-' }}</span></div>
             <div class="config-item"><span class="config-label">Started</span><span class="config-value num">{{ run.started_at.strftime('%b %d, %Y %H:%M') if run.started_at else '-' }} UTC</span></div>
             <div class="config-item"><span class="config-label">Took</span><span class="config-value num">{{ took or 'Unknown' }}</span></div>
         </div>
@@ -49,7 +52,7 @@
 
 {% if run.error_message %}
 <div class="card">
-    <div class="card-header"><h5>What went wrong</h5></div>
+    <div class="card-header"><h5>{{ 'What went wrong' if run.status.value == 'failed' else ('Why it stopped' if run.status.value == 'cancelled' else 'Warnings') }}</h5></div>
     <div class="card-body">
         <p class="text-sm" style="white-space: pre-wrap; color: var(--bad-text);">{{ run.error_message }}</p>
     </div>

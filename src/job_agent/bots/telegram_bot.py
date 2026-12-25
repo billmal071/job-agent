@@ -21,13 +21,13 @@ class TelegramBot:
         self.token = settings.telegram_bot_token
         self.chat_id = settings.telegram_chat_id
         self.handler = BotCommandHandler(settings)
-        self._base_url = f"https://api.telegram.org/bot{self.token}"
+        self._base_url = f"{settings.telegram_api_url}/bot{self.token}"
 
     def start(self) -> None:
         """Run the polling loop (blocking)."""
         if not self.token or not self.chat_id:
             raise RuntimeError(
-                "Telegram bot requires TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID"
+                "Telegram bot requires JOB_AGENT_TELEGRAM_BOT_TOKEN and JOB_AGENT_TELEGRAM_CHAT_ID"
             )
 
         log.info("telegram_bot_starting", chat_id=self.chat_id)

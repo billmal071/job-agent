@@ -184,8 +184,8 @@ Manage your job queue from your phone via interactive bot commands.
 uv run job-agent bot setup
 
 # Or set manually in .env:
-# TELEGRAM_BOT_TOKEN=your-token-from-botfather
-# TELEGRAM_CHAT_ID=your-chat-id
+# JOB_AGENT_TELEGRAM_BOT_TOKEN=your-token-from-botfather
+# JOB_AGENT_TELEGRAM_CHAT_ID=your-chat-id
 
 # Start the bot (long-polling, no public URL needed)
 uv run job-agent bot telegram
@@ -197,9 +197,9 @@ Discord uses slash commands via HTTP interactions — requires the dashboard to 
 
 ```bash
 # Set in .env:
-# DISCORD_BOT_TOKEN=your-bot-token
-# DISCORD_APPLICATION_ID=your-app-id
-# DISCORD_PUBLIC_KEY=your-public-key
+# JOB_AGENT_DISCORD_BOT_TOKEN=your-bot-token
+# JOB_AGENT_DISCORD_APPLICATION_ID=your-app-id
+# JOB_AGENT_DISCORD_PUBLIC_KEY=your-public-key
 
 # Register slash commands (instant for a specific guild)
 uv run job-agent bot discord-register --guild-id YOUR_GUILD_ID

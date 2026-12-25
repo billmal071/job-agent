@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from job_agent.config import Settings
-from job_agent.db.models import RunStatus
+from job_agent.db.models import RUN_KIND_DISCOVER, RUN_KIND_PIPELINE, RunStatus
 from job_agent.db.repository import AgentRunRepository
 from job_agent.db.session import get_session
 from job_agent.orchestrator.pipeline import run_outcome, run_pipeline
@@ -38,6 +38,9 @@ class OrchestratorEngine:
         agent_run = run_repo.create(
             profile_name=profile_path,
             platform=platform or "all",
+            kind=RUN_KIND_DISCOVER if discover_only else RUN_KIND_PIPELINE,
+            # Search-only runs never submit, so "dry run" would say nothing.
+            dry_run=bool(self.settings.agent.dry_run) and not discover_only,
         )
         session.commit()
 

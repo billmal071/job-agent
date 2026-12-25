@@ -1514,7 +1514,7 @@ def test_held_count_includes_blank_owned_approvals(db):
 def test_profileless_hint_names_a_command_that_exists():
     import inspect
 
-    src = inspect.getsource(pipeline.apply_approved)
+    src = inspect.getsource(pipeline._apply_approved)
     assert "--profile" not in src.split("hint=")[1].split(")")[0]
     assert "run --once -p" in src
 

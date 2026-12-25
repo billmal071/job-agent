@@ -60,6 +60,18 @@ _ATS_PATTERNS: list[tuple[str, str]] = [
 ]
 
 
+def _is_loopback(host: str) -> bool:
+    """True for localhost / 127.0.0.0/8 / ::1 (a locally served form)."""
+    from ipaddress import ip_address
+
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def detect_ats(url: str) -> ATSInfo | None:
     """Detect which ATS a URL belongs to."""
     for pattern, name in _ATS_PATTERNS:
@@ -117,8 +129,9 @@ class ExternalATSApplicator:
             log.warning("still_on_job_board", url=url)
             return False
 
-        # Never submit application data over an unencrypted connection
-        if parsed.scheme != "https":
+        # Never submit application data over an unencrypted connection (a
+        # form served on this machine's loopback never leaves it).
+        if parsed.scheme != "https" and not _is_loopback(host):
             log.warning("external_ats_insecure_url", url=url)
             return False
 

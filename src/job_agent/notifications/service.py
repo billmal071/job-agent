@@ -76,14 +76,18 @@ def _line(a: JobAlert, base: str) -> str:
     return "\n".join(parts)
 
 
-def _digest(alerts: list[JobAlert], base: str, noun: str, page: str) -> tuple[str, str]:
+def _digest(
+    alerts: list[JobAlert], base: str, noun: str, page: str, one: str = ""
+) -> tuple[str, str]:
+    """``noun`` labels a count ("3 applications submitted"); ``one`` a single
+    event ("Application submitted: ...")."""
     ranked = sorted(
         alerts, key=lambda a: a.score if a.score is not None else -1.0, reverse=True
     )
     n = len(alerts)
     top = ranked[:TOP_N]
     if n == 1:
-        title = f"{noun}: {top[0].title} @ {top[0].company}"
+        title = f"{one or noun}: {top[0].title} @ {top[0].company}"
         body = _line(top[0], base)
     else:
         title = f"{n} {noun}"
@@ -158,12 +162,20 @@ class AlertCollector:
 
         queued = [a for a in self._alerts if a.kind == "queued"]
         if queued:
-            t, b = _digest(queued, base, "new matches to review", "/queue/")
+            t, b = _digest(
+                queued, base, "new matches to review", "/queue/", "New match to review"
+            )
             out.append(("queued", t, b))
 
         applied = [a for a in self._alerts if a.kind == "auto_applied"]
         if applied:
-            t, b = _digest(applied, base, "applications submitted", "/applications/")
+            t, b = _digest(
+                applied,
+                base,
+                "applications submitted",
+                "/applications/",
+                "Application submitted",
+            )
             out.append(("auto_applied", t, b))
 
         failed = [a for a in self._alerts if a.kind == "failed"]

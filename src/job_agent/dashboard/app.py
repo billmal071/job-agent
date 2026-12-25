@@ -81,7 +81,16 @@ def create_app(settings: Settings | None = None) -> Flask:
     # Make settings available in templates
     @app.context_processor
     def inject_settings():
-        return {"settings": settings, "nav_queue_count": _nav_queue_count}
+        return {
+            "settings": settings,
+            "nav_queue_count": _nav_queue_count,
+            # Ending of the Apply approved confirmation: a dry run submits nothing.
+            "apply_note": (
+                "Dry run is on: nothing will be submitted."
+                if settings.agent.dry_run
+                else "This submits real applications."
+            ),
+        }
 
     def _nav_queue_count() -> int:
         """Jobs badge: the shared queue count (same as the strip, Queue and Overview)."""

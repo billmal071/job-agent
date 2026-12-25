@@ -414,6 +414,7 @@
     var sel = document.getElementById('ov-profile');
     var btn = document.getElementById('ov-apply-approved');
     if (!sel || !btn) return;
+    var note = btn.getAttribute('data-apply-note') || 'This submits real applications.';
     var seq = 0;
     sel.addEventListener('change', function () {
       var mine = ++seq;
@@ -425,12 +426,12 @@
           if (mine !== seq) return;  // a newer selection superseded this one
           var n = d.count;
           btn.setAttribute('hx-confirm', 'Start applying to ' + n + ' approved job' +
-            (n === 1 ? '' : 's') + ' now? This submits real applications.');
+            (n === 1 ? '' : 's') + ' now? ' + note);
           btn.disabled = false;
         }).catch(function () {
           if (mine !== seq) return;
           // Recovery: the count is unknown, so confirm without a number.
-          btn.setAttribute('hx-confirm', 'Start applying to the approved jobs for this profile now? This submits real applications.');
+          btn.setAttribute('hx-confirm', 'Start applying to the approved jobs for this profile now? ' + note);
           btn.disabled = false;
         });
     });

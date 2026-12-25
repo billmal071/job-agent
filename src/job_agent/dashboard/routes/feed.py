@@ -620,12 +620,7 @@ def _set_status(
             }
         return _toast(
             make_response("", 200),
-            f"{verb}: {job.title} at {job.company}"
-            + (
-                f" (owned by {owner_note}: run Apply approved with that profile)"
-                if owner_note
-                else ""
-            ),
+            f"{verb}: {job.title} at {job.company}" + _owner_hint(owner_note),
             undo=undo,
         )
     except Exception as e:  # pragma: no cover - defensive
@@ -634,6 +629,21 @@ def _set_status(
         return _toast(make_response("", 500), "Action failed", "danger", False)
     finally:
         session.close()
+
+
+def _owner_hint(owner: str) -> str:
+    """Toast suffix for an approval that stays with another owner."""
+    if not owner:
+        return ""
+    if owner in {Path(p).stem for p in _get_profiles()}:
+        return f" (owned by {owner}: run Apply approved with that profile)"
+    # Not a profile file here: usually a display name stored by older
+    # versions, which no profile can pick up until it is re-keyed.
+    return (
+        f' (owned by "{owner}", which is not a profile here, so Apply approved '
+        "will not pick it up; run `job-agent migrate-profile-names` to re-key "
+        "older jobs)"
+    )
 
 
 @bp.route("/feed/<int:job_id>/apply", methods=["POST"])

@@ -571,10 +571,13 @@ class AgentRunRepository:
         self,
         platform: str | None = None,
         status: RunStatus | None = None,
+        kind: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AgentRun]:
         stmt = select(AgentRun)
+        if kind:
+            stmt = stmt.where(AgentRun.kind == kind)
         if platform:
             stmt = stmt.where(AgentRun.platform == platform)
         if status:
@@ -586,10 +589,13 @@ class AgentRunRepository:
         self,
         platform: str | None = None,
         status: RunStatus | None = None,
+        kind: str | None = None,
     ) -> int:
         from sqlalchemy import func
 
         stmt = select(func.count(AgentRun.id))
+        if kind:
+            stmt = stmt.where(AgentRun.kind == kind)
         if platform:
             stmt = stmt.where(AgentRun.platform == platform)
         if status:

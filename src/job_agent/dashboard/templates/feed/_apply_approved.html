@@ -5,7 +5,8 @@
         hx-target="#action-status"
         hx-swap="outerHTML"
         hx-disabled-elt="this"
-        hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? This submits real applications."
+        hx-confirm="Start applying to {{ approved_count }} approved job{{ '' if approved_count == 1 else 's' }} now? {{ apply_note }}"
+                    data-apply-note="{{ apply_note }}"
         title="Submit applications for jobs you approved">
     <i class="bi bi-send-check"></i> Apply approved ({{ approved_count }})
 </button>

@@ -155,9 +155,18 @@ def cmd_apply_approved(ctx: click.Context) -> None:
     settings = ctx.obj["settings"]
     init_db(settings)
     stats = apply_approved(settings)
-    click.echo(
-        f"Done: {stats['applied']} applied, {stats['failed']} failed, {stats['skipped']} skipped"
-    )
+    if stats.get("dry_run"):
+        click.echo(
+            f"Dry run (nothing submitted): {stats['applied']} would be applied, "
+            f"{stats['skipped']} skipped"
+        )
+    else:
+        click.echo(
+            f"Done: {stats['applied']} applied, {stats['failed']} failed, "
+            f"{stats['skipped']} skipped"
+        )
+    for note in stats.get("notes") or []:
+        click.echo(f"Warning: {note}")
     if stats.get("other_profiles"):
         click.echo(
             f"{stats['other_profiles']} auto-approved job(s) belong to a profile and "
@@ -436,6 +445,14 @@ def cmd_bot_telegram(ctx: click.Context) -> None:
     bot.start()
 
 
+def _is_env_key(line: str, *names: str) -> bool:
+    """True if a .env line sets one of ``names``, prefixed with JOB_AGENT_ or not."""
+    key = line.split("=", 1)[0].strip()
+    if key.startswith("export "):
+        key = key[len("export ") :].strip()
+    return key in names or key in {f"JOB_AGENT_{n}" for n in names}
+
+
 @cmd_bot.command("setup")
 @click.pass_context
 def cmd_bot_setup(ctx: click.Context) -> None:
@@ -452,13 +469,15 @@ def cmd_bot_setup(ctx: click.Context) -> None:
         token = click.prompt("  Bot token (from BotFather)")
         click.echo("\n  To get your chat ID:")
         click.echo("  1. Send /start to your new bot in Telegram")
-        click.echo(f"  2. Visit: https://api.telegram.org/bot{token}/getUpdates")
+        click.echo(
+            f"  2. Visit: {ctx.obj['settings'].telegram_api_url}/bot{token}/getUpdates"
+        )
         click.echo('  3. Look for "chat":{"id":XXXXXXX} in the response\n')
         chat_id = click.prompt("  Your chat ID")
 
         click.echo("\n  Add these to your .env file:")
-        click.echo(f"    TELEGRAM_BOT_TOKEN={token}")
-        click.echo(f"    TELEGRAM_CHAT_ID={chat_id}")
+        click.echo(f"    JOB_AGENT_TELEGRAM_BOT_TOKEN={token}")
+        click.echo(f"    JOB_AGENT_TELEGRAM_CHAT_ID={chat_id}")
 
         env_path = Path(".env")
         if click.confirm("\n  Write to .env automatically?", default=True):
@@ -466,12 +485,10 @@ def cmd_bot_setup(ctx: click.Context) -> None:
             if env_path.exists():
                 existing = env_path.read_text()
                 for line in existing.splitlines():
-                    if not line.startswith(
-                        ("TELEGRAM_BOT_TOKEN=", "TELEGRAM_CHAT_ID=")
-                    ):
+                    if not _is_env_key(line, "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
                         lines.append(line)
-            lines.append(f"TELEGRAM_BOT_TOKEN={token}")
-            lines.append(f"TELEGRAM_CHAT_ID={chat_id}")
+            lines.append(f"JOB_AGENT_TELEGRAM_BOT_TOKEN={token}")
+            lines.append(f"JOB_AGENT_TELEGRAM_CHAT_ID={chat_id}")
             env_path.write_text("\n".join(lines) + "\n")
             click.echo("  Saved to .env\n")
         click.echo("  Start with: job-agent bot telegram\n")
@@ -492,9 +509,9 @@ def cmd_bot_setup(ctx: click.Context) -> None:
         pub_key = click.prompt("  Public Key")
 
         click.echo("\n  Add these to your .env file:")
-        click.echo(f"    DISCORD_BOT_TOKEN={bot_token}")
-        click.echo(f"    DISCORD_APPLICATION_ID={app_id}")
-        click.echo(f"    DISCORD_PUBLIC_KEY={pub_key}")
+        click.echo(f"    JOB_AGENT_DISCORD_BOT_TOKEN={bot_token}")
+        click.echo(f"    JOB_AGENT_DISCORD_APPLICATION_ID={app_id}")
+        click.echo(f"    JOB_AGENT_DISCORD_PUBLIC_KEY={pub_key}")
 
         env_path = Path(".env")
         if click.confirm("\n  Write to .env automatically?", default=True):
@@ -502,17 +519,16 @@ def cmd_bot_setup(ctx: click.Context) -> None:
             if env_path.exists():
                 existing = env_path.read_text()
                 for line in existing.splitlines():
-                    if not line.startswith(
-                        (
-                            "DISCORD_BOT_TOKEN=",
-                            "DISCORD_APPLICATION_ID=",
-                            "DISCORD_PUBLIC_KEY=",
-                        )
+                    if not _is_env_key(
+                        line,
+                        "DISCORD_BOT_TOKEN",
+                        "DISCORD_APPLICATION_ID",
+                        "DISCORD_PUBLIC_KEY",
                     ):
                         lines.append(line)
-            lines.append(f"DISCORD_BOT_TOKEN={bot_token}")
-            lines.append(f"DISCORD_APPLICATION_ID={app_id}")
-            lines.append(f"DISCORD_PUBLIC_KEY={pub_key}")
+            lines.append(f"JOB_AGENT_DISCORD_BOT_TOKEN={bot_token}")
+            lines.append(f"JOB_AGENT_DISCORD_APPLICATION_ID={app_id}")
+            lines.append(f"JOB_AGENT_DISCORD_PUBLIC_KEY={pub_key}")
             env_path.write_text("\n".join(lines) + "\n")
             click.echo("  Saved to .env\n")
 

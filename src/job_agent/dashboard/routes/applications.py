@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from flask import Blueprint, render_template, request, current_app, Response, send_file
+from markupsafe import escape
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
@@ -185,6 +186,13 @@ def retry(app_id: int):
         if application is None:
             return '<div class="alert alert-danger">Application not found</div>', 404
 
+        if job_repo.get_by_id(application.job_id) is None:
+            return (
+                '<div class="alert alert-warning">The job behind this application '
+                "was deleted, so it cannot be retried.</div>",
+                409,
+            )
+
         unconfirmed = (application.error_message or "").startswith(
             apply_state.UNCONFIRMED_NOTE
         )
@@ -274,11 +282,13 @@ def retry(app_id: int):
         session.commit()
         job = job_repo.get_by_id(application.job_id)
 
-        job_title = job.title if job else "Unknown"
+        job_title = escape(job.title if job else "Unknown")
         return (
             f'<div class="alert alert-success">'
-            f'Retrying: {job_title}. Run "Apply Approved" to process.'
-            f"</div>"
+            f'{verb}: {job_title}. It is approved again; run "Apply approved" to '
+            f"submit it.</div>"
+            # Done: drop the button so a second click cannot hit a stale revision.
+            f'<span id="app-action-{app_id}" hx-swap-oob="true"></span>'
             # Refresh the row: the old error and "Failed" badge no longer apply.
             f'<div id="app-error-{app_id}" hx-swap-oob="true" '
             f'class="text-sm text-secondary" style="white-space: normal; overflow-wrap: anywhere;"></div>'

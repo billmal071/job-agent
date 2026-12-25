@@ -137,7 +137,8 @@ def test_queued_api_job_shows_persistent_manual_state(env):
     c, settings = env
     jid = add_job(settings, Platform.GREENHOUSE, JobStatus.QUEUED)
     html = c.get("/").data.decode()  # default "To review" filter
-    assert "Opened · manual apply" in html
+    assert "Manual apply" in html
+    assert "Opened" not in html  # queued by the pipeline too, never opened
     assert "Mark applied" in html and "Not applying" in html
     assert "Open &amp; apply" not in html
     assert f'hx-post="/feed/{jid}/mark-applied"' in html

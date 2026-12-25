@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -212,6 +212,11 @@ class DashboardConfig(BaseModel):
     debug: bool = False
 
 
+def _legacy_env(name: str):
+    """Field read from JOB_AGENT_<NAME>, or the bare <NAME> older setups wrote."""
+    return Field(default="", validation_alias=AliasChoices(f"JOB_AGENT_{name}", name))
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="JOB_AGENT_",
@@ -264,13 +269,16 @@ class Settings(BaseSettings):
     discord_webhook_url: str = ""
 
     # Telegram
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
+    telegram_bot_token: str = _legacy_env("TELEGRAM_BOT_TOKEN")
+    telegram_chat_id: str = _legacy_env("TELEGRAM_CHAT_ID")
+    # Bot API server; override to use a self-hosted Bot API server or a local
+    # fake for testing (JOB_AGENT_TELEGRAM_API_BASE).
+    telegram_api_base: str = "https://api.telegram.org"
 
     # Discord bot (for interactive slash commands)
-    discord_bot_token: str = ""
-    discord_application_id: str = ""
-    discord_public_key: str = ""
+    discord_bot_token: str = _legacy_env("DISCORD_BOT_TOKEN")
+    discord_application_id: str = _legacy_env("DISCORD_APPLICATION_ID")
+    discord_public_key: str = _legacy_env("DISCORD_PUBLIC_KEY")
 
     # Ollama
     ollama_url: str = "http://localhost:11434"
@@ -310,6 +318,13 @@ class Settings(BaseSettings):
         if self.database_url:
             return self.database_url
         return f"sqlite:///{self.data_dir / 'agent.db'}"
+
+    @property
+    def telegram_api_url(self) -> str:
+        """Bot API base without a trailing slash (the default when blank)."""
+        return (
+            (self.telegram_api_base or "https://api.telegram.org").strip().rstrip("/")
+        )
 
 
 def _deep_merge(base: dict, override: dict) -> dict:

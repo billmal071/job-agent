@@ -23,6 +23,7 @@ class TelegramNotifier(Notifier):
         self.triggers = settings.notifications.telegram.triggers
         self.token = settings.telegram_bot_token
         self.chat_id = settings.telegram_chat_id
+        self.api_base = settings.telegram_api_url
 
     def is_configured(self) -> bool:
         return bool(self.token and self.chat_id)
@@ -37,7 +38,7 @@ class TelegramNotifier(Notifier):
 
     def _send_message(self, text: str) -> bool:
         """Send a message via Telegram Bot API."""
-        url = f"https://api.telegram.org/bot{self.token}/sendMessage"
+        url = f"{self.api_base}/bot{self.token}/sendMessage"
         payload = json.dumps(
             {
                 "chat_id": self.chat_id,

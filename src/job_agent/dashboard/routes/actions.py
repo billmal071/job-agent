@@ -296,6 +296,49 @@ def _progress_detail(progress: dict) -> str:
     return "".join(parts)
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _render_apply_approved(info: dict, result: dict) -> str:
+    """Plain-language outcome of an Apply Approved run (counts, then why)."""
+    applied = int(result.get("applied", 0))
+    failed = int(result.get("failed", 0))
+    skipped = int(result.get("skipped", 0))
+    if result.get("dry_run"):
+        summary = (
+            f"Dry run, nothing submitted: {applied} would be applied, {skipped} skipped"
+        )
+    else:
+        summary = f"{applied} applied, {failed} failed, {skipped} skipped"
+    extra = [f"Failed: {f}" for f in (result.get("failures") or [])[:5]]
+    extra += list(result.get("notes") or [])
+    others = int(result.get("other_profiles", 0))
+    if others:
+        extra.append(
+            f"{_plural(others, 'approved job')} "
+            f"{'belongs' if others == 1 else 'belong'} to other profiles (not applied)"
+        )
+    # Late and unsaved submissions are already listed per job in the notes.
+    if failed and not applied:
+        kind, icon, verb = "danger", "exclamation-triangle", "finished with failures"
+    elif failed or extra or not applied:
+        kind, icon, verb = "warning", "exclamation-triangle", "completed with warnings"
+    else:
+        kind, icon, verb = "success", "check-circle", "completed"
+    if not (applied or failed or skipped or extra):
+        extra.append("no approved jobs were waiting for this profile")
+    items = "".join(f"<li>{escape(str(n))}</li>" for n in extra)
+    return (
+        f'<div id="action-status" data-terminal="1">'
+        f'<div class="alert alert-{kind}">'
+        f'<i class="bi bi-{icon}"></i> '
+        f"{escape(info['name'])} {verb} &mdash; {escape(summary)}."
+        + (f'<ul class="run-notes">{items}</ul>' if items else "")
+        + f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+    )
+
+
 def _render_status(info: dict) -> str:
     """Render a status snippet based on task state."""
     task_id = info["task_id"]
@@ -326,6 +369,8 @@ def _render_status(info: dict) -> str:
         )
     elif status == "completed":
         result = info.get("result", {})
+        if isinstance(result, dict) and "not_tried" in result:
+            return _render_apply_approved(info, result)
         others = result.get("other_profiles", 0) if isinstance(result, dict) else 0
         details = (
             ", ".join(

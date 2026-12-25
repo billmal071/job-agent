@@ -73,7 +73,7 @@ def test_retry_resets_failed_application():
                 rev = session.get(Application, app_id).updated_at.isoformat()
                 resp = client.post(f"/applications/retry/{app_id}", data={"rev": rev})
                 assert resp.status_code == 200
-                assert b"Retrying" in resp.data
+                assert b"Retried: " in resp.data
 
                 # Verify state changes
                 application = session.get(Application, app_id)
