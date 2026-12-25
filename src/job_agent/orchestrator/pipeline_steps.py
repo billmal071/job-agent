@@ -233,6 +233,22 @@ def apply_to_job(
                     job_id=attempt.job_id,
                     submission_error=str(e)[:200],
                 )
+                # The click may have gone through before the error: keep the
+                # warning on record, like an unconfirmed result.
+                try:
+                    _retry(
+                        lambda: apply_state.record_unconfirmed_note(
+                            session,
+                            attempt,
+                            resume_path=resume_path,
+                            cover_letter_path=cl_path,
+                        ),
+                        session,
+                    )
+                except Exception as persist_error:
+                    raise apply_state.OutcomeNotRecorded(
+                        attempt.job_id, False, persist_error
+                    ) from persist_error
                 return SUPERSEDED
             raise
 

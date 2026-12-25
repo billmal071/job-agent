@@ -663,6 +663,7 @@ def apply(job_id: int):
     def _assign_owner(session, job):
         # A blank owner (e.g. from the standalone `search`) would never be
         # picked up by a profile's run; give it the active profile's id.
+        session.refresh(job)  # an owner assigned since the first read must win
         if active_id and not (job.profile_name or "").strip():
             job.profile_name = active_id
             # Undo hands the ownership back along with the status.

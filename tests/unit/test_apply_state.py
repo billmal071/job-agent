@@ -1971,3 +1971,56 @@ def test_superseded_unconfirmed_note_failure_is_not_silent(db, monkeypatch):
     )
     stats = pipeline.apply_approved(settings, path)
     assert stats["unsaved_results"] == 1  # reported, not swallowed as "superseded"
+
+
+def test_superseded_submit_exception_keeps_an_unconfirmed_warning(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        apply_error=RuntimeError("confirmation timed out"),
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED
+    assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE
+
+
+def test_approval_never_overwrites_an_owner_assigned_after_the_first_read(
+    tmp_path, monkeypatch
+):
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    s = get_session(settings)
+    s.add(_job(1, "", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    from job_agent.dashboard.routes import feed as feed_routes
+
+    real = feed_routes.JobRepository.transition_status
+
+    def sneaky(self, *a, **k):
+        # another run assigns the owner between the read and the callback
+        other = get_session(settings)
+        other.query(Job).update({Job.profile_name: "alice"})
+        other.commit()
+        other.close()
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(feed_routes.JobRepository, "transition_status", sneaky)
+    with app.test_client() as c:
+        assert (
+            c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"}).status_code
+            == 200
+        )
+    s.expire_all()
+    assert s.query(Job).one().profile_name == "alice"  # not replaced by bob
+    s.close()
+    reset_engine()
