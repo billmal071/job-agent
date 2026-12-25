@@ -2689,3 +2689,27 @@ def test_reopen_cannot_override_a_newer_skip(tmp_path, monkeypatch):
     assert s.query(Application).one().status == ApplicationStatus.SUBMITTED
     s.close()
     reset_engine()
+
+
+def test_flat_preview_fallback_never_leaves_the_data_dir(tmp_path):
+    from types import SimpleNamespace
+
+    from job_agent.dashboard.documents import find_resume_pdf
+
+    outside = tmp_path / "private"
+    outside.mkdir()
+    (outside / "x.pdf").write_bytes(b"secret")
+    data = tmp_path / "data"
+    (data / "resumes").mkdir(parents=True)
+    settings = SimpleNamespace(data_dir=data)
+    # a company name that makes the flat path absolute
+    job = SimpleNamespace(
+        company=str(outside / "x")[:-1], external_id="", application=None
+    )
+    job.company = str(outside / "x")
+    job.external_id = ""
+    assert find_resume_pdf(settings, job) is None
+    # a symlink at a normal flat name that points outside is refused too
+    (data / "resumes" / "Co_1.pdf").symlink_to(outside / "x.pdf")
+    link_job = SimpleNamespace(company="Co", external_id="1", application=None)
+    assert find_resume_pdf(settings, link_job) is None

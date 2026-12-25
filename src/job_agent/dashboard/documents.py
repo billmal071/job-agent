@@ -37,4 +37,4 @@ def find_resume_pdf(settings, job) -> Path | None:
         ):
             return candidate
     flat = data_dir / "resumes" / f"{flat_name(job)}.pdf"
-    return flat if flat.is_file() else None
+    return flat if _inside(flat, data_dir) and flat.is_file() else None
