@@ -439,6 +439,11 @@ def _failure_reason(exc: BaseException) -> str:
     return first or type(exc).__name__
 
 
+def _not_applied_note(plat: str, n: int, reason: str) -> str:
+    jobs = "job" if n == 1 else "jobs"
+    return f"{plat}: {n} approved {jobs} not applied ({reason})"
+
+
 def _begin_attempt(session, job: Job, owner: str, profile_id: str, statuses=None):
     """Claim an approval for this worker (see ``db.apply_state``), or None.
 
@@ -1365,6 +1370,10 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
         "skipped": 0,
         "adopted": 0,
         "other_profiles": 0,
+        # Platforms whose approved jobs were never attempted (no saved login,
+        # browser/login failure): without these the run reads "0 applied, 0
+        # failed" and the user cannot tell why nothing happened.
+        "notes": [],
     }
 
     session = get_session(settings)
@@ -1424,6 +1433,11 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             cred = CredentialRepository(session).get(Platform(plat))
             if not cred:
                 log.warning("no_credentials_for_approved", platform=plat)
+                stats["notes"].append(
+                    _not_applied_note(
+                        plat, len(jobs), "no saved login; add it in Settings"
+                    )
+                )
                 continue
 
             try:
@@ -1542,6 +1556,10 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
             except Exception as e:
                 session.rollback()  # a failed statement must not poison the next platform
                 log.error("approved_platform_error", platform=plat, error=str(e))
+                stats["notes"].append(
+                    f"{plat}: stopped before finishing its "
+                    f"approved jobs ({_failure_reason(e)})"
+                )
 
         log.info("apply_approved_complete", **stats)
         return stats

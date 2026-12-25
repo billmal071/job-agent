@@ -147,17 +147,34 @@ def cmd_notify_test(ctx: click.Context) -> None:
 
 
 @cli.command("apply-approved")
+@click.option(
+    "--profile",
+    "-p",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Profile YAML to apply as: only its own and unowned approved jobs, "
+    "with its details for screening questions (default: every approved job, "
+    "no profile details).",
+)
 @click.pass_context
-def cmd_apply_approved(ctx: click.Context) -> None:
+def cmd_apply_approved(ctx: click.Context, profile: str | None) -> None:
     """Apply to all approved jobs from the review queue (skips discovery)."""
     from job_agent.orchestrator.pipeline import apply_approved
 
     settings = ctx.obj["settings"]
     init_db(settings)
-    stats = apply_approved(settings)
+    stats = apply_approved(settings, profile or "")
     click.echo(
         f"Done: {stats['applied']} applied, {stats['failed']} failed, {stats['skipped']} skipped"
     )
+    for note in stats.get("notes") or []:
+        click.echo(f"Warning: {note}")
+    if stats.get("other_profiles"):
+        n = stats["other_profiles"]
+        click.echo(
+            f"Note: {n} approved job{'s' if n != 1 else ''} belong to other "
+            "profiles (not applied)"
+        )
 
 
 @cli.command("requeue-match-errors")

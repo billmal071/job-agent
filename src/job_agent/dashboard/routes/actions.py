@@ -328,11 +328,19 @@ def _render_status(info: dict) -> str:
                     "searched_platforms",
                     "other_profiles",
                     "unsaved_results",
+                    "notes",
                 )
             )
             if isinstance(result, dict)
             else str(result)
         )
+        notes = [
+            str(n)
+            for n in ((result.get("notes") if isinstance(result, dict) else None) or [])
+            if n
+        ]
+        if notes:
+            details += "; " + "; ".join(notes)
         if others:
             # Approved jobs owned by another profile are left untouched.
             details += (
@@ -376,6 +384,17 @@ def _render_status(info: dict) -> str:
                     f"{escape(details)}"
                     f"</div>{_progress_detail(info.get('progress') or {})}</div>"
                 )
+        if notes:
+            # e.g. Apply Approved found no saved login for a platform: its
+            # approved jobs were never attempted, which is not a success.
+            return (
+                f'<div id="action-status">'
+                f'<div class="alert alert-warning">'
+                f'<i class="bi bi-exclamation-triangle"></i> '
+                f"{escape(info['name'])} completed with warnings &mdash; "
+                f"{escape(details)}"
+                f"</div>{_progress_detail(info.get('progress') or {})}</div>"
+            )
         return (
             f'<div id="action-status">'
             f'<div class="alert alert-success">'

@@ -5,12 +5,16 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
 from job_agent.config import Settings
 from job_agent.dashboard.app import create_app
+from job_agent.dashboard.routes import actions
 from job_agent.db.models import Base, Job, JobStatus, Platform
 from job_agent.db.session import get_engine, get_session, init_db, reset_engine
+from job_agent.orchestrator import pipeline
 from job_agent.utils.filenames import document_stem
+from tests.unit.test_profile_ids import _job, _patch_apply_env, _profiles
 
 A = JobStatus.APPROVED
 
@@ -28,6 +32,91 @@ def db(tmp_path):
     yield s, settings, tmp_path
     s.close()
     reset_engine()
+
+
+# ---- Apply Approved says why nothing was applied --------------------------
+
+
+def _render(stats):
+    return actions._render_status(
+        {
+            "task_id": "t",
+            "name": "Apply Approved",
+            "status": "completed",
+            "result": stats,
+        }
+    )
+
+
+def test_apply_approved_without_saved_login_reports_the_platform(db, monkeypatch):
+    s, settings, tmp_path = db
+    path = str(_profiles(tmp_path / "pr", alice="name: Dev\n") / "alice.yaml")
+    calls = _patch_apply_env(monkeypatch, creds=False)
+    s.add_all([_job(1, "alice", A), _job(2, "alice", A)])
+    s.commit()
+
+    stats = pipeline.apply_approved(settings, path)
+
+    assert calls == []
+    assert stats["applied"] == stats["failed"] == 0
+    assert stats["notes"] == [
+        "linkedin: 2 approved jobs not applied (no saved login; add it in Settings)"
+    ]
+    html = _render(stats)
+    assert "alert-warning" in html and "alert-success" not in html
+    assert "no saved login" in html and "notes:" not in html
+
+
+def test_apply_approved_login_failure_is_reported_not_a_silent_success(db, monkeypatch):
+    s, settings, tmp_path = db
+    path = str(_profiles(tmp_path / "pr", alice="name: Dev\n") / "alice.yaml")
+    _patch_apply_env(monkeypatch, login_error=RuntimeError("captcha wall\ncall log"))
+    s.add(_job(1, "alice", A))
+    s.commit()
+
+    stats = pipeline.apply_approved(settings, path)
+
+    assert stats["notes"] == [
+        "linkedin: stopped before finishing its approved jobs (captcha wall)"
+    ]
+    assert "alert-warning" in _render(stats)
+
+
+def test_clean_apply_approved_result_is_still_a_success():
+    html = _render({"applied": 1, "failed": 0, "skipped": 0, "notes": []})
+    assert "alert-success" in html and "notes" not in html
+
+
+def test_cli_apply_approved_prints_warnings_and_takes_a_profile(tmp_path, monkeypatch):
+    from job_agent import main
+
+    seen = {}
+
+    def fake(settings, profile_path=""):
+        seen["profile"] = profile_path
+        return {
+            "applied": 0,
+            "failed": 0,
+            "skipped": 0,
+            "other_profiles": 2,
+            "notes": ["indeed: 1 approved job not applied (no saved login)"],
+        }
+
+    monkeypatch.setattr(pipeline, "apply_approved", fake)
+    monkeypatch.setattr(main, "init_db", lambda s: None)
+    monkeypatch.setattr(main, "load_settings", lambda *a, **k: Settings(_env_file=None))
+    prof = tmp_path / "me.yaml"
+    prof.write_text("name: Me\n")
+    out = CliRunner().invoke(main.cli, ["apply-approved", "--profile", str(prof)])
+    assert out.exit_code == 0, out.output
+    assert seen["profile"] == str(prof)
+    assert "Warning: indeed: 1 approved job not applied (no saved login)" in out.output
+    assert "2 approved jobs belong to other profiles" in out.output
+
+    missing = CliRunner().invoke(
+        main.cli, ["apply-approved", "-p", str(tmp_path / "nope.yaml")]
+    )
+    assert missing.exit_code != 0 and "does not exist" in missing.output
 
 
 # ---- Document file names ---------------------------------------------------
