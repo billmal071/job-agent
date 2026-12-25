@@ -770,6 +770,12 @@ def test_retry_hands_back_an_adopted_owner_even_when_status_is_unchanged(
     s.add(Application(job_id=job.id, status=ApplicationStatus.FAILED))
     s.commit()
     assert apply_state.claim(s, job.id, expected_owner="", profile_id="alice")
+    s.execute(  # the worker died: its lease has lapsed
+        Job.__table__.update().values(
+            apply_attempt_expires_at=apply_state._now() - timedelta(hours=1)
+        )
+    )
+    s.commit()
     app_id = s.query(Application).one().id
     with app.test_client() as c:
         assert c.post(f"/applications/retry/{app_id}").status_code == 200
@@ -1767,3 +1773,15 @@ def test_application_errors_wrap(tmp_path, monkeypatch):
         html = c.get("/applications/").data.decode()
     assert "overflow-wrap: anywhere" in html
     reset_engine()
+
+
+def test_linkedin_driver_exposes_the_applicators_confirmation_state():
+    from types import SimpleNamespace
+
+    from job_agent.platforms.linkedin.driver import LinkedInDriver
+
+    d = object.__new__(LinkedInDriver)
+    d._applicator = SimpleNamespace(last_apply_confirmed=False)
+    assert d.last_apply_confirmed is False
+    d._applicator = None
+    assert d.last_apply_confirmed is True  # nothing unconfirmed to report
