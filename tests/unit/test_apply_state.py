@@ -2295,3 +2295,11 @@ def test_count_excludes_jobs_a_worker_is_submitting_even_without_a_profile(
     assert approved_apply_count(s, "") == 1
     s.close()
     reset_engine()
+
+
+def test_windows_uri_drive_paths_are_normalised():
+    from job_agent.db.session import _native_uri_path
+
+    assert _native_uri_path("/C:/data/jobs.db", windows=True) == "C:/data/jobs.db"
+    assert _native_uri_path("/C:/data/jobs.db", windows=False) == "/C:/data/jobs.db"
+    assert _native_uri_path("/tmp/jobs.db", windows=True) == "/tmp/jobs.db"

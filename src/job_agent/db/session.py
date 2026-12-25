@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+import os
+
 from pathlib import Path
 
 from sqlalchemy import create_engine
@@ -80,6 +84,14 @@ def _sqlite_uri_enabled(value) -> bool:
         return False
 
 
+def _native_uri_path(path: str, windows: bool | None = None) -> str:
+    """``/C:/x.db`` from a ``file:`` URI is ``C:/x.db`` on Windows; POSIX is as is."""
+    windows = (os.name == "nt") if windows is None else windows
+    if windows and re.match(r"^/[A-Za-z]:/", path):
+        return path[1:]
+    return path
+
+
 def _sqlite_file_path(url) -> Path | None:
     """Filesystem path behind a SQLite URL, or None for in-memory databases.
 
@@ -101,7 +113,7 @@ def _sqlite_file_path(url) -> Path | None:
         path = unquote(parsed.path)
         if not path or path == ":memory:":
             return None
-        return Path(path)
+        return Path(_native_uri_path(path))
     return Path(db)
 
 
