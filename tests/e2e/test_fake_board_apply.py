@@ -26,7 +26,10 @@ from job_agent.db.models import (  # noqa: E402
 from job_agent.db.repository import CredentialRepository  # noqa: E402
 from job_agent.db.session import get_engine, get_session, reset_engine  # noqa: E402
 from tests.e2e.fake_board import FakeBoard, install  # noqa: E402
-from tests.e2e.fake_board.driver import FakeBoardDriver  # noqa: E402
+from tests.e2e.fake_board.driver import (  # noqa: E402
+    FakeBoardDriver,
+    default_browsers_path,
+)
 
 
 def in_thread(fn, *args, **kwargs):
@@ -61,7 +64,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "PLAYWRIGHT_BROWSERS_PATH",
         os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-        or str(Path.home() / ".cache" / "ms-playwright"),
+        or str(default_browsers_path(Path.home())),
     )
     monkeypatch.setenv("HOME", str(tmp_path))
     reset_engine()

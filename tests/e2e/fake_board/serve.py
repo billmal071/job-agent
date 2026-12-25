@@ -60,6 +60,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Refusing to run with your real HOME; set HOME to a scratch dir.")
         return 2
 
+    from tests.e2e.fake_board.driver import default_browsers_path
+
+    # Playwright looks for browsers under HOME, which now points elsewhere.
+    os.environ.setdefault(
+        "PLAYWRIGHT_BROWSERS_PATH", str(default_browsers_path(real_home))
+    )
+
     from job_agent.config import load_settings
     from job_agent.dashboard.app import create_app
     from job_agent.db.session import init_db

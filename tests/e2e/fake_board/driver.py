@@ -27,6 +27,24 @@ DEFAULT_ANSWERS = {
 }
 
 
+def default_browsers_path(home: Path) -> Path:
+    """Playwright's default browser cache under ``home`` (per platform), for
+    callers that are about to point HOME somewhere else."""
+    import os
+    import sys
+
+    if sys.platform == "darwin":
+        return home / "Library" / "Caches" / "ms-playwright"
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        return (
+            Path(local) / "ms-playwright"
+            if local
+            else home / "AppData" / "Local" / "ms-playwright"
+        )
+    return home / ".cache" / "ms-playwright"
+
+
 def _require_loopback(url: str) -> None:
     host = urlparse(url).hostname or ""
     try:
