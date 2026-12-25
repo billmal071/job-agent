@@ -94,15 +94,28 @@ def api_platforms() -> list[Platform]:
     return [p for p in Platform if is_api_platform(p.value)]
 
 
-def selected_profile_id(settings, requested: str | None = None) -> str:
+class ProfileUnavailable(LookupError):
+    """The profile file the request named is not (or no longer) available."""
+
+
+def selected_profile_id(
+    settings, requested: str | None = None, *, strict: bool = False
+) -> str:
     """Profile id for ``requested`` (a profile file name), else the default's.
 
-    An unknown or blank request falls back to the default profile; "" when the
-    dashboard has no profile at all.
+    The profile list is read once. A blank request means "the default". An
+    explicitly named file that is missing falls back to the default only for
+    read-only views; with ``strict`` (every write path) it raises instead, so a
+    default is never substituted for an explicit request.
     """
     requested = (requested or "").strip()
-    name = requested if requested and requested in _get_profiles() else ""
-    name = name or default_profile_name(settings)
+    profiles = _get_profiles()
+    if requested:
+        if requested in profiles:
+            return profile_id_from_path(requested)
+        if strict:
+            raise ProfileUnavailable(requested)
+    name = default_profile_name(settings)
     return profile_id_from_path(name) if name else ""
 
 
@@ -663,7 +676,11 @@ def apply(job_id: int):
     # default so Apply Approved, which submits the same selection, finds the
     # job under that profile.
     requested = (request.form.get("profile") or "").strip()
-    if requested and requested not in _get_profiles():
+    try:
+        active_id = selected_profile_id(
+            current_app.config["SETTINGS"], requested, strict=True
+        )
+    except ProfileUnavailable:
         # Never fall back to another profile and persist ownership under it.
         return _toast(
             make_response("", 400),
@@ -671,7 +688,6 @@ def apply(job_id: int):
             "danger",
             False,
         )
-    active_id = selected_profile_id(current_app.config["SETTINGS"], requested)
 
     def _assign_owner(session, job):
         # A blank owner (e.g. from the standalone `search`) would never be

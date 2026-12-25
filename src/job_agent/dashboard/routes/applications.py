@@ -13,7 +13,7 @@ from flask import Blueprint, render_template, request, current_app, Response, se
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
-from sqlalchemy import true as sa_true, update
+from sqlalchemy import update
 
 from job_agent.db import apply_state
 from job_agent.db.models import Application, ApplicationStatus, Job, JobStatus
@@ -257,8 +257,20 @@ def retry(app_id: int):
             update(Job)
             .where(
                 Job.id == application.job_id,
-                # an applied job is only reopened on an explicit, checked request
-                sa_true() if reopen else Job.status != JobStatus.APPLIED,
+                # An applied job is only reopened on an explicit, checked request,
+                # and only while the job still matches the submitted record: a
+                # newer Skip or Reject is the reviewer's decision and stands.
+                (
+                    Job.status.in_(
+                        (
+                            JobStatus.APPLIED,
+                            JobStatus.APPROVED,
+                            JobStatus.AUTO_APPROVED,
+                        )
+                    )
+                    if reopen
+                    else Job.status != JobStatus.APPLIED
+                ),
                 ~apply_state.live_attempt(),
             )
             .values(status=JobStatus.APPROVED, **apply_state.attempt_clear_values())
@@ -267,7 +279,8 @@ def retry(app_id: int):
             session.rollback()
             return (
                 '<div class="alert alert-warning">'
-                "This job was applied or is being processed; nothing was reset."
+                "This job was applied, skipped or is being processed since the page "
+                "loaded; nothing was reset. Reload the page."
                 "</div>",
                 409,
             )

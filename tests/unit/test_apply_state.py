@@ -2608,3 +2608,84 @@ def test_profile_ids_are_compared_exactly_not_trimmed():
     )
     assert pipeline._owned_by_other(SimpleNamespace(profile_name="alice "), "alice")
     assert not pipeline._owned_by_other(SimpleNamespace(profile_name="  "), "alice")
+
+
+def test_strict_selection_never_substitutes_a_default(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes import feed as feed_routes
+
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    with pytest.raises(feed_routes.ProfileUnavailable):
+        feed_routes.selected_profile_id(settings, "ghost.yaml", strict=True)
+    # read-only views keep the default fallback
+    assert feed_routes.selected_profile_id(settings, "ghost.yaml") == "alice"
+    assert feed_routes.selected_profile_id(settings, "bob.yaml", strict=True) == "bob"
+    reset_engine()
+
+
+def test_feed_resolves_the_profile_once_even_if_the_listing_changes(
+    tmp_path, monkeypatch
+):
+    from job_agent.dashboard.routes import feed as feed_routes
+
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    s = get_session(settings)
+    s.add(_job(1, "", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    real = feed_routes._get_profiles
+    calls = {"n": 0}
+
+    def shrinking():
+        calls["n"] += 1
+        return real() if calls["n"] == 1 else ["alice.yaml"]  # bob vanishes later
+
+    monkeypatch.setattr(feed_routes, "_get_profiles", shrinking)
+    with app.test_client() as c:
+        assert (
+            c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"}).status_code
+            == 200
+        )
+    s = get_session(settings)
+    assert s.get(Job, jid).profile_name == "bob"  # never the default "alice"
+    s.close()
+    reset_engine()
+
+
+def test_apply_approved_runs_the_exact_requested_profile(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    app, settings, profiles = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    with (
+        app.test_client() as c,
+        patch("job_agent.dashboard.routes.actions.task_runner") as runner,
+    ):
+        runner.run_exclusive.return_value = ("t1", True)
+        c.post("/actions/apply-approved", data={"profile": "bob.yaml"})
+        assert runner.run_exclusive.call_args.args[3].endswith("bob.yaml")
+    reset_engine()
+
+
+def test_reopen_cannot_override_a_newer_skip(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.SKIPPED))  # the reviewer skipped it since
+    s.commit()
+    job = s.query(Job).one()
+    s.add(Application(job_id=job.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        r = _post_retry(c, settings, app_id, reopen="1", checked="1")
+        assert r.status_code == 409 and b"skipped" in r.data
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED  # the Skip stands
+    assert s.query(Application).one().status == ApplicationStatus.SUBMITTED
+    s.close()
+    reset_engine()

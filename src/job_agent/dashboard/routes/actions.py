@@ -96,15 +96,19 @@ def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
     requested = (request.form.get("profile") or "").strip()
-    if requested and requested not in _get_profiles():
-        # Never run another profile's approvals because the chosen one vanished.
-        return (
-            '<div id="action-status"><div class="alert alert-danger">'
-            f"Profile {escape(requested)} is not available; reload the page."
-            "</div></div>",
-            400,
-        )
-    profile_path = _resolve_profile_path(requested, settings)
+    if requested:
+        # Resolved once, exactly: never another profile because the chosen one
+        # vanished.
+        if requested not in _get_profiles():
+            return (
+                '<div id="action-status"><div class="alert alert-danger">'
+                f"Profile {escape(requested)} is not available; reload the page."
+                "</div></div>",
+                400,
+            )
+        profile_path = str(profiles_dir() / requested)
+    else:
+        profile_path = _resolve_profile_path(None, settings)
 
     if not profile_path:
         return _no_profile_response()
