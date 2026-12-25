@@ -545,3 +545,8 @@ def test_apply_confirmation_says_dry_run(client, settings):
     html = client.get("/overview").data.decode()
     assert "Dry run is on: nothing will be submitted." in html
     assert "This submits real applications." not in html
+
+
+def test_blank_telegram_api_base_falls_back_to_default():
+    s = Settings(_env_file=None, telegram_api_base="   ")
+    assert s.telegram_api_url == "https://api.telegram.org"

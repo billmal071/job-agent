@@ -68,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     board = FakeBoard(port=args.board_port).start()
     install(lambda obj, name, value: setattr(obj, name, value))
     settings = load_settings()
+    # Never an explicit JOB_AGENT_DATABASE_URL: always the scratch HOME's DB.
+    settings.database_url = ""
     settings.dashboard.port = args.port  # alert links point at this dashboard
     init_db(settings)
     if args.seed:

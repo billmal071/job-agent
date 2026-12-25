@@ -29,6 +29,28 @@ from tests.e2e.fake_board import FakeBoard, install  # noqa: E402
 from tests.e2e.fake_board.driver import FakeBoardDriver  # noqa: E402
 
 
+def in_thread(fn, *args, **kwargs):
+    """Run ``fn`` in a fresh thread: the Sync API refuses a thread whose
+    asyncio loop is already running (the dashboard browser fixture's)."""
+    import threading
+
+    out: dict = {}
+
+    def target():
+        try:
+            out["value"] = fn(*args, **kwargs)
+        except BaseException as e:  # re-raised in the caller
+            out["error"] = e
+
+    t = threading.Thread(target=target)
+    t.start()
+    t.join(timeout=300)
+    assert not t.is_alive(), "timed out"
+    if "error" in out:
+        raise out["error"]
+    return out.get("value")
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     import os
@@ -52,7 +74,7 @@ def env(tmp_path, monkeypatch):
     )
     Base.metadata.create_all(get_engine(settings))
     try:
-        FakeBoardDriver().close()  # Chromium available?
+        in_thread(lambda: FakeBoardDriver().close())  # Chromium available?
     except Exception as e:
         pytest.skip(f"Chromium unavailable: {e}")
     drivers = install(monkeypatch.setattr)
@@ -94,7 +116,7 @@ def test_apply_approved_submits_the_form_and_records_everything(env):
     settings, profile, board, drivers = env
     (jid,) = _seed(settings, board, jobs=[("j1", "Backend Engineer", None)])
 
-    stats = apply_approved(settings, profile)
+    stats = in_thread(apply_approved, settings, profile)
 
     assert stats["applied"] == 1 and stats["failed"] == 0
     assert len(board.submissions) == 1
@@ -127,7 +149,7 @@ def test_rejected_submission_is_a_failed_run_and_job_stays_retryable(env):
     board.reject = True
     (jid,) = _seed(settings, board, jobs=[("j2", "Data Engineer", None)])
 
-    stats = apply_approved(settings, profile)
+    stats = in_thread(apply_approved, settings, profile)
 
     assert stats["applied"] == 0 and stats["failed"] == 1
     s = get_session(settings)
@@ -144,7 +166,7 @@ def test_closed_posting_fails_without_submitting(env):
     settings, profile, board, _ = env
     _seed(settings, board, jobs=[("j3", "Closed Role", "/closed/j3")])
 
-    stats = apply_approved(settings, profile)
+    stats = in_thread(apply_approved, settings, profile)
 
     assert stats["failed"] == 1
     assert board.submissions == []
@@ -156,7 +178,7 @@ def test_missing_login_is_reported_not_silently_dropped(env):
     settings, profile, board, drivers = env
     _seed(settings, board, jobs=[("j4", "Role", None)], credential=False)
 
-    stats = apply_approved(settings, profile)
+    stats = in_thread(apply_approved, settings, profile)
 
     assert stats["not_tried"] == 1
     assert any("no saved login for Dice" in n for n in stats["notes"])
@@ -175,7 +197,7 @@ def test_dry_run_submits_nothing_and_is_labelled(env):
     settings.agent.dry_run = True
     (jid,) = _seed(settings, board, jobs=[("j5", "Role", None)])
 
-    stats = apply_approved(settings, profile)
+    stats = in_thread(apply_approved, settings, profile)
 
     assert stats["dry_run"] and stats["applied"] == 1
     assert board.submissions == []
@@ -194,3 +216,39 @@ def test_driver_refuses_non_loopback_urls():
     for url in ("https://www.dice.com/job/1", "http://10.0.0.1/x", "http://evil/x"):
         with pytest.raises(RuntimeError):
             _require_loopback(url)
+
+
+def test_driver_blocks_requests_that_leave_loopback(env):
+    _, _, board, _ = env
+
+    def visit():
+        driver = FakeBoardDriver()
+        try:
+            with pytest.raises(Exception):
+                driver.page.goto(f"{board.url}/redirect-out")
+            assert not driver.page.url.startswith("http://example.com")
+        finally:
+            driver.close()
+            driver.close()  # idempotent
+
+    in_thread(visit)
+
+
+def test_claim_error_counts_the_job_as_not_tried_and_closes_the_browser(
+    env, monkeypatch
+):
+    from job_agent.orchestrator import pipeline
+
+    settings, profile, board, drivers = env
+    _seed(settings, board, jobs=[("j6", "Role", None)])
+
+    def broken_claim(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(pipeline, "_begin_attempt", broken_claim)
+    stats = in_thread(pipeline.apply_approved, settings, profile)
+
+    assert stats["not_tried"] == 1
+    assert any("database is locked" in n for n in stats["notes"])
+    assert drivers and drivers[0]._closed
+    assert board.submissions == []

@@ -322,9 +322,8 @@ class Settings(BaseSettings):
     @property
     def telegram_api_url(self) -> str:
         """Bot API base without a trailing slash (the default when blank)."""
-        return (
-            (self.telegram_api_base or "https://api.telegram.org").strip().rstrip("/")
-        )
+        base = (self.telegram_api_base or "").strip().rstrip("/")
+        return base or "https://api.telegram.org"
 
 
 def _deep_merge(base: dict, override: dict) -> dict:

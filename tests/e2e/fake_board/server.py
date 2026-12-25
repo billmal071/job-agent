@@ -7,6 +7,7 @@ Routes:
     POST /apply/<id>              records the submission, then redirects to
                                   /apply/<id>/confirmation ("Thank you for applying")
     GET  /closed/<id>             a posting that no longer accepts applications
+    GET  /redirect-out            redirects off the machine (must be blocked)
 
 ``FakeBoard.reject`` makes every POST answer with a validation error instead,
 to exercise the failure path.
@@ -130,6 +131,8 @@ class FakeBoard:
                     jid = m.group(1)
                     title = html.escape(board.titles.get(jid, f"Job {jid}"))
                     return self._send(200, _FORM.format(title=title, job_id=jid))
+                if path == "/redirect-out":  # a loopback URL that leaves the machine
+                    return self._send(302, "", {"Location": "http://example.com/"})
                 m = re.fullmatch(r"/closed/([\w-]+)", path)
                 if m:
                     return self._send(

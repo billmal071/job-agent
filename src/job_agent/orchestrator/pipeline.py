@@ -97,6 +97,10 @@ _PLATFORM_LABELS = {
 }
 
 
+def _tally(stats: dict) -> int:
+    return stats["applied"] + stats["failed"] + stats["skipped"]
+
+
 def _jobs_phrase(n: int) -> str:
     return f"{n} job" if n == 1 else f"{n} jobs"
 
@@ -1637,6 +1641,7 @@ def _apply_approved(settings: Settings, profile_path: str = "") -> dict:
                 continue
 
             started = 0
+            tally = -1  # applied+failed+skipped when the current job started
             try:
                 with _open_browser(plat, settings) as browser:
                     driver = get_platform_driver(plat, settings, browser)
@@ -1647,6 +1652,7 @@ def _apply_approved(settings: Settings, profile_path: str = "") -> dict:
 
                     for job in jobs:
                         started += 1
+                        tally = _tally(stats)
                         bind_contextvars(job_id=job.id)
                         pending: tuple[str, str] | None = None
                         if settings.agent.dry_run:
@@ -1762,8 +1768,11 @@ def _apply_approved(settings: Settings, profile_path: str = "") -> dict:
             except Exception as e:
                 session.rollback()  # a failed statement must not poison the next platform
                 log.error("approved_platform_error", platform=plat, error=str(e))
-                # The job in progress (if any) was already counted by its handler.
                 left = len(jobs) - started
+                if started and _tally(stats) == tally:
+                    left += (
+                        1  # the job in progress was never counted (e.g. claim failed)
+                    )
                 stats["not_tried"] += left
                 reason = _failure_reason(e)
                 stats["notes"].append(

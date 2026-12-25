@@ -9,7 +9,7 @@ writers, so ``apply_approved`` can run end to end without AI keys or network.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlparse
@@ -37,6 +37,21 @@ def _require_loopback(url: str) -> None:
         raise RuntimeError(f"FakeBoardDriver only opens loopback URLs, not {url!r}")
 
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        _require_loopback(url)
+    except RuntimeError:
+        return False
+    return True
+
+
+def _loopback_only(route) -> None:
+    if _is_loopback_url(route.request.url):
+        route.continue_()
+    else:
+        route.abort("blockedbyclient")
+
+
 class FakeAnswerer:
     """Deterministic stand-in for ScreeningAnswerer (no AI)."""
 
@@ -61,9 +76,22 @@ class FakeBoardDriver(PlatformDriver):
 
         self.answerer = FakeAnswerer(answers)
         self._pw = sync_playwright().start()
+        self._closed = False
         try:
-            self._browser = self._pw.chromium.launch(headless=headless)
-            self.page = self._browser.new_page()
+            # Redirects bypass route handlers, so non-loopback traffic is also
+            # sent to a dead proxy; only loopback bypasses it.
+            self._browser = self._pw.chromium.launch(
+                headless=headless,
+                args=[
+                    "--proxy-server=http://127.0.0.1:9",
+                    "--proxy-bypass-list=127.0.0.1;localhost;[::1]",
+                ],
+            )
+            context = self._browser.new_context()
+            # Every request (redirects, subresources, form posts) must stay on
+            # loopback, not only the URLs this driver navigates to.
+            context.route("**/*", _loopback_only)
+            self.page = context.new_page()
         except BaseException:
             self._pw.stop()  # a dangling loop would break the next sync_playwright()
             raise
@@ -103,6 +131,9 @@ class FakeBoardDriver(PlatformDriver):
         )
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         try:
             self._browser.close()
         finally:
@@ -163,8 +194,19 @@ def install(setattr_, *, answers: dict[str, str] | None = None, fast: bool = Tru
         created.append(driver)
         return driver
 
+    @contextmanager
+    def open_browser(*args, **kwargs):
+        # Stands in for BrowserManager: whatever happens on the platform, the
+        # drivers started inside it are closed (close() is idempotent).
+        first = len(created)
+        try:
+            yield None
+        finally:
+            for driver in created[first:]:
+                driver.close()
+
     setattr_(pipeline, "get_platform_driver", driver_factory)
-    setattr_(pipeline, "_open_browser", lambda *a, **k: nullcontext(None))
+    setattr_(pipeline, "_open_browser", open_browser)
     setattr_(pipeline, "AIClient", OfflineAIClient)
     setattr_(pipeline, "ResumeTailor", OfflineResumeTailor)
     setattr_(pipeline, "CoverLetterGenerator", OfflineCoverLetter)
