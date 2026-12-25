@@ -2058,6 +2058,7 @@ def test_unconfirmed_note_is_added_to_an_existing_pending_or_failed_row(db):
 def test_a_later_ordinary_failure_keeps_the_standing_warning(db):
     s, _, _ = db
     (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")  # claimed before the warning row appears
     s.add(
         Application(
             job_id=j.id,
@@ -2066,7 +2067,6 @@ def test_a_later_ordinary_failure_keeps_the_standing_warning(db):
         )
     )
     s.commit()
-    at = _claim(s, j, "alice")
     assert apply_state.finish(s, at, success=False, error="Job closed before applying")
     s.expire_all()
     msg = s.query(Application).one().error_message
