@@ -1198,3 +1198,68 @@ def test_system_fallback_never_cancels_a_live_attempt(db):
         frozenset({JobStatus.AUTO_APPROVED}),
         require_no_attempt=True,
     )
+
+
+def test_job_slug_containing_challenge_is_not_an_auth_route():
+    from job_agent.browser.auth import linkedin_url_is_app
+
+    ok = "https://www.linkedin.com/jobs/view/engineer-at-challenge-manufacturing-4418421574"
+    assert linkedin_url_is_app(ok)
+    for blocked in (
+        "https://www.linkedin.com/checkpoint/challenge/abc",
+        "https://www.linkedin.com/login",
+        "https://www.linkedin.com/uas/login?x=1",
+        "https://www.linkedin.com/authwall?trk=x",
+    ):
+        assert not linkedin_url_is_app(blocked)
+
+
+def test_cancelled_task_keeps_its_group_until_the_worker_exits():
+    import threading
+
+    from job_agent.dashboard.tasks import TaskRunner
+
+    runner = TaskRunner()
+    gate = threading.Event()
+    a, ok1 = runner.run_exclusive("X (a)", gate.wait, exclusive_group="g")
+    try:
+        assert ok1 and runner.cancel(a)  # shown as cancelled, thread still alive
+        b, ok2 = runner.run_exclusive("X (b)", lambda: None, exclusive_group="g")
+        assert not ok2 and b == a
+    finally:
+        gate.set()
+    import time
+
+    for _ in range(100):  # the worker exits shortly after the gate opens
+        c, ok3 = runner.run_exclusive("X (c)", lambda: None, exclusive_group="g")
+        if ok3:
+            break
+        time.sleep(0.05)
+    assert ok3
+
+
+def test_failure_before_submit_is_superseded_when_the_reviewer_skipped(db, monkeypatch):
+    def skip_then_break(posting):
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+        raise RuntimeError("posting check failed")
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_open=skip_then_break)
+    _approved(s, "alice")
+    stats = pipeline.apply_approved(settings, path)
+    assert calls == [] and stats["failed"] == 0 and stats["skipped"] == 1
+    assert _row(settings, s.query(Job).one().id)["status"] == JobStatus.SKIPPED
+
+
+def test_real_document_generators_take_the_attempt_output_dir():
+    import inspect
+
+    from job_agent.ai.cover_letter import CoverLetterGenerator
+    from job_agent.ai.resume_tailor import ResumeTailor
+
+    for fn in (ResumeTailor.tailor_and_save, CoverLetterGenerator.generate_and_save):
+        assert "output_dir" in inspect.signature(fn).parameters

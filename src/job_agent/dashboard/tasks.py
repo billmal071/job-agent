@@ -29,6 +29,9 @@ class TaskInfo:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     progress: dict = field(default_factory=dict)
     group: str | None = None
+    # True from start until the worker function returns: a cancelled task
+    # still holds its name/group until its thread has really stopped.
+    worker_alive: bool = True
 
 
 _current = threading.local()
@@ -86,7 +89,7 @@ class TaskRunner:
         with self._lock:
             if exclusive:
                 for t in self._tasks.values():
-                    if t.status == TaskStatus.RUNNING and (
+                    if t.worker_alive and (
                         t.name == name or (group is not None and t.group == group)
                     ):
                         return t.task_id, False
@@ -133,6 +136,10 @@ class TaskRunner:
                 task.finished_at = datetime.now(timezone.utc)
         finally:
             _current.task_id = None
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is not None:
+                    task.worker_alive = False
 
     def cancel(self, task_id: str) -> bool:
         """Signal cancellation for a running task."""

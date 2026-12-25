@@ -18,13 +18,11 @@ log = get_logger(__name__)
 
 LINKEDIN_MANUAL_WAIT_S = 120
 _LINKEDIN_APP_PATHS = ("/feed", "/jobs", "/mynetwork")
-_LINKEDIN_BLOCKED_PARTS = (
-    "checkpoint",
-    "challenge",
-    "/login",
-    "/uas/",
-    "authwall",
-    "/signup",
+# Authentication routes, matched as whole path segments: a job slug that merely
+# contains "challenge" (".../jobs/view/engineer-at-challenge-manufacturing-1")
+# is a normal page.
+_LINKEDIN_BLOCKED_SEGMENTS = frozenset(
+    {"checkpoint", "challenge", "login", "uas", "authwall", "signup"}
 )
 
 
@@ -41,7 +39,8 @@ def linkedin_url_is_app(url: str) -> bool:
     if host != "linkedin.com" and not host.endswith(".linkedin.com"):
         return False
     path = (parsed.path or "/").lower()
-    if any(part in path for part in _LINKEDIN_BLOCKED_PARTS):
+    segments = [seg for seg in path.split("/") if seg]
+    if any(seg in _LINKEDIN_BLOCKED_SEGMENTS for seg in segments):
         return False
     return any(path == p or path.startswith(p + "/") for p in _LINKEDIN_APP_PATHS)
 

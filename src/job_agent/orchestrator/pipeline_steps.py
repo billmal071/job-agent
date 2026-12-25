@@ -261,8 +261,19 @@ def apply_to_job(
             # Failed before the submit step: record it (as before) rather than
             # retrying a deterministic error on every run.
             session.rollback()
-            apply_state.finish(session, attempt, success=False, error=str(e))
+            recorded_early = apply_state.finish(
+                session, attempt, success=False, error=str(e)
+            )
             resolved = True
+            if not recorded_early:
+                # A reviewer superseded the attempt meanwhile: their decision
+                # stands and this is not a failure to report.
+                log.info(
+                    "apply_attempt_superseded",
+                    job_id=attempt.job_id,
+                    error=str(e)[:200],
+                )
+                return SUPERSEDED
         raise
     finally:
         if not resolved:
