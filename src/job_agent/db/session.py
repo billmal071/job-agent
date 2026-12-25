@@ -106,7 +106,7 @@ def _sqlite_file_path(url) -> Path | None:
     uri = _sqlite_uri_enabled(url.query.get("uri", ""))
     if uri:
         parsed = urlparse(db)
-        if parsed.scheme != "file":
+        if not db.startswith("file:"):  # SQLite needs the exact lowercase prefix
             return Path(db)
         if str(url.query.get("mode", "")).lower() == "memory":
             return None

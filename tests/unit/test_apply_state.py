@@ -2492,3 +2492,14 @@ def test_an_error_path_that_misses_the_inner_handler_still_warns(db, monkeypatch
     s.expire_all()
     msg = s.query(Application).one().error_message
     assert msg.startswith(apply_state.UNCONFIRMED_NOTE)
+
+
+def test_uppercase_file_prefix_is_a_literal_filename():
+    from sqlalchemy.engine import make_url
+
+    from job_agent.db.session import _sqlite_file_path
+
+    url = make_url("sqlite:///FILE:present.db?uri=true")
+    assert _sqlite_file_path(url).as_posix() == "FILE:present.db"
+    lower = make_url("sqlite:///file:/tmp/p.db?uri=true")
+    assert _sqlite_file_path(lower).as_posix() == "/tmp/p.db"

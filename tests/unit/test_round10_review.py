@@ -116,9 +116,9 @@ def test_file_prefix_without_uri_mode_is_literal_filename():
     assert str(_sqlite_file_path(make_url("sqlite:///file:present.db"))) == (
         "file:present.db"
     )
-    assert str(_sqlite_file_path(make_url("sqlite:///file:/tmp/p.db?uri=true"))) == (
-        "/tmp/p.db"
-    )
+    assert _sqlite_file_path(
+        make_url("sqlite:///file:/tmp/p.db?uri=true")
+    ).as_posix() == ("/tmp/p.db")
 
 
 @pytest.mark.parametrize(
