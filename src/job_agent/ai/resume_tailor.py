@@ -9,6 +9,7 @@ from job_agent.ai.prompts import RESUME_TAILOR_TEMPLATE
 from job_agent.config import Settings
 from job_agent.platforms.base import JobPosting
 from job_agent.utils.logging import get_logger
+from job_agent.utils.filenames import document_stem
 
 log = get_logger(__name__)
 
@@ -236,7 +237,7 @@ class ResumeTailor:
             output_dir = str(self.settings.data_dir / "resumes")
 
         tailored_md = self.tailor(job, key_skills)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
         pdf_path = f"{output_dir}/{safe_name}.pdf"
 
         return self.generate_pdf(tailored_md, pdf_path)

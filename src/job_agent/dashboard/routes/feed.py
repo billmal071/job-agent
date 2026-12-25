@@ -31,6 +31,7 @@ from job_agent.db.session import get_session
 from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.json_helpers import parse_json_list
 from job_agent.utils.logging import get_logger
+from job_agent.utils.filenames import document_stem
 
 log = get_logger(__name__)
 
@@ -846,7 +847,7 @@ def panel(job_id: int):
             return '<div class="empty-state"><p>Job not found</p></div>', 404
         match = job.match_result
         resume_dir = Path(settings.data_dir / "resumes")
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
         return render_template(
             "feed/_panel.html",
             job=job,

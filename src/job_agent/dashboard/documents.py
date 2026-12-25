@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from job_agent.utils.filenames import document_stem
+
 
 def flat_name(job) -> str:
-    return f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+    return document_stem(job.company, job.external_id)
 
 
 def _inside(path: Path, root: Path) -> bool:

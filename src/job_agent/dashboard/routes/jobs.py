@@ -14,6 +14,7 @@ from job_agent.db.repository import JobRepository
 from job_agent.db.models import JobStatus, Platform
 from job_agent.utils.json_helpers import parse_json_list
 from job_agent.utils.logging import get_logger
+from job_agent.utils.filenames import document_stem
 
 log = get_logger(__name__)
 
@@ -186,7 +187,7 @@ def detail(job_id: int):
 
         # Check for existing tailored resume
         resume_dir = Path(settings.data_dir / "resumes")
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
         existing_md = resume_dir / f"{safe_name}.md"
 
         back_url = (
@@ -246,7 +247,7 @@ def preview_resume(job_id: int):
         # Save markdown draft for editing
         resume_dir = Path(settings.data_dir / "resumes")
         resume_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
         md_path = resume_dir / f"{safe_name}.md"
         md_path.write_text(tailored_md)
 
@@ -285,7 +286,7 @@ def save_resume(job_id: int):
 
         resume_dir = Path(settings.data_dir / "resumes")
         resume_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
 
         # Save markdown
         md_path = resume_dir / f"{safe_name}.md"
@@ -319,7 +320,7 @@ def download_resume(job_id: int):
         if job is None:
             return "Job not found", 404
 
-        safe_name = f"{job.company}_{job.external_id}".replace(" ", "_")[:60]
+        safe_name = document_stem(job.company, job.external_id)
         pdf_path = find_resume_pdf(settings, job)
 
         if pdf_path is None:
