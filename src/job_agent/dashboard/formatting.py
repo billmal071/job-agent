@@ -84,9 +84,11 @@ def reason_parts(reasoning: str | None) -> dict[str, str]:
 
 
 # API-source jobs are applied by hand, so their "queued" state is never implied
-# by the list: it is the persistent "I opened this, now finish it" marker.
+# by the list: it is the persistent "apply on the posting, then record it"
+# marker. Not "Opened": discovery queues review-band API jobs too, before the
+# user has opened anything.
 _MANUAL_LABELS = {
-    "queued": "Opened · manual apply",
+    "queued": "Manual apply",
     "approved": "Manual apply",
     "auto_approved": "Manual apply",
 }

@@ -276,3 +276,13 @@ def test_generate_profile_never_overwrites_an_existing_profile(
     resp = _upload(c, "bob")
     assert (profiles / "bob.yaml").read_text() == "name: Generated"
     assert not (tmp_path / "config" / "profiles" / "bob.yaml").exists()
+
+
+# ---- API-source label ------------------------------------------------------
+
+
+def test_queued_api_job_label_does_not_claim_it_was_opened():
+    from job_agent.dashboard.formatting import status_tag
+
+    job = SimpleNamespace(status=JobStatus.QUEUED, platform=Platform.GREENHOUSE)
+    assert status_tag(job, "review") == "Manual apply"
