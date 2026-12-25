@@ -116,6 +116,9 @@ def approved_apply_count(session, profile_id: str = "") -> int:
     conds = [
         Job.status.in_(apply_state.CLAIMABLE),
         Job.platform.not_in(api_platforms()),
+        # a recorded submission is never submitted again (the worker would only
+        # reconcile it to applied), so it is not work on offer
+        ~apply_state.has_submitted_application(),
     ]
     if profile_id:
         conds.append(apply_state.claimable_by(profile_id))

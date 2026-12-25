@@ -2024,3 +2024,77 @@ def test_approval_never_overwrites_an_owner_assigned_after_the_first_read(
     assert s.query(Job).one().profile_name == "alice"  # not replaced by bob
     s.close()
     reset_engine()
+
+
+def test_unconfirmed_note_is_added_to_an_existing_pending_or_failed_row(db):
+    s, _, _ = db
+    j1, j2 = _approved(s, "alice", 2)
+    a1, a2 = _claim(s, j1, "alice"), _claim(s, j2, "alice")
+    s.add_all(
+        [
+            Application(
+                job_id=j1.id, status=ApplicationStatus.PENDING, resume_path="/p.pdf"
+            ),
+            Application(
+                job_id=j2.id,
+                status=ApplicationStatus.FAILED,
+                resume_path="/f.pdf",
+                error_message="other failure",
+            ),
+        ]
+    )
+    s.commit()
+    apply_state.record_unconfirmed_note(s, a1)
+    apply_state.record_unconfirmed_note(s, a2)
+    s.expire_all()
+    rows = {a.job_id: a for a in s.query(Application)}
+    assert rows[j1.id].status == ApplicationStatus.PENDING
+    assert rows[j1.id].resume_path == "/p.pdf"  # status and documents kept
+    assert rows[j1.id].error_message.startswith(apply_state.UNCONFIRMED_NOTE)
+    assert rows[j2.id].error_message.startswith(apply_state.UNCONFIRMED_NOTE)
+    assert "other failure" in rows[j2.id].error_message
+
+
+def test_a_later_ordinary_failure_keeps_the_standing_warning(db):
+    s, _, _ = db
+    (j,) = _approved(s, "alice")
+    s.add(
+        Application(
+            job_id=j.id,
+            status=ApplicationStatus.FAILED,
+            error_message=apply_state.UNCONFIRMED_NOTE,
+        )
+    )
+    s.commit()
+    at = _claim(s, j, "alice")
+    assert apply_state.finish(s, at, success=False, error="Job closed before applying")
+    s.expire_all()
+    msg = s.query(Application).one().error_message
+    assert msg.startswith(apply_state.UNCONFIRMED_NOTE) and "Job closed" in msg
+
+
+def test_a_submitted_row_is_left_unchanged_by_the_unconfirmed_note(db):
+    s, _, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(job_id=j.id, status=ApplicationStatus.SUBMITTED, error_message="ok")
+    )
+    s.commit()
+    apply_state.record_unconfirmed_note(s, at)
+    s.expire_all()
+    assert s.query(Application).one().error_message == "ok"
+
+
+def test_approved_count_excludes_jobs_with_a_recorded_submission(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add_all([_job(1, "alice", A), _job(2, "alice", A)])
+    s.commit()
+    j2 = s.query(Job).filter_by(external_id="j2").one()
+    s.add(Application(job_id=j2.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        assert "Apply approved (1)" in c.get("/feed/approved-action").data.decode()
+    reset_engine()

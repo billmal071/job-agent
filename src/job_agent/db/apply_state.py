@@ -162,7 +162,7 @@ def reset_attempt_fields(job: Job) -> None:
     job.apply_attempt_adopted = False
 
 
-def _has_submitted_application():
+def has_submitted_application():
     return (
         select(Application.id)
         .where(
@@ -207,7 +207,7 @@ def claim(
         Job.id == job_id,
         Job.status.in_(statuses),
         ~live_attempt(now),
-        ~_has_submitted_application(),  # never a second submit of a confirmed one
+        ~has_submitted_application(),  # never a second submit of a confirmed one
     )
     if expected_owner:
         stmt = stmt.where(Job.profile_name == expected_owner)
@@ -295,7 +295,7 @@ def finish(
             (
                 and_(
                     Job.apply_attempt_adopted.is_(True),
-                    ~_has_submitted_application(),
+                    ~has_submitted_application(),
                 ),
                 "",
             ),
@@ -348,6 +348,14 @@ def finish(
     }
     if success:
         fields["applied_at"] = _now()
+    elif (
+        app is not None
+        and (app.error_message or "").startswith(UNCONFIRMED_NOTE)
+        and not error.startswith(UNCONFIRMED_NOTE)
+    ):
+        # An earlier attempt may have submitted: a later, ordinary failure must
+        # not erase that warning (Retry still asks for a check).
+        fields["error_message"] = f"{UNCONFIRMED_NOTE}; {error}"[:500]
     if app is None:
         session.add(Application(job_id=attempt.job_id, **fields))
     else:
@@ -449,6 +457,16 @@ def record_unconfirmed_note(
             )
         )
         session.commit()
+    elif app.status not in (ApplicationStatus.SUBMITTED, ApplicationStatus.CONFIRMED):
+        # Keep the row's status and documents; put the warning first so Retry's
+        # prefix check still asks for confirmation.
+        if not (app.error_message or "").startswith(UNCONFIRMED_NOTE):
+            app.error_message = (
+                f"{UNCONFIRMED_NOTE}; {app.error_message}"
+                if app.error_message
+                else UNCONFIRMED_NOTE
+            )[:500]
+        session.commit()
 
 
 def reconcile_submitted(session: Session, job_id: int) -> bool:
@@ -459,9 +477,7 @@ def reconcile_submitted(session: Session, job_id: int) -> bool:
     """
     res = session.execute(
         update(Job)
-        .where(
-            Job.id == job_id, Job.status.in_(CLAIMABLE), _has_submitted_application()
-        )
+        .where(Job.id == job_id, Job.status.in_(CLAIMABLE), has_submitted_application())
         .values(status=JobStatus.APPLIED, **attempt_clear_values())
         .execution_options(synchronize_session=False)
     )
