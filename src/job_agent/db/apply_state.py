@@ -298,6 +298,8 @@ def finish(
         "cover_letter_path": cover_letter_path,
         "error_message": "" if success else error[:500],
     }
+    if success:
+        fields["applied_at"] = _now()
     if app is None:
         session.add(Application(job_id=attempt.job_id, **fields))
     else:
@@ -346,13 +348,21 @@ def record_late_submission(
                 resume_path=resume_path,
                 cover_letter_path=cover_letter_path,
                 error_message=LATE_NOTE,
+                applied_at=_now(),
             )
         )
     else:
+        # A newer attempt left a failure (or a pending row). This submit really
+        # happened, so the outcome becomes submitted, but that attempt's
+        # documents and diagnostic stay on record.
+        previous = app.error_message
         app.status = ApplicationStatus.SUBMITTED
-        app.resume_path = resume_path
-        app.cover_letter_path = cover_letter_path
-        app.error_message = LATE_NOTE
+        app.resume_path = app.resume_path or resume_path
+        app.cover_letter_path = app.cover_letter_path or cover_letter_path
+        app.applied_at = _now()
+        app.error_message = (
+            f"{LATE_NOTE}; earlier: {previous}" if previous else LATE_NOTE
+        )
     session.commit()
 
 

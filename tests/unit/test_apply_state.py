@@ -1429,3 +1429,74 @@ def test_draft_wrapper_rolls_the_session_back_when_the_helper_raises(monkeypatch
     )
     pipeline._draft_after_submit(job=object(), session=session)
     session.rollback.assert_called_once()
+
+
+def test_late_submission_over_a_newer_failure_keeps_its_evidence(db):
+    s, _, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(
+            job_id=j.id,
+            status=ApplicationStatus.FAILED,
+            resume_path="/b/resume.pdf",
+            error_message="B failed: timeout",
+        )
+    )
+    s.commit()
+    apply_state.record_late_submission(s, at, resume_path="/a/resume.pdf")
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.status == ApplicationStatus.SUBMITTED  # A really submitted
+    assert app.resume_path == "/b/resume.pdf"  # B's documents kept
+    assert "B failed: timeout" in app.error_message and app.applied_at is not None
+
+
+def test_submissions_record_the_applied_time(db):
+    s, _, _ = db
+    j1, j2 = _approved(s, "alice", 2)
+    a1 = _claim(s, j1, "alice")
+    assert apply_state.finish(s, a1, success=True)
+    a2 = _claim(s, j2, "alice")
+    apply_state.record_late_submission(s, a2)
+    s.expire_all()
+    assert all(a.applied_at is not None for a in s.query(Application))
+
+
+def test_applications_page_shows_the_late_submission_note(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.SKIPPED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.add(
+        Application(
+            job_id=jid,
+            status=ApplicationStatus.SUBMITTED,
+            error_message=apply_state.LATE_NOTE,
+        )
+    )
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        html = c.get("/applications/").data.decode()
+    assert "Submitted before a reviewer decision" in html
+    reset_engine()
+
+
+def test_held_count_includes_blank_owned_approvals(db):
+    from job_agent.db.models import Platform
+
+    s, _, _ = db
+    s.add_all([_job(1, "", A), _job(2, "alice", A), _job(3, "bob", A)])
+    s.commit()
+    got = JobRepository(s).count_claimable_by_platform([Platform.LINKEDIN], "alice")
+    assert got == {Platform.LINKEDIN: 2}
+
+
+def test_profileless_hint_names_a_command_that_exists():
+    import inspect
+
+    src = inspect.getsource(pipeline.apply_approved)
+    assert "--profile" not in src.split("hint=")[1].split(")")[0]
+    assert "run --once -p" in src

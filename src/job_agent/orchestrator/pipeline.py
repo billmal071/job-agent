@@ -1430,7 +1430,7 @@ def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]
                 log.warning(
                     "auto_approved_jobs_need_a_profile",
                     count=stats["other_profiles"],
-                    hint="run apply-approved with --profile",
+                    hint="run the pipeline with that profile (job-agent run --once -p <profile>) or use the dashboard",
                 )
         loaded = _selected(approved_jobs)
         if pid:

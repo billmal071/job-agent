@@ -111,7 +111,7 @@ class JobRepository:
             .where(
                 Job.status.in_(apply_state.CLAIMABLE),
                 Job.platform.in_(list(platforms)),
-                Job.profile_name == profile_name,
+                apply_state.claimable_by(profile_name),
             )
             .group_by(Job.platform)
         )

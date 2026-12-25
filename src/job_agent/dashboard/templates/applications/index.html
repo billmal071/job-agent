@@ -54,6 +54,7 @@
                             'withdrawn': 'badge-neutral'
                         } %}
                         <span class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
+                        {% if app.error_message %}<div class="text-sm text-secondary" title="{{ app.error_message }}">{{ app.error_message|truncate(120) }}</div>{% endif %}
                     </td>
                     <td data-label="Applied">{{ (app.applied_at or app.created_at)|reltime }}</td>
                     <td data-label="Documents">
