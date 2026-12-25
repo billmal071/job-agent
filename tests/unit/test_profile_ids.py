@@ -408,7 +408,7 @@ def test_blank_owner_approve_uses_selected_profile(tmp_path, monkeypatch):
     assert _approve_blank(tmp_path, monkeypatch, {"profile": "bob.yaml"}) == "bob"
 
 
-@pytest.mark.parametrize("form", [{"profile": "nope.yaml"}, {"profile": ""}, {}])
+@pytest.mark.parametrize("form", [{"profile": ""}, {}])  # an unknown name is refused
 def test_blank_owner_approve_falls_back_to_default(tmp_path, monkeypatch, form):
     assert _approve_blank(tmp_path, monkeypatch, form) == "alice"
 
