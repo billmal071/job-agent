@@ -625,7 +625,7 @@ def test_interrupt_after_the_submit_started_is_never_released(db, monkeypatch):
     job = s.query(Job).one()
     assert job.status == JobStatus.APPLY_FAILED  # not claimable again
     app = s.query(Application).one()
-    assert "Interrupted during submission" in app.error_message
+    assert "interrupted during submission" in app.error_message
 
 
 def test_a_successful_submit_is_not_recorded_as_failed_when_persisting_fails(
@@ -1903,3 +1903,27 @@ def test_superseded_unconfirmed_result_keeps_its_note(db, monkeypatch):
     assert s.query(Job).one().status == JobStatus.SKIPPED  # the reviewer's call
     app = s.query(Application).one()
     assert app.error_message == apply_state.UNCONFIRMED_NOTE
+
+
+def test_errors_during_the_submit_step_require_a_checked_retry(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db, monkeypatch, apply_error=RuntimeError("confirmation timed out")
+    )
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    s.expire_all()
+    msg = s.query(Application).one().error_message
+    assert msg.startswith(apply_state.UNCONFIRMED_NOTE) and "timed out" in msg
+
+
+def test_interrupted_submit_requires_a_checked_retry(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=interrupt)
+    _approved(s, "alice")
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    s.expire_all()
+    msg = s.query(Application).one().error_message
+    assert msg.startswith(apply_state.UNCONFIRMED_NOTE) and "interrupted" in msg

@@ -217,7 +217,9 @@ def apply_to_job(
                     success=False,
                     resume_path=resume_path,
                     cover_letter_path=cl_path,
-                    error=str(e),
+                    # The failure may have come after the platform accepted the
+                    # application, so Retry must ask for a check first.
+                    error=f"{apply_state.UNCONFIRMED_NOTE}: {e}",
                 )
             except Exception as persist_error:
                 raise apply_state.OutcomeNotRecorded(
@@ -331,8 +333,8 @@ def apply_to_job(
                     session,
                     attempt,
                     success=False,
-                    error="Interrupted during submission; check the platform "
-                    "before retrying",
+                    error=f"{apply_state.UNCONFIRMED_NOTE}: interrupted during "
+                    "submission",
                 )
             else:  # nothing was submitted
                 apply_state.release(session, attempt)
