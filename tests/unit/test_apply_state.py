@@ -2279,3 +2279,19 @@ def test_a_failed_warning_write_does_not_replace_the_interrupt(db, monkeypatch):
     )
     with pytest.raises(KeyboardInterrupt):  # not the database error
         pipeline.apply_approved(settings, path)
+
+
+def test_count_excludes_jobs_a_worker_is_submitting_even_without_a_profile(
+    tmp_path, monkeypatch
+):
+    from job_agent.dashboard.routes.feed import approved_apply_count
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add_all([_job(1, "alice", A), _job(2, "alice", A)])
+    s.commit()
+    j2 = s.query(Job).filter_by(external_id="j2").one()
+    assert _claim(s, j2, "alice")
+    assert approved_apply_count(s, "") == 1
+    s.close()
+    reset_engine()

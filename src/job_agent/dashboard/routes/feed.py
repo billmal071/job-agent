@@ -121,6 +121,7 @@ def approved_apply_count(session, profile_id: str = "") -> int:
         # a recorded submission is never submitted again (the worker would only
         # reconcile it to applied), so it is not work on offer
         ~apply_state.has_submitted_application(),
+        ~apply_state.live_attempt(),  # a worker mid-submit has it already
     ]
     if profile_id:
         conds.append(apply_state.claimable_by(profile_id))
