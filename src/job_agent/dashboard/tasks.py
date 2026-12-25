@@ -98,7 +98,16 @@ class TaskRunner:
         thread = threading.Thread(
             target=self._execute, args=(task_id, fn, args, kwargs), daemon=True
         )
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            # The worker never ran: release the reservation and mark it failed.
+            with self._lock:
+                info.worker_alive = False
+                info.status = TaskStatus.FAILED
+                info.error = "Could not start the worker thread"
+                info.finished_at = datetime.now(timezone.utc)
+            raise
         return task_id, True
 
     def is_running(self, name: str) -> bool:

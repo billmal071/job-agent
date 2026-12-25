@@ -275,10 +275,13 @@ def apply_to_job(
                             ),
                             session,
                         )
-                    except Exception:
+                    except Exception as persist_error:
                         log.error(
                             "unconfirmed_note_not_recorded", job_id=attempt.job_id
                         )
+                        raise apply_state.OutcomeNotRecorded(
+                            attempt.job_id, False, persist_error
+                        ) from persist_error
                 return SUPERSEDED
             # The click succeeded but the reviewer's Skip/Undo landed first:
             # their status decision stands, the submission is still recorded.

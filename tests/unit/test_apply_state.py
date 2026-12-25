@@ -1927,3 +1927,47 @@ def test_interrupted_submit_requires_a_checked_retry(db, monkeypatch):
     s.expire_all()
     msg = s.query(Application).one().error_message
     assert msg.startswith(apply_state.UNCONFIRMED_NOTE) and "interrupted" in msg
+
+
+def test_failed_thread_start_releases_the_group_reservation(monkeypatch):
+    import threading
+
+    from job_agent.dashboard.tasks import TaskRunner
+
+    runner = TaskRunner()
+    real_start = threading.Thread.start
+
+    def broken(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", broken)
+    with pytest.raises(RuntimeError):
+        runner.run_exclusive("X (a)", lambda: None, exclusive_group="g")
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    b, ok = runner.run_exclusive("X (b)", lambda: None, exclusive_group="g")
+    assert ok  # the failed start no longer blocks the group
+
+
+def test_superseded_unconfirmed_note_failure_is_not_silent(db, monkeypatch):
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        confirmed=False,
+        on_apply=lambda posting: _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        ),
+    )
+    _approved(s, "alice")
+    monkeypatch.setattr(
+        apply_state,
+        "record_unconfirmed_note",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database is busy")),
+    )
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    stats = pipeline.apply_approved(settings, path)
+    assert stats["unsaved_results"] == 1  # reported, not swallowed as "superseded"
