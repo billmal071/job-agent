@@ -111,31 +111,33 @@ class AuthManager:
         # Wait for manual resolution (checkpoint, challenge, CAPTCHA). Success
         # needs a real signal: a LinkedIn feed/jobs/mynetwork URL AND a
         # logged-in element, never just "not on the login page".
-        if not self._linkedin_authenticated(page):
-            log.warning(
-                "linkedin_manual_intervention",
-                url=safe_url(page.url),
-                message=(
-                    f"Waiting up to {LINKEDIN_MANUAL_WAIT_S}s for manual "
-                    "login/verification..."
-                ),
-            )
-            deadline = time.monotonic() + LINKEDIN_MANUAL_WAIT_S
-            while time.monotonic() < deadline:
-                # wait_for_timeout (not time.sleep) lets Playwright process
-                # navigation events so page.url reflects the finished login.
-                page.wait_for_timeout(random.randint(2000, 2500))
-                if self._linkedin_authenticated(page):
-                    break
-
-        if not self._linkedin_authenticated(page):
-            current = page.url
-            log.error("linkedin_login_failed", url=safe_url(current))
-            raise RuntimeError(
-                "LinkedIn login failed: no logged-in session after waiting "
-                f"{LINKEDIN_MANUAL_WAIT_S}s (stuck on {safe_url(current)}). "
-                "Complete the checkpoint/CAPTCHA in the browser or check credentials."
-            )
+        # One polling loop: it returns on the first successful check (even if an
+        # earlier one failed transiently) and fails only when the deadline passes.
+        deadline = time.monotonic() + LINKEDIN_MANUAL_WAIT_S
+        warned = False
+        while not self._linkedin_authenticated(page):
+            if not warned:
+                warned = True
+                log.warning(
+                    "linkedin_manual_intervention",
+                    url=safe_url(page.url),
+                    message=(
+                        f"Waiting up to {LINKEDIN_MANUAL_WAIT_S}s for manual "
+                        "login/verification..."
+                    ),
+                )
+            if time.monotonic() >= deadline:
+                current = page.url
+                log.error("linkedin_login_failed", url=safe_url(current))
+                raise RuntimeError(
+                    "LinkedIn login failed: no logged-in session after waiting "
+                    f"{LINKEDIN_MANUAL_WAIT_S}s (stuck on {safe_url(current)}). "
+                    "Complete the checkpoint/CAPTCHA in the browser or check "
+                    "credentials."
+                )
+            # wait_for_timeout (not time.sleep) lets Playwright process
+            # navigation events so page.url reflects the finished login.
+            page.wait_for_timeout(random.randint(2000, 2500))
 
         log.info("linkedin_login_success", url=safe_url(page.url))
         return page

@@ -356,3 +356,25 @@ class TestGlassdoorLogin:
         # Should not navigate to the login input page
         calls = [str(c) for c in page.goto.call_args_list]
         assert not any("login_input" in c for c in calls)
+
+
+class TestPollingDeadline:
+    def test_a_miss_then_a_success_is_a_login_not_an_early_failure(self):
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        answers = iter([False, False, False, True])  # saved-session miss, then polling
+        with patch.object(
+            auth, "_linkedin_authenticated", side_effect=lambda p: next(answers)
+        ):
+            assert auth._login_linkedin("user", "pass") is page
+        assert page.wait_for_timeout.call_count == 2
+
+    def test_failure_is_raised_only_when_the_deadline_passes(self):
+        auth = _make_auth()
+        page = _make_page(url="https://www.linkedin.com/checkpoint/challenge/abc")
+        auth.context.new_page.return_value = page
+        with patch.object(auth, "_linkedin_authenticated", return_value=False):
+            with pytest.raises(RuntimeError, match="LinkedIn login failed"):
+                auth._login_linkedin("user", "pass")
+        assert page.wait_for_timeout.call_count >= 1
