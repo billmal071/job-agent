@@ -148,7 +148,7 @@ def apply_to_job(
     attempt: apply_state.Attempt,
     candidate_summary: str,
     matched_skills: list[str],
-    document_dir=None,
+    document_dir,
 ) -> str:
     """Tailor resume, generate cover letter and submit, under an apply attempt.
 
@@ -178,12 +178,10 @@ def apply_to_job(
             resolved = True
             return FAILED if ok else SUPERSEDED
 
-        doc_kwargs: dict = {}
-        cl_kwargs: dict = {}
-        if document_dir is not None:
-            base = Path(document_dir) / "attempts" / attempt.attempt_id
-            doc_kwargs = {"output_dir": str(base / "resumes")}
-            cl_kwargs = {"output_dir": str(base / "cover_letters")}
+        # Always attempt-scoped: overlapping attempts never share file paths.
+        base = Path(document_dir) / "attempts" / attempt.attempt_id
+        doc_kwargs = {"output_dir": str(base / "resumes")}
+        cl_kwargs = {"output_dir": str(base / "cover_letters")}
         resume_path = resume_tailor.tailor_and_save(
             posting, matched_skills, **doc_kwargs
         )
@@ -468,7 +466,9 @@ def repair_duplicated_text(session, *, apply: bool = False) -> dict[str, int]:
         if changed:
             repaired += 1
             if apply:
-                job.dedupe_key = dedupe_key(job.title, job.company, job.location)
+                job.dedupe_key = dedupe_key(
+                    job.title or "", job.company or "", job.location or ""
+                )
         elif apply:
             # Legacy keys may predate text cleanup: keep them in sync so a
             # repost matches the stored row (column is not unique).

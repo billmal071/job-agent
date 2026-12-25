@@ -148,7 +148,7 @@ class TestDecideJob:
 
 
 class TestApplyToJob:
-    def test_success_sets_applied_status(self, db_session, settings):
+    def test_success_sets_applied_status(self, db_session, settings, tmp_path):
         from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
@@ -199,6 +199,7 @@ class TestApplyToJob:
             cover_letter_gen=mock_cl_gen,
             session=db_session,
             attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )
@@ -208,7 +209,7 @@ class TestApplyToJob:
         assert job.status == JobStatus.APPLIED
         assert job.application.status.value == "submitted"
 
-    def test_failure_sets_apply_failed(self, db_session, settings):
+    def test_failure_sets_apply_failed(self, db_session, settings, tmp_path):
         from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
@@ -259,6 +260,7 @@ class TestApplyToJob:
             cover_letter_gen=mock_cl_gen,
             session=db_session,
             attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )
@@ -267,7 +269,7 @@ class TestApplyToJob:
         db_session.refresh(job)
         assert job.status == JobStatus.APPLY_FAILED
 
-    def test_cover_letter_failure_continues(self, db_session, settings):
+    def test_cover_letter_failure_continues(self, db_session, settings, tmp_path):
         from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
@@ -318,6 +320,7 @@ class TestApplyToJob:
             cover_letter_gen=mock_cl_gen,
             session=db_session,
             attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )

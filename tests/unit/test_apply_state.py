@@ -1500,3 +1500,24 @@ def test_profileless_hint_names_a_command_that_exists():
     src = inspect.getsource(pipeline.apply_approved)
     assert "--profile" not in src.split("hint=")[1].split(")")[0]
     assert "run --once -p" in src
+
+
+def test_apply_to_job_requires_an_attempt_scoped_document_dir():
+    import inspect
+
+    from job_agent.orchestrator.pipeline_steps import apply_to_job
+
+    param = inspect.signature(apply_to_job).parameters["document_dir"]
+    assert param.default is inspect.Parameter.empty  # mandatory: no shared paths
+
+
+def test_repair_handles_a_missing_location(db):
+    from job_agent.orchestrator.pipeline_steps import repair_duplicated_text
+
+    s, _, _ = db
+    j = _job(1, "alice", JobStatus.MATCHED)
+    j.title = "Engineer\nEngineer"
+    j.location = None
+    s.add(j)
+    s.commit()
+    assert repair_duplicated_text(s, apply=True)["repaired"] == 1
