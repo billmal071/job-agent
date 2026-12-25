@@ -126,6 +126,8 @@ class LinkedInApplicator(BaseApplicator):
         cover_letter_path: str,
         answers: dict[str, str] | None,
     ) -> bool:
+        # Describes this application only (the applicator is reused per job).
+        self.last_apply_confirmed = True
         # Dismiss any login popups that may have appeared
         self._dismiss_login_popup()
 

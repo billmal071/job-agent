@@ -1785,3 +1785,13 @@ def test_linkedin_driver_exposes_the_applicators_confirmation_state():
     assert d.last_apply_confirmed is False
     d._applicator = None
     assert d.last_apply_confirmed is True  # nothing unconfirmed to report
+
+
+def test_confirmation_flag_is_reset_for_every_application():
+    import inspect
+
+    from job_agent.platforms.linkedin import applicator
+
+    src = inspect.getsource(applicator.LinkedInApplicator._do_apply)
+    # reset before any early return, so a prior unconfirmed job cannot leak
+    assert src.index("self.last_apply_confirmed = True") < src.index("return")
