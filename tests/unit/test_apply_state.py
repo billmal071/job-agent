@@ -2462,3 +2462,33 @@ def test_retry_sources_leave_other_profiles_rows_alone(db):
     assert ids == ["j2", "j3"]
     assert pipeline._owned_by_other(SimpleNamespace(profile_name="bob"), "alice")
     assert not pipeline._owned_by_other(SimpleNamespace(profile_name=""), "alice")
+
+
+def test_an_error_path_that_misses_the_inner_handler_still_warns(db, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    armed = {"on": False, "fired": False}
+    real_rollback = Session.rollback
+
+    def flaky_rollback(self):
+        if armed["on"] and not armed["fired"]:
+            armed["fired"] = True
+            raise RuntimeError("rollback failed")
+        return real_rollback(self)
+
+    def fail_after_accepting(posting):
+        armed["on"] = True
+
+    s, settings, path, calls = _setup_run(
+        db,
+        monkeypatch,
+        apply_error=RuntimeError("platform error after click"),
+        on_apply=fail_after_accepting,
+    )
+    _approved(s, "alice")
+    monkeypatch.setattr(Session, "rollback", flaky_rollback)
+    pipeline.apply_approved(settings, path)
+    monkeypatch.setattr(Session, "rollback", real_rollback)
+    s.expire_all()
+    msg = s.query(Application).one().error_message
+    assert msg.startswith(apply_state.UNCONFIRMED_NOTE)

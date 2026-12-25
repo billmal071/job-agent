@@ -330,8 +330,17 @@ def apply_to_job(
             # Failed before the submit step: record it (as before) rather than
             # retrying a deterministic error on every run.
             session.rollback()
+            # An error once the submit step began may follow an accepted
+            # application: keep the warning even on this fallback route.
             recorded_early = apply_state.finish(
-                session, attempt, success=False, error=str(e)
+                session,
+                attempt,
+                success=False,
+                error=(
+                    f"{apply_state.UNCONFIRMED_NOTE}: {e}"
+                    if submission_started
+                    else str(e)
+                ),
             )
             resolved = True
             if not recorded_early:
