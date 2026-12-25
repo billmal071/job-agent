@@ -113,8 +113,10 @@ def approved_apply_count(session, profile_id: str = "") -> int:
     count: the worker never touches another profile's approvals, so neither
     does the number shown on the button.
     """
+    # Without a profile the worker drains explicit approvals only.
+    statuses = apply_state.CLAIMABLE if profile_id else frozenset({JobStatus.APPROVED})
     conds = [
-        Job.status.in_(apply_state.CLAIMABLE),
+        Job.status.in_(statuses),
         Job.platform.not_in(api_platforms()),
         # a recorded submission is never submitted again (the worker would only
         # reconcile it to applied), so it is not work on offer
@@ -592,6 +594,7 @@ def _set_status(
         if on_success is not None:
             extra = on_success(session, job) or {}
         owner_assigned = extra.pop("assigned_owner", "")
+        owner_note = extra.pop("owner_note", "")
         # Capture this transition's own timestamp before committing, so a
         # later writer cannot leak its timestamp into the token.
         session.flush()
@@ -615,7 +618,12 @@ def _set_status(
             }
         return _toast(
             make_response("", 200),
-            f"{verb}: {job.title} at {job.company}",
+            f"{verb}: {job.title} at {job.company}"
+            + (
+                f" (owned by {owner_note}: run Apply approved with that profile)"
+                if owner_note
+                else ""
+            ),
             undo=undo,
         )
     except Exception as e:  # pragma: no cover - defensive
@@ -671,6 +679,9 @@ def apply(job_id: int):
             job.profile_name = active_id
             # Undo hands the ownership back along with the status.
             return {"assigned_owner": active_id}
+        if active_id and job.profile_name != active_id:
+            # Approved, but it stays with its existing owner: say so.
+            return {"owner_note": job.profile_name}
         return {}
 
     return _set_status(

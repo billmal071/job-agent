@@ -352,17 +352,26 @@ def apply_to_job(
                     session,
                     attempt,
                     success=False,
+                    resume_path=resume_path,
+                    cover_letter_path=cl_path,
                     error=f"{apply_state.UNCONFIRMED_NOTE}: interrupted during "
                     "submission",
                 )
                 if not recorded:
-                    # Superseded meanwhile: keep the uncertainty on record.
-                    apply_state.record_unconfirmed_note(
-                        session,
-                        attempt,
-                        resume_path=resume_path,
-                        cover_letter_path=cl_path,
-                    )
+                    # Superseded meanwhile: keep the uncertainty on record, but
+                    # never let a failed write replace the interruption itself.
+                    try:
+                        apply_state.record_unconfirmed_note(
+                            session,
+                            attempt,
+                            resume_path=resume_path,
+                            cover_letter_path=cl_path,
+                        )
+                    except Exception:
+                        session.rollback()
+                        log.error(
+                            "unconfirmed_note_not_recorded", job_id=attempt.job_id
+                        )
             else:  # nothing was submitted
                 apply_state.release(session, attempt)
 

@@ -13,7 +13,7 @@ from flask import Blueprint, render_template, request, current_app, Response, se
 
 from job_agent.db.session import get_session
 from job_agent.db.repository import ApplicationRepository, JobRepository
-from sqlalchemy import update
+from sqlalchemy import true as sa_true, update
 
 from job_agent.db import apply_state
 from job_agent.db.models import Application, ApplicationStatus, Job, JobStatus
@@ -185,10 +185,18 @@ def retry(app_id: int):
         if application is None:
             return '<div class="alert alert-danger">Application not found</div>', 404
 
-        if application.status not in (
-            ApplicationStatus.FAILED,
-            ApplicationStatus.WITHDRAWN,
-        ):
+        unconfirmed = (application.error_message or "").startswith(
+            apply_state.UNCONFIRMED_NOTE
+        )
+        # Reopening a recorded submission (a row that assumed success) is only
+        # for someone who checked the platform and found nothing was accepted.
+        reopen = request.form.get("reopen") == "1"
+        allowed = {ApplicationStatus.FAILED, ApplicationStatus.WITHDRAWN}
+        if unconfirmed:
+            allowed.add(ApplicationStatus.PENDING)  # a warning row awaiting a check
+        if reopen:
+            allowed.add(ApplicationStatus.SUBMITTED)
+        if application.status not in allowed:
             return (
                 '<div class="alert alert-warning">'
                 f"Cannot retry: status is {application.status.value}"
@@ -205,10 +213,7 @@ def retry(app_id: int):
                 '<div class="alert alert-warning">Reload the page and retry.</div>',
                 400,
             )
-        unconfirmed = (application.error_message or "").startswith(
-            apply_state.UNCONFIRMED_NOTE
-        )
-        if unconfirmed and request.form.get("checked") != "1":
+        if (unconfirmed or reopen) and request.form.get("checked") != "1":
             return (
                 '<div class="alert alert-warning">This application may already '
                 "have been submitted. Check the platform first, then confirm "
@@ -218,11 +223,12 @@ def retry(app_id: int):
         # Compare-and-set against that exact failure: a second, slower Retry
         # (or one aimed at a newer result) finds the row changed and stops.
         # An unconfirmed note stays in the history.
+        verb = "Reopened" if reopen else "Retried"
         history = (
-            f"Retried after checking the platform; earlier: {application.error_message}"[
+            f"{verb} after checking the platform; earlier: {application.error_message}"[
                 :500
             ]
-            if unconfirmed
+            if (unconfirmed or reopen)
             else ""
         )
         reset = session.execute(
@@ -230,9 +236,7 @@ def retry(app_id: int):
             .where(
                 Application.id == app_id,
                 Application.updated_at == seen,
-                Application.status.in_(
-                    (ApplicationStatus.FAILED, ApplicationStatus.WITHDRAWN)
-                ),
+                Application.status.in_(tuple(allowed)),
             )
             .values(
                 status=ApplicationStatus.PENDING, error_message=history, applied_at=None
@@ -253,7 +257,8 @@ def retry(app_id: int):
             update(Job)
             .where(
                 Job.id == application.job_id,
-                Job.status != JobStatus.APPLIED,
+                # an applied job is only reopened on an explicit, checked request
+                sa_true() if reopen else Job.status != JobStatus.APPLIED,
                 ~apply_state.live_attempt(),
             )
             .values(status=JobStatus.APPROVED, **apply_state.attempt_clear_values())

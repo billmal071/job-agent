@@ -452,6 +452,10 @@ def _begin_attempt(session, job: Job, owner: str, profile_id: str, statuses=None
     )
     if attempt is None and apply_state.reconcile_submitted(session, job.id):
         log.warning("job_already_submitted", job_id=job.id)  # shown as applied now
+    elif attempt is None and session.scalar(
+        select(Job.id).where(Job.id == job.id, apply_state.has_standing_warning())
+    ):
+        log.warning("approval_blocked_by_unconfirmed_warning", job_id=job.id)
     return attempt
 
 

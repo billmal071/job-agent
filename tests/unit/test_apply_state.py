@@ -2119,3 +2119,163 @@ def test_interrupted_and_superseded_submit_keeps_an_unconfirmed_warning(
     s.expire_all()
     assert s.query(Job).one().status == JobStatus.SKIPPED
     assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE
+
+
+def test_a_standing_unconfirmed_warning_blocks_claim_until_checked(
+    tmp_path, monkeypatch
+):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPROVED))  # re-approved after Undo of a Skip
+    s.commit()
+    job = s.query(Job).one()
+    s.add(
+        Application(
+            job_id=job.id,
+            status=ApplicationStatus.FAILED,
+            error_message=apply_state.UNCONFIRMED_NOTE,
+        )
+    )
+    s.commit()
+    assert _claim(s, job, "alice") is None  # refused: unchecked uncertainty
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        assert _post_retry(c, settings, app_id).status_code == 400  # needs the check
+        assert _post_retry(c, settings, app_id, checked="1").status_code == 200
+    s.expire_all()
+    assert _claim(s, s.query(Job).one(), "alice") is not None  # now eligible
+    s.close()
+    reset_engine()
+
+
+def test_a_pending_warning_row_can_be_checked_and_retried(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    s.add(
+        Application(
+            job_id=s.query(Job).one().id,
+            status=ApplicationStatus.PENDING,
+            error_message=apply_state.UNCONFIRMED_NOTE,
+        )
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        assert _post_retry(c, settings, app_id, checked="1").status_code == 200
+    reset_engine()
+
+
+def test_dashboard_apply_approved_refuses_an_unavailable_profile(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    with app.test_client() as c:
+        r = c.post("/actions/apply-approved", data={"profile": "ghost.yaml"})
+        assert r.status_code == 400 and b"not available" in r.data
+    reset_engine()
+
+
+def test_approval_names_the_existing_owner_when_it_differs(tmp_path, monkeypatch):
+    import json
+
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
+    msg = json.loads(r.headers["HX-Trigger"])["toast"]["message"]
+    assert "owned by alice" in msg
+    reset_engine()
+
+
+def test_submitted_row_can_be_reopened_after_a_platform_check(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLIED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(Application(job_id=job.id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    with app.test_client() as c:
+        # without the explicit check or reopen flag a submitted row is refused
+        assert _post_retry(c, settings, app_id).status_code == 400
+        assert _post_retry(c, settings, app_id, reopen="1").status_code == 400
+        assert (
+            _post_retry(c, settings, app_id, reopen="1", checked="1").status_code == 200
+        )
+    s.expire_all()
+    assert s.query(Application).one().status == ApplicationStatus.PENDING
+    assert "Reopened after checking" in s.query(Application).one().error_message
+    assert s.query(Job).one().status == JobStatus.APPROVED
+    assert _claim(s, s.query(Job).one(), "alice") is not None
+    s.close()
+    reset_engine()
+
+
+def test_profileless_count_only_counts_explicit_approvals(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes.feed import approved_apply_count
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add_all([_job(1, "alice", A), _job(2, "alice", JobStatus.AUTO_APPROVED)])
+    s.commit()
+    assert approved_apply_count(s, "") == 1  # the CLI drain skips auto-approved
+    assert approved_apply_count(s, "alice") == 2
+    s.close()
+    reset_engine()
+
+
+def test_unconfirmed_note_write_never_touches_a_late_submission(db):
+    s, _, _ = db
+    (j,) = _approved(s, "alice")
+    at = _claim(s, j, "alice")
+    s.add(
+        Application(
+            job_id=j.id, status=ApplicationStatus.SUBMITTED, error_message="late note"
+        )
+    )
+    s.commit()
+    apply_state.record_unconfirmed_note(s, at)  # a stale write must not apply
+    s.expire_all()
+    assert s.query(Application).one().error_message == "late note"
+
+
+def test_interrupted_submit_keeps_the_document_paths(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=interrupt)
+    _approved(s, "alice")
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.resume_path.endswith("r.pdf") and app.cover_letter_path.endswith("c.pdf")
+
+
+def test_a_failed_warning_write_does_not_replace_the_interrupt(db, monkeypatch):
+    def skip_then_interrupt(posting):
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=skip_then_interrupt)
+    _approved(s, "alice")
+    monkeypatch.setattr(
+        apply_state,
+        "record_unconfirmed_note",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database is busy")),
+    )
+    with pytest.raises(KeyboardInterrupt):  # not the database error
+        pipeline.apply_approved(settings, path)

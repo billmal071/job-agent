@@ -170,3 +170,24 @@ machine, stop every worker (Run, Apply Approved, scheduled jobs), let any
 in-flight submission finish, and check the Applications page for rows noted as
 submitted late or unconfirmed. Old code ignores live attempts and could submit a
 job that a newer worker still holds.
+
+Also before a rollback: reconcile any job that is APPROVED but already has a
+SUBMITTED application (a late confirmation followed by Undo). The new code
+shows such a job as applied when a worker meets it; old code would submit it
+again. Mark those jobs applied by hand first.
+
+## Rows that assumed success
+
+Older rows (and drivers that return success without seeing an acceptance) can
+be recorded as SUBMITTED although nothing went out. Such a row blocks the job
+from being claimed, so the Applications page offers **Reopen** on submitted
+rows. It asks for confirmation that the platform was checked, is a
+compare-and-set on the row revision, keeps the earlier note in the history and
+puts the job back to approved. Drivers other than LinkedIn do not report a
+confirmation state; treating every missing signal as unconfirmed would change
+the recorded outcome of every other platform, so a missing signal still counts
+as confirmed and those drivers should adopt `last_apply_confirmed` over time.
+
+A job whose application still carries the "not confirmed" warning cannot be
+claimed again (even after Undo of a Skip) until Retry has been used with the
+platform check.

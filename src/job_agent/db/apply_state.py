@@ -38,6 +38,9 @@ from job_agent.db.models import (
     JobStatus,
 )
 
+UNCONFIRMED_NOTE = (
+    "Submitted but not confirmed by the platform; check it before using Retry"
+)
 LEASE = timedelta(minutes=30)
 # Held from the last pre-submit check: once the click may have happened the
 # outcome is unknown until recorded, so the job stays unclaimable much longer.
@@ -175,6 +178,18 @@ def has_submitted_application():
     )
 
 
+def has_standing_warning():
+    """SQL: an application whose "submitted but unconfirmed" warning is unchecked."""
+    return (
+        select(Application.id)
+        .where(
+            Application.job_id == Job.id,
+            Application.error_message.startswith(UNCONFIRMED_NOTE),
+        )
+        .exists()
+    )
+
+
 # -- operations ----------------------------------------------------------------
 
 
@@ -208,6 +223,7 @@ def claim(
         Job.status.in_(statuses),
         ~live_attempt(now),
         ~has_submitted_application(),  # never a second submit of a confirmed one
+        ~has_standing_warning(),  # unchecked uncertainty: Retry (checked) first
     )
     if expected_owner:
         stmt = stmt.where(Job.profile_name == expected_owner)
@@ -365,9 +381,6 @@ def finish(
     return True
 
 
-UNCONFIRMED_NOTE = (
-    "Submitted but not confirmed by the platform; check it before using Retry"
-)
 LATE_NOTE = "Submitted before a reviewer decision (Skip/Undo) took effect"
 
 
@@ -457,15 +470,28 @@ def record_unconfirmed_note(
             )
         )
         session.commit()
-    elif app.status not in (ApplicationStatus.SUBMITTED, ApplicationStatus.CONFIRMED):
-        # Keep the row's status and documents; put the warning first so Retry's
-        # prefix check still asks for confirmation.
-        if not (app.error_message or "").startswith(UNCONFIRMED_NOTE):
-            app.error_message = (
-                f"{UNCONFIRMED_NOTE}; {app.error_message}"
-                if app.error_message
-                else UNCONFIRMED_NOTE
-            )[:500]
+    else:
+        # One conditional UPDATE (not a read-modify-write): a late submission
+        # committed meanwhile is never touched. Status and documents stay; the
+        # warning goes first so Retry's prefix check still asks for a check.
+        current = Application.error_message
+        session.execute(
+            update(Application)
+            .where(
+                Application.job_id == attempt.job_id,
+                Application.status.not_in(
+                    (ApplicationStatus.SUBMITTED, ApplicationStatus.CONFIRMED)
+                ),
+                ~current.startswith(UNCONFIRMED_NOTE),
+            )
+            .values(
+                error_message=case(
+                    (current == "", UNCONFIRMED_NOTE),
+                    else_=UNCONFIRMED_NOTE + "; " + current,
+                )
+            )
+            .execution_options(synchronize_session=False)
+        )
         session.commit()
 
 
