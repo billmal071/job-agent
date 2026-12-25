@@ -191,3 +191,19 @@ as confirmed and those drivers should adopt `last_apply_confirmed` over time.
 A job whose application still carries the "not confirmed" warning cannot be
 claimed again (even after Undo of a Skip) until Retry has been used with the
 platform check.
+
+## Other profiles' rows during discovery
+
+A run only decides (queues, skips or auto-approves) jobs that are unowned or
+its own. Stored jobs owned by another profile are left alone in both retry
+sources (the search results and the stored unscored jobs), the same rule
+`reapply_filters` follows, because a skip is not undone by later runs. Unowned
+rows stay eligible; the first profile to claim one, with a conditional update,
+keeps it, and a run that loses that claim skips the job.
+
+## Holds are rechecked at the last moment
+
+`claim` refuses a job with a recorded submission or an unchecked warning, and
+`heartbeat` (the check just before the click) checks the same two holds again,
+so one recorded after the claim, for example by a superseded attempt, stops the
+submit. The attempt is then released.

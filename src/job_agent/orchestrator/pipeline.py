@@ -271,6 +271,12 @@ def _login_driver(
     return True
 
 
+def _owned_by_other(job, profile_id: str) -> bool:
+    """A stored row owned by a different profile (blank rows stay eligible)."""
+    owner = (getattr(job, "profile_name", "") or "").strip()
+    return bool(profile_id and owner and owner != profile_id)
+
+
 def _discover_postings(
     driver: PlatformDriver,
     search: dict,
@@ -280,6 +286,7 @@ def _discover_postings(
     discovery: DiscoveryConfig | None = None,
     seen_keys: set[str] | None = None,
     counters: dict | None = None,
+    profile_id: str = "",
 ) -> list[tuple[JobPosting, bool]]:
     """Discover job postings for all keywords/locations. Returns list of (posting, needs_detail).
 
@@ -347,6 +354,8 @@ def _discover_postings(
                         continue
                     if _in_retry_cooldown(existing):
                         continue
+                    if _owned_by_other(existing, profile_id):
+                        continue
                     # Matching uses the posting, so restore the stored text.
                     if not posting.description and existing.description:
                         posting.description = existing.description
@@ -392,6 +401,8 @@ def _discover_postings(
             if db_added >= db_retry_limit:
                 break
             if (j.external_id, j.platform) in seen_ids or _in_retry_cooldown(j):
+                continue
+            if _owned_by_other(j, profile_id):
                 continue
             if not (j.description or j.url):
                 continue
@@ -993,6 +1004,7 @@ def run_pipeline(
                     discovery=settings.discovery,
                     seen_keys=seen_keys,
                     counters=dup_counters,
+                    profile_id=profile_id,
                 )
                 stats["duplicates"] = dup_counters.get("duplicates", 0)
                 total_found = len(postings_with_flags)
@@ -1061,9 +1073,15 @@ def run_pipeline(
                             job.dedupe_key = _job_extras(posting)["dedupe_key"]
                         # Only a real run (which reviews the job) takes
                         # ownership, never Search Only or a dry run.
-                        _claim_blank_owner(
+                        owner = (job.profile_name or "").strip()
+                        if owner and owner != profile_id:
+                            # Another profile's row: left alone (never decided or
+                            # skipped by this run), like reapply_filters does.
+                            continue
+                        if not _claim_blank_owner(
                             job, profile_id, read_only=read_only, session=session
-                        )
+                        ):
+                            continue  # another profile claimed it first
                     stats["discovered"] += 1
                     bind_contextvars(job_id=job.id)
 
@@ -1380,7 +1398,7 @@ def run_pipeline(
 
 def _claim_blank_owner(
     job, profile_id: str, *, read_only: bool = False, session=None
-) -> None:
+) -> bool:
     """A retried job found unowned (e.g. from standalone search) joins this run.
 
     Never on a read-only run (Search Only, dry run): a standalone search must
@@ -1393,7 +1411,7 @@ def _claim_blank_owner(
     ):
         if session is None:
             job.profile_name = profile_id
-            return
+            return True
         # Conditional on the owner still being blank in the database: a profile
         # that got there first keeps the job.
         claimed = session.execute(
@@ -1409,6 +1427,8 @@ def _claim_blank_owner(
             job.profile_name = profile_id  # keep the loaded object in step
         else:
             session.refresh(job)  # lost the race: show the real owner
+            return False
+    return True
 
 
 def apply_approved(settings: Settings, profile_path: str = "") -> dict[str, int]:

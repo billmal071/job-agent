@@ -202,6 +202,8 @@ def apply_to_job(
         if not apply_state.heartbeat(session, attempt, lease=apply_state.SUBMIT_LEASE):
             log.info("apply_attempt_superseded", job_id=attempt.job_id)
             resolved = True
+            # If a hold (not a reviewer) stopped it, free the attempt too.
+            apply_state.release(session, attempt)
             return SUPERSEDED
 
         submission_started = True

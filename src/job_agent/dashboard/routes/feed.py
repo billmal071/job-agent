@@ -122,6 +122,7 @@ def approved_apply_count(session, profile_id: str = "") -> int:
         # reconcile it to applied), so it is not work on offer
         ~apply_state.has_submitted_application(),
         ~apply_state.live_attempt(),  # a worker mid-submit has it already
+        ~apply_state.has_standing_warning(),  # needs a platform check first
     ]
     if profile_id:
         conds.append(apply_state.claimable_by(profile_id))
@@ -722,12 +723,17 @@ def _record_manual_application(session, job: Job) -> None:
     """Create the Application row a real apply would, so the job shows up on
     the Applications page. Idempotent: an existing record is left untouched."""
     app_repo = ApplicationRepository(session)
-    if app_repo.get_by_job_id(job.id) is None:
+    existing = app_repo.get_by_job_id(job.id)
+    if existing is None:
         app_repo.create(
             job_id=job.id,
             status=ApplicationStatus.SUBMITTED,
             applied_at=datetime.now(timezone.utc),
         )
+    elif existing.status == ApplicationStatus.PENDING:
+        # A reopened row (waiting for a retry) that was then applied by hand.
+        existing.status = ApplicationStatus.SUBMITTED
+        existing.applied_at = datetime.now(timezone.utc)
 
 
 def _is_manual_application(app) -> bool:

@@ -260,7 +260,14 @@ def heartbeat(
     now = now or _now()
     res = session.execute(
         update(Job)
-        .where(Job.id == attempt.job_id, Job.apply_attempt_id == attempt.attempt_id)
+        .where(
+            Job.id == attempt.job_id,
+            Job.apply_attempt_id == attempt.attempt_id,
+            # The holds are rechecked at the last moment before the submit: a
+            # confirmation or warning recorded since the claim stops it.
+            ~has_submitted_application(),
+            ~has_standing_warning(),
+        )
         .values(apply_attempt_expires_at=now + lease, updated_at=Job.updated_at)
         .execution_options(synchronize_session=False)
     )

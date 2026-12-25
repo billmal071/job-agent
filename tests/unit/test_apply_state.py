@@ -2329,3 +2329,136 @@ def test_blank_owner_claim_assigns_when_still_unowned(db):
     s.commit()
     s.expire_all()
     assert s.query(Job).one().profile_name == "bob"
+
+
+def test_heartbeat_rechecks_the_submission_holds(db):
+    s, settings, _ = db
+    j1, j2 = _approved(s, "alice", 2)
+    a1, a2 = _claim(s, j1, "alice"), _claim(s, j2, "alice")
+    # a confirmation / warning recorded after the claim, before the click
+    s.add(Application(job_id=j1.id, status=ApplicationStatus.SUBMITTED))
+    s.add(
+        Application(
+            job_id=j2.id,
+            status=ApplicationStatus.FAILED,
+            error_message=apply_state.UNCONFIRMED_NOTE,
+        )
+    )
+    s.commit()
+    assert apply_state.heartbeat(s, a1) is False
+    assert apply_state.heartbeat(s, a2) is False
+
+
+def test_a_hold_found_at_the_heartbeat_aborts_the_submit_and_frees_the_attempt(
+    db, monkeypatch
+):
+    def record_submission(posting):
+        other = get_session(settings)
+        try:
+            other.add(
+                Application(
+                    job_id=other.query(Job).one().id,
+                    status=ApplicationStatus.SUBMITTED,
+                )
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_open=record_submission)
+    _approved(s, "alice")
+    pipeline.apply_approved(settings, path)
+    assert calls == []  # the click never happened
+    assert _row(settings, s.query(Job).one().id)["attempt"] is None
+
+
+def test_losing_the_blank_owner_claim_skips_the_job(db):
+    s, settings, _ = db
+    s.add(_job(1, "", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()
+    other = get_session(settings)
+    other.query(Job).update({Job.profile_name: "alice"})
+    other.commit()
+    other.close()
+    assert pipeline._claim_blank_owner(job, "bob", session=s) is False
+    s.rollback()
+    assert pipeline._claim_blank_owner(_job(2, "", JobStatus.DISCOVERED), "bob") is True
+
+
+def test_count_excludes_jobs_with_an_unchecked_warning(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes.feed import approved_apply_count
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add_all([_job(1, "alice", A), _job(2, "alice", A)])
+    s.commit()
+    j2 = s.query(Job).filter_by(external_id="j2").one()
+    s.add(
+        Application(
+            job_id=j2.id,
+            status=ApplicationStatus.FAILED,
+            error_message=apply_state.UNCONFIRMED_NOTE,
+        )
+    )
+    s.commit()
+    assert approved_apply_count(s, "alice") == 1
+    s.close()
+    reset_engine()
+
+
+def test_mark_applied_after_a_reopen_records_the_submission(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes.feed import _record_manual_application
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPROVED))
+    s.commit()
+    job = s.query(Job).one()
+    s.add(
+        Application(
+            job_id=job.id,
+            status=ApplicationStatus.PENDING,
+            error_message="Reopened after checking the platform; earlier: x",
+        )
+    )
+    s.commit()
+    _record_manual_application(s, job)
+    s.commit()
+    s.expire_all()
+    row = s.query(Application).one()
+    assert row.status == ApplicationStatus.SUBMITTED and row.applied_at is not None
+    s.close()
+    reset_engine()
+
+
+def test_retry_sources_leave_other_profiles_rows_alone(db):
+    from types import SimpleNamespace
+
+    from job_agent.db.models import Platform
+
+    s, _, _ = db
+    s.add_all(
+        [
+            _job(1, "bob", JobStatus.DISCOVERED),  # someone else's
+            _job(2, "", JobStatus.DISCOVERED),  # unowned: stays eligible
+            _job(3, "alice", JobStatus.DISCOVERED),  # ours
+        ]
+    )
+    s.commit()
+    for j in s.query(Job):
+        j.url = f"https://x/{j.external_id}"
+    s.commit()
+    driver = SimpleNamespace(platform=Platform.LINKEDIN, search_jobs=lambda *a, **k: [])
+    got = pipeline._discover_postings(
+        driver,
+        {"keywords": [], "locations": [""]},
+        JobRepository(s),
+        platform=Platform.LINKEDIN,
+        db_retry_limit=10,
+        profile_id="alice",
+    )
+    ids = sorted(p.external_id for p, _ in got)
+    assert ids == ["j2", "j3"]
+    assert pipeline._owned_by_other(SimpleNamespace(profile_name="bob"), "alice")
+    assert not pipeline._owned_by_other(SimpleNamespace(profile_name=""), "alice")
