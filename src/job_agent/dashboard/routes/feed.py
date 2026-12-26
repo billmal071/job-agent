@@ -661,6 +661,7 @@ def apply(job_id: int):
     try:
         job = JobRepository(session).get_by_id(job_id)
         is_api = job is not None and is_api_platform(job.platform.value)
+        existing_owner = (job.profile_name or "") if job is not None else ""
     finally:
         session.close()
     if is_api:
@@ -680,6 +681,15 @@ def apply(job_id: int):
         active_id = selected_profile_id(
             current_app.config["SETTINGS"], requested, strict=True
         )
+        if existing_owner.strip() and active_id and existing_owner != active_id:
+            # Refused before anything is committed: approving it under another
+            # profile would be run (or skipped) by that profile instead.
+            return _toast(
+                make_response("", 409),
+                f"Owned by {existing_owner}: switch to that profile to approve it.",
+                "warning",
+                False,
+            )
     except ProfileUnavailable:
         # Never fall back to another profile and persist ownership under it.
         return _toast(

@@ -2176,7 +2176,9 @@ def test_dashboard_apply_approved_refuses_an_unavailable_profile(tmp_path, monke
     reset_engine()
 
 
-def test_approval_names_the_existing_owner_when_it_differs(tmp_path, monkeypatch):
+def test_approval_under_another_profile_is_refused_before_committing(
+    tmp_path, monkeypatch
+):
     import json
 
     app, settings, _ = _dash_env(
@@ -2189,8 +2191,38 @@ def test_approval_names_the_existing_owner_when_it_differs(tmp_path, monkeypatch
     s.close()
     with app.test_client() as c:
         r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
-    msg = json.loads(r.headers["HX-Trigger"])["toast"]["message"]
-    assert "owned by alice" in msg
+        assert r.status_code == 409
+        msg = json.loads(r.headers["HX-Trigger"])["toast"]["message"]
+        assert "alice" in msg and "switch" in msg
+        # the owner's own selection still approves it
+        assert (
+            c.post(f"/feed/{jid}/apply", data={"profile": "alice.yaml"}).status_code
+            == 200
+        )
+    s = get_session(settings)
+    assert s.get(Job, jid).status == JobStatus.APPROVED
+    s.close()
+    reset_engine()
+
+
+def test_409_left_the_job_untouched(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with app.test_client() as c:
+        assert (
+            c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"}).status_code
+            == 409
+        )
+    s = get_session(settings)
+    row = s.get(Job, jid)
+    assert row.status == JobStatus.QUEUED and row.profile_name == "alice"
+    s.close()
     reset_engine()
 
 
@@ -2713,3 +2745,60 @@ def test_flat_preview_fallback_never_leaves_the_data_dir(tmp_path):
     (data / "resumes" / "Co_1.pdf").symlink_to(outside / "x.pdf")
     link_job = SimpleNamespace(company="Co", external_id="1", application=None)
     assert find_resume_pdf(settings, link_job) is None
+
+
+def test_run_pipeline_and_search_only_refuse_an_unavailable_profile(
+    tmp_path, monkeypatch
+):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    with app.test_client() as c:
+        for url in ("/actions/run-pipeline", "/actions/discover-only"):
+            r = c.post(url, data={"profile": "ghost.yaml"})
+            assert r.status_code == 400 and b"not available" in r.data
+    reset_engine()
+
+
+def test_blank_profile_still_means_the_default_for_run_pipeline(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    with (
+        app.test_client() as c,
+        patch("job_agent.dashboard.routes.actions.task_runner") as runner,
+        patch("job_agent.orchestrator.engine.OrchestratorEngine"),
+    ):
+        runner.run.return_value = "tid"
+        c.post("/actions/run-pipeline", data={"profile": ""})
+        assert runner.run.call_args.args[2].endswith("alice.yaml")
+    reset_engine()
+
+
+def test_retry_cannot_reverse_a_skip(tmp_path, monkeypatch):
+    app, settings, app_id = _failed_app(tmp_path, monkeypatch, "old failure")
+    s = get_session(settings)
+    s.query(Job).update({Job.status: JobStatus.SKIPPED})
+    s.commit()
+    s.close()
+    with app.test_client() as c:
+        r = _post_retry(c, settings, app_id)
+        assert r.status_code == 409 and b"skipped" in r.data and b"undo" in r.data
+    s = get_session(settings)
+    assert s.query(Job).one().status == JobStatus.SKIPPED
+    assert s.query(Application).one().status == ApplicationStatus.FAILED  # rolled back
+    s.close()
+    reset_engine()
+
+
+def test_checked_reopen_is_allowed_for_a_queued_job(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.QUEUED))  # where Undo put it back
+    s.commit()
+    s.add(Application(job_id=s.query(Job).one().id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        r = _post_retry(c, settings, app_id, reopen="1", checked="1")
+        assert r.status_code == 200
+    reset_engine()

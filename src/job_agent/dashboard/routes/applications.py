@@ -266,10 +266,14 @@ def retry(app_id: int):
                             JobStatus.APPLIED,
                             JobStatus.APPROVED,
                             JobStatus.AUTO_APPROVED,
+                            JobStatus.QUEUED,  # where Undo puts a job back
                         )
                     )
                     if reopen
-                    else Job.status != JobStatus.APPLIED
+                    # Retry never reverses a Skip or Reject either
+                    else Job.status.not_in(
+                        (JobStatus.APPLIED, JobStatus.SKIPPED, JobStatus.REJECTED)
+                    )
                 ),
                 ~apply_state.live_attempt(),
             )
@@ -277,6 +281,17 @@ def retry(app_id: int):
         )
         if not moved.rowcount:
             session.rollback()
+            current = job_repo.get_by_id(application.job_id)
+            if current is not None and current.status in (
+                JobStatus.SKIPPED,
+                JobStatus.REJECTED,
+            ):
+                return (
+                    '<div class="alert alert-warning">'
+                    f"The job was {current.status.value}; undo that first. "
+                    "Nothing was reset.</div>",
+                    409,
+                )
             return (
                 '<div class="alert alert-warning">'
                 "This job was applied, skipped or is being processed since the page "

@@ -82,6 +82,26 @@ def default_profile_name(settings=None) -> str:
     return profiles[0]
 
 
+def _strict_profile_path(requested: str | None, settings) -> tuple[str, tuple | None]:
+    """Profile path for a request, resolved once and exactly.
+
+    An explicitly named profile that is missing is refused (never replaced by
+    the default); only a blank request means "the default". Returns
+    ``(path, None)`` or ``("", error_response)``.
+    """
+    requested = (requested or "").strip()
+    if requested:
+        if requested not in _get_profiles():
+            return "", (
+                '<div id="action-status"><div class="alert alert-danger">'
+                f"Profile {escape(requested)} is not available; reload the page."
+                "</div></div>",
+                400,
+            )
+        return str(profiles_dir() / requested), None
+    return _resolve_profile_path(None, settings), None
+
+
 def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str:
     """Resolve a profile name to its file path (default: last used, else first)."""
     profiles = _get_profiles()
@@ -95,20 +115,9 @@ def _resolve_profile_path(profile_name: str | None = None, settings=None) -> str
 def apply_approved():
     """Start apply-approved in a background thread."""
     settings = current_app.config["SETTINGS"]
-    requested = (request.form.get("profile") or "").strip()
-    if requested:
-        # Resolved once, exactly: never another profile because the chosen one
-        # vanished.
-        if requested not in _get_profiles():
-            return (
-                '<div id="action-status"><div class="alert alert-danger">'
-                f"Profile {escape(requested)} is not available; reload the page."
-                "</div></div>",
-                400,
-            )
-        profile_path = str(profiles_dir() / requested)
-    else:
-        profile_path = _resolve_profile_path(None, settings)
+    profile_path, refused = _strict_profile_path(request.form.get("profile"), settings)
+    if refused:
+        return refused
 
     if not profile_path:
         return _no_profile_response()
@@ -143,9 +152,10 @@ def apply_approved():
 def run_pipeline():
     """Start the full pipeline in a background thread."""
     settings = current_app.config["SETTINGS"]
-    profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name, settings)
+    profile_path, refused = _strict_profile_path(request.form.get("profile"), settings)
+    if refused:
+        return refused
 
     if not profile_path:
         return _no_profile_response()
@@ -169,9 +179,10 @@ def run_pipeline():
 def discover_only():
     """Start discovery-only (no applications) in a background thread."""
     settings = current_app.config["SETTINGS"]
-    profile_name = request.form.get("profile")
     platform = request.form.get("platform") or None
-    profile_path = _resolve_profile_path(profile_name, settings)
+    profile_path, refused = _strict_profile_path(request.form.get("profile"), settings)
+    if refused:
+        return refused
 
     if not profile_path:
         return _no_profile_response()
