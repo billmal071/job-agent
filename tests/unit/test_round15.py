@@ -409,7 +409,7 @@ def _add_app(settings, job_id, status=ApplicationStatus.FAILED, error=""):
 
 def test_retry_of_deleted_job_says_so_and_offers_no_button(client, settings):
     aid, rev = _add_app(settings, 4242)  # no such job
-    html = client.get("/applications/").data.decode()
+    html = client.get("/applications/?status=job-deleted").data.decode()
     assert "(job deleted)" in html
     assert f"/applications/retry/{aid}" not in html
     resp = client.post(f"/applications/retry/{aid}", data={"rev": rev})
@@ -550,3 +550,124 @@ def test_apply_confirmation_says_dry_run(client, settings):
 def test_blank_telegram_api_base_falls_back_to_default():
     s = Settings(_env_file=None, telegram_api_base="   ")
     assert s.telegram_api_url == "https://api.telegram.org"
+
+
+# ---- Profile skills: list or required/preferred mapping ---------------------
+
+
+@pytest.mark.parametrize(
+    "skills,expected",
+    [
+        (None, ([], [])),
+        (["Python", "SQL"], (["Python", "SQL"], [])),
+        ("Python", (["Python"], [])),
+        ({"required": ["Go"], "preferred": ["Rust"]}, (["Go"], ["Rust"])),
+        ({"required": ["Go"]}, (["Go"], [])),
+        ({"preferred": None}, ([], [])),
+        ([" Python ", "", 3], (["Python", "3"], [])),
+    ],
+)
+def test_profile_skills_accepts_both_shapes(skills, expected):
+    from job_agent.config import profile_skills
+
+    profile = {} if skills is None else {"skills": skills}
+    assert profile_skills(profile) == expected
+
+
+@pytest.mark.parametrize(
+    "skills,needle",
+    [
+        (5, "not int"),
+        ({"must": ["x"]}, "unknown key(s) must"),
+        ({"required": {"a": 1}}, "'skills.required' must be a list"),
+        ([{"name": "Python"}], "found dict"),
+    ],
+)
+def test_profile_skills_rejects_other_shapes_clearly(skills, needle):
+    from job_agent.config import ProfileError, profile_skills
+
+    with pytest.raises(ProfileError) as e:
+        profile_skills({"skills": skills})
+    assert needle in str(e.value)
+
+
+def test_load_profile_names_the_file_on_a_bad_shape(tmp_path):
+    from job_agent.config import ProfileError, load_profile
+
+    p = tmp_path / "bad.yaml"
+    p.write_text("skills: 7\n")
+    with pytest.raises(ProfileError, match=r"^bad.yaml: Profile 'skills'"):
+        load_profile(p)
+    p.write_text("- just\n- a list\n")
+    with pytest.raises(ProfileError, match="must be a YAML mapping"):
+        load_profile(p)
+    p.write_text("name: X\nskills: [Python, SQL]\n")
+    assert load_profile(p)["skills"] == ["Python", "SQL"]
+
+
+def test_every_skills_reader_accepts_a_plain_list():
+    from job_agent.ai.job_matcher import JobMatcher
+    from job_agent.orchestrator.pipeline_steps import build_candidate_summary
+    from job_agent.platforms.base import JobPosting
+
+    profile = {"name": "Dev", "skills": ["Python", "SQL"]}
+    assert "Required Skills: Python, SQL" in build_candidate_summary(profile)
+
+    matcher = JobMatcher.__new__(JobMatcher)
+    job = JobPosting(
+        external_id="j",
+        platform=Platform.DICE,
+        title="T",
+        company="C",
+        description="We use Python",
+    )
+    prompt = matcher._build_prompt(job, profile)
+    assert "Python" in prompt and "SQL" in prompt
+
+
+def test_applicator_summary_accepts_a_plain_list():
+    import inspect
+
+    from job_agent.platforms import base_applicator
+
+    src = inspect.getsource(base_applicator)
+    assert "profile_skills(profile)" in src
+    assert 'skills.get("required")' not in src
+
+
+def test_apply_approved_with_list_skills_profile_does_not_crash(settings, tmp_path):
+    from job_agent.orchestrator import pipeline
+
+    p = tmp_path / "me.yaml"
+    p.write_text("name: Me\nskills: [Python]\n")
+    with patch.object(pipeline, "AIClient"):
+        stats = pipeline.apply_approved(settings, str(p))
+    assert stats["applied"] == 0 and stats["failed"] == 0
+
+
+# ---- Applications: deleted-job rows get their own tab -----------------------
+
+
+def test_status_tabs_count_only_rows_they_list(client, settings):
+    jid = _add_job(settings)
+    _add_app(settings, jid)  # failed, job exists
+    for orphan in (9001, 9002):
+        _add_app(settings, orphan)  # failed, job deleted
+    html = client.get("/applications/").data.decode()
+    assert "All (1)" in html and "Failed (1)" in html
+    assert "Job deleted (2)" in html
+    assert html.count("(job deleted)") == 0
+    assert "2 more belong to deleted jobs" in html
+
+    failed = client.get("/applications/?status=failed").data.decode()
+    assert failed.count('id="app-row-') == 1
+
+    deleted = client.get("/applications/?status=job-deleted").data.decode()
+    assert deleted.count("(job deleted)") == 2
+    assert "whose job was deleted" in deleted
+    assert "/applications/retry/" not in deleted
+
+
+def test_no_deleted_tab_without_orphans(client, settings):
+    _add_app(settings, _add_job(settings))
+    assert "Job deleted" not in client.get("/applications/").data.decode()

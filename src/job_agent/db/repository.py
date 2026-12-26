@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session
 
 from job_agent.db import apply_state
@@ -344,15 +344,25 @@ class ApplicationRepository:
             self.session.flush()
         return app
 
+    @staticmethod
+    def _job_filter(stmt, job_deleted: bool | None):
+        """None: every row; False: rows whose job exists; True: orphans."""
+        if job_deleted is None:
+            return stmt
+        has_job = exists(select(Job.id).where(Job.id == Application.job_id))
+        return stmt.where(~has_job if job_deleted else has_job)
+
     def list_all(
         self,
         status: ApplicationStatus | None = None,
         limit: int = 100,
         offset: int = 0,
+        job_deleted: bool | None = None,
     ) -> list[Application]:
         stmt = select(Application)
         if status:
             stmt = stmt.where(Application.status == status)
+        stmt = self._job_filter(stmt, job_deleted)
         stmt = (
             stmt.order_by(Application.created_at.desc(), Application.id.desc())
             .limit(limit)
@@ -360,11 +370,11 @@ class ApplicationRepository:
         )
         return list(self.session.scalars(stmt).all())
 
-    def count_by_status(self) -> dict[str, int]:
-        """Real totals per status (no row cap)."""
-        stmt = select(Application.status, func.count(Application.id)).group_by(
-            Application.status
-        )
+    def count_by_status(self, job_deleted: bool | None = None) -> dict[str, int]:
+        """Real totals per status (no row cap); ``job_deleted`` as in list_all."""
+        stmt = self._job_filter(
+            select(Application.status, func.count(Application.id)), job_deleted
+        ).group_by(Application.status)
         return {st.value: n for st, n in self.session.execute(stmt)}
 
     def list_needing_followup(self, days: int = 7) -> list[Application]:

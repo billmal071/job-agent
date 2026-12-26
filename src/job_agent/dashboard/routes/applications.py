@@ -27,6 +27,9 @@ bp = Blueprint("applications", __name__)
 PER_PAGE = 50
 
 
+DELETED_VIEW = "job-deleted"
+
+
 @bp.route("/")
 def index():
     """List all submitted applications with status."""
@@ -36,19 +39,29 @@ def index():
 
         status_filter = request.args.get("status")
         status = None
-        if status_filter:
+        # Rows whose job was deleted cannot be opened or retried: they get
+        # their own tab, so every other tab's count matches the rows it lists.
+        deleted_view = status_filter == DELETED_VIEW
+        if status_filter and not deleted_view:
             try:
                 status = ApplicationStatus(status_filter)
             except ValueError:
                 pass
 
-        status_counts = app_repo.count_by_status()
+        status_counts = app_repo.count_by_status(job_deleted=False)
+        deleted_count = sum(app_repo.count_by_status(job_deleted=True).values())
         total_all = sum(status_counts.values())
-        total = status_counts.get(status.value, 0) if status else total_all
+        if deleted_view:
+            total = deleted_count
+        else:
+            total = status_counts.get(status.value, 0) if status else total_all
         total_pages = max(1, math.ceil(total / PER_PAGE))
         page = min(max(1, request.args.get("page", 1, type=int) or 1), total_pages)
         applications = app_repo.list_all(
-            status=status, limit=PER_PAGE, offset=(page - 1) * PER_PAGE
+            status=status,
+            limit=PER_PAGE,
+            offset=(page - 1) * PER_PAGE,
+            job_deleted=deleted_view,
         )
 
         return render_template(
@@ -57,6 +70,9 @@ def index():
             statuses=ApplicationStatus,
             current_status=status.value if status else "",
             status_counts=status_counts,
+            deleted_count=deleted_count,
+            deleted_view=deleted_view,
+            deleted_value=DELETED_VIEW,
             total=total,
             total_all=total_all,
             page=page,

@@ -11,7 +11,7 @@ from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
 from job_agent.ai.job_matcher import JobMatcher, MatchScore
 from job_agent.ai.resume_tailor import ResumeTailor
-from job_agent.config import Settings
+from job_agent.config import Settings, profile_skills
 from job_agent.db import apply_state
 from job_agent.db.models import (
     Job,
@@ -502,10 +502,10 @@ def build_candidate_summary(profile: dict) -> str:
     search = profile.get("search", {})
     if exp := search.get("experience_level"):
         parts.append(f"Experience Level: {exp}")
-    skills = profile.get("skills", {})
-    if req := skills.get("required"):
+    req, pref = profile_skills(profile)
+    if req:
         parts.append(f"Required Skills: {', '.join(req)}")
-    if pref := skills.get("preferred"):
+    if pref:
         parts.append(f"Preferred Skills: {', '.join(pref)}")
     return "\n".join(parts)
 

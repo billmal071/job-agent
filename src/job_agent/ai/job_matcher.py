@@ -10,7 +10,7 @@ from typing import Any
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.prompts import JOB_MATCH_TEMPLATE
-from job_agent.config import DiscoveryConfig
+from job_agent.config import DiscoveryConfig, profile_skills
 from job_agent.platforms.base import JobPosting
 from job_agent.utils.logging import get_logger, scrub_secrets
 
@@ -194,10 +194,8 @@ class JobMatcher:
                     prefiltered=True,
                 )
         elif cfg.skill_prefilter:
-            skills_config = profile.get("skills", {})
-            all_skills = (skills_config.get("required") or []) + (
-                skills_config.get("preferred") or []
-            )
+            required, preferred = profile_skills(profile)
+            all_skills = required + preferred
             tags = " ".join(str(t) for t in (job.extra or {}).get("tags", []))
             text = f"{job.title}\n{description}\n{tags}"
             if all_skills and not self._has_skill_overlap(text, all_skills):
@@ -224,7 +222,7 @@ class JobMatcher:
     def _build_prompt(self, job: JobPosting, profile: dict[str, Any]) -> str:
         exclusions = profile.get("exclusions", {})
         # Build prompt
-        skills = profile.get("skills", {})
+        required, preferred = profile_skills(profile)
         search = profile.get("search", {})
 
         return JOB_MATCH_TEMPLATE.render(
@@ -233,8 +231,8 @@ class JobMatcher:
             location=job.location,
             description=job.description[:6000],  # Truncate very long descriptions
             profile_name=profile.get("name", ""),
-            required_skills=skills.get("required", []),
-            preferred_skills=skills.get("preferred", []),
+            required_skills=required,
+            preferred_skills=preferred,
             experience_level=search.get("experience_level", ""),
             remote_preference=search.get("remote_preference", ""),
             salary_minimum=search.get("salary_minimum", "Not specified"),

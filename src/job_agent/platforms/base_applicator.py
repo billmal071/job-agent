@@ -13,7 +13,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from job_agent.utils.logging import safe_url
 from job_agent.browser.humanizer import human_delay
-from job_agent.config import Settings
+from job_agent.config import Settings, profile_skills
 from job_agent.platforms.base import JobPosting, safe_goto
 from job_agent.utils.logging import get_logger
 from job_agent.utils.rate_limiter import RateLimiter
@@ -308,10 +308,10 @@ class BaseApplicator(ABC):
             parts.append(f"Locations: {', '.join(locs)}")
         if remote := search.get("remote_preference"):
             parts.append(f"Remote Preference: {remote}")
-        skills = profile.get("skills") or {}
-        if req := skills.get("required"):
+        req, pref = profile_skills(profile)
+        if req:
             parts.append(f"Required Skills: {', '.join(req)}")
-        if pref := skills.get("preferred"):
+        if pref:
             parts.append(f"Preferred Skills: {', '.join(pref)}")
         if salary := search.get("salary_minimum"):
             parts.append(f"Minimum Salary: ${salary:,}")

@@ -407,7 +407,78 @@ def profile_id_from_path(profile_path: str | Path) -> str:
     return Path(profile_path).stem
 
 
+class ProfileError(ValueError):
+    """A profile YAML has a value of the wrong shape."""
+
+
+_SKILL_KEYS = ("required", "preferred")
+
+
+def _skill_list(value: Any, where: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        out = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+                raise ProfileError(
+                    f"Profile {where} must list skill names; found "
+                    f"{type(item).__name__} {item!r}"
+                )
+            text = str(item).strip()
+            if text:
+                out.append(text)
+        return out
+    raise ProfileError(
+        f"Profile {where} must be a list of skill names, not {type(value).__name__}"
+    )
+
+
+def profile_skills(profile: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """``(required, preferred)`` skills from a profile.
+
+    Accepts ``skills: [a, b]`` (all required) or ``skills: {required: [...],
+    preferred: [...]}``; anything else raises ProfileError naming the problem.
+    """
+    skills = (profile or {}).get("skills")
+    if skills is None:
+        return [], []
+    if isinstance(skills, (list, tuple, str)):
+        return _skill_list(skills, "'skills'"), []
+    if isinstance(skills, dict):
+        unknown = sorted(str(k) for k in skills if k not in _SKILL_KEYS)
+        if unknown:
+            raise ProfileError(
+                f"Profile 'skills' has unknown key(s) {', '.join(unknown)}; "
+                "use 'required' and 'preferred', or a plain list of skills"
+            )
+        return (
+            _skill_list(skills.get("required"), "'skills.required'"),
+            _skill_list(skills.get("preferred"), "'skills.preferred'"),
+        )
+    raise ProfileError(
+        "Profile 'skills' must be a list of skills or a mapping with 'required' "
+        f"and 'preferred' lists, not {type(skills).__name__}"
+    )
+
+
 def load_profile(profile_path: str | Path) -> dict[str, Any]:
-    """Load a job search profile from YAML."""
+    """Load a job search profile from YAML.
+
+    Raises ProfileError (naming the file) when its skills have the wrong shape,
+    so a bad profile fails at load with a clear message instead of mid-run.
+    """
     with open(profile_path) as f:
-        return yaml.safe_load(f) or {}
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        raise ProfileError(
+            f"{Path(profile_path).name}: a profile must be a YAML mapping, "
+            f"not {type(data).__name__}"
+        )
+    try:
+        profile_skills(data)
+    except ProfileError as e:
+        raise ProfileError(f"{Path(profile_path).name}: {e}") from None
+    return data

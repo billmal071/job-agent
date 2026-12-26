@@ -5,19 +5,22 @@
 <div class="page-header">
     <div>
         <h2>Applications</h2>
-        <p class="page-sub">{% if current_status %}{{ "{:,}".format(total) }} {{ current_status }} of {{ "{:,}".format(total_all) }} application{{ 's' if total_all != 1 }}{% else %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} on record{% endif %}{% if total_pages > 1 %} &middot; showing {{ first_shown }}&ndash;{{ last_shown }}{% endif %}.</p>
+        <p class="page-sub">{% if deleted_view %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} whose job was deleted (not counted in the other tabs){% elif current_status %}{{ "{:,}".format(total) }} {{ current_status }} of {{ "{:,}".format(total_all) }} application{{ 's' if total_all != 1 }}{% else %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} on record{% endif %}{% if total_pages > 1 %} &middot; showing {{ first_shown }}&ndash;{{ last_shown }}{% endif %}.{% if deleted_count and not deleted_view %} {{ "{:,}".format(deleted_count) }} more belong to deleted jobs.{% endif %}</p>
     </div>
     <a href="/applications/export" class="btn btn-ghost">
         <i class="bi bi-download" aria-hidden="true"></i> Export CSV
     </a>
 </div>
 
-{% if total_all %}
+{% if total_all or deleted_count %}
 <nav class="chips-static app-filters" aria-label="Filter by status">
-    <a class="btn btn-sm {{ 'btn-primary' if not current_status else 'btn-ghost' }}" href="/applications"{% if not current_status %} aria-current="true"{% endif %}>All ({{ "{:,}".format(total_all) }})</a>
+    <a class="btn btn-sm {{ 'btn-primary' if not current_status and not deleted_view else 'btn-ghost' }}" href="/applications"{% if not current_status and not deleted_view %} aria-current="true"{% endif %}>All ({{ "{:,}".format(total_all) }})</a>
     {% for st in statuses if status_counts.get(st.value) %}
     <a class="btn btn-sm {{ 'btn-primary' if current_status == st.value else 'btn-ghost' }}" href="/applications?status={{ st.value }}"{% if current_status == st.value %} aria-current="true"{% endif %}>{{ st.value|capitalize }} ({{ "{:,}".format(status_counts[st.value]) }})</a>
     {% endfor %}
+    {% if deleted_count %}
+    <a class="btn btn-sm {{ 'btn-primary' if deleted_view else 'btn-ghost' }}" href="/applications?status={{ deleted_value }}"{% if deleted_view %} aria-current="true"{% endif %} title="Applications whose job record was deleted">Job deleted ({{ "{:,}".format(deleted_count) }})</a>
+    {% endif %}
 </nav>
 {% endif %}
 
@@ -121,9 +124,9 @@
 </div>
 {% if total_pages > 1 %}
 <nav class="pager" aria-label="Pagination">
-    {% if page > 1 %}<a class="btn btn-ghost btn-sm" rel="prev" href="{{ url_for('applications.index', page=page - 1, status=current_status or None) }}"><i class="bi bi-chevron-left"></i> Previous</a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Previous</span>{% endif %}
+    {% if page > 1 %}<a class="btn btn-ghost btn-sm" rel="prev" href="{{ url_for('applications.index', page=page - 1, status=(deleted_value if deleted_view else current_status or None)) }}"><i class="bi bi-chevron-left"></i> Previous</a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Previous</span>{% endif %}
     <span class="text-sm text-muted mono">Page {{ page }} of {{ "{:,}".format(total_pages) }}</span>
-    {% if page < total_pages %}<a class="btn btn-ghost btn-sm" rel="next" href="{{ url_for('applications.index', page=page + 1, status=current_status or None) }}">Next <i class="bi bi-chevron-right"></i></a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Next</span>{% endif %}
+    {% if page < total_pages %}<a class="btn btn-ghost btn-sm" rel="next" href="{{ url_for('applications.index', page=page + 1, status=(deleted_value if deleted_view else current_status or None)) }}">Next <i class="bi bi-chevron-right"></i></a>{% else %}<span class="btn btn-ghost btn-sm" aria-disabled="true">Next</span>{% endif %}
 </nav>
 {% endif %}
 {% endblock %}
