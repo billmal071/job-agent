@@ -797,7 +797,7 @@ def test_undo_never_releases_a_preexisting_owner(tmp_path, monkeypatch):
     jid = s.query(Job).one().id
     s.close()
     with app.test_client() as c:
-        r = c.post(f"/feed/{jid}/apply")
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
         undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
         assert "clear_owner" not in undo  # the approval assigned nothing
         form = {
