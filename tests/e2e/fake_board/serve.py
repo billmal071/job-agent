@@ -51,7 +51,8 @@ def _seed(settings, board, count: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=5015)
-    parser.add_argument("--board-port", type=int, default=0)
+    # Fixed by default: seeded job URLs keep working after a restart.
+    parser.add_argument("--board-port", type=int, default=5115)
     parser.add_argument("--seed", type=int, default=0, help="queued fake jobs to add")
     args = parser.parse_args(argv)
 
