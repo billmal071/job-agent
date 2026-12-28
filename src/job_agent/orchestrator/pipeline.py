@@ -1420,7 +1420,10 @@ def _claim_blank_owner(
             .where(
                 Job.id == job.id,
                 # the same "blank" as the guard above: whitespace counts as blank
-                or_(func.trim(Job.profile_name) == "", Job.profile_name.is_(None)),
+                or_(
+                    func.trim(Job.profile_name, " \t\n\r") == "",
+                    Job.profile_name.is_(None),
+                ),
             )
             .values(profile_name=profile_id)
             .execution_options(synchronize_session=False)

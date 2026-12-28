@@ -2980,7 +2980,7 @@ def test_migrate_dry_run_previews_a_database_without_the_new_columns(
 
 def test_a_whitespace_owner_counts_as_blank_for_the_claim(db):
     s, _, _ = db
-    s.add(_job(1, "  ", JobStatus.DISCOVERED))
+    s.add(_job(1, " \t\n ", JobStatus.DISCOVERED))
     s.commit()
     job = s.query(Job).one()
     assert pipeline._claim_blank_owner(job, "bob", session=s) is True
