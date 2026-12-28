@@ -17,6 +17,7 @@ from sqlalchemy import update
 
 from job_agent.db import apply_state
 from job_agent.db.models import Application, ApplicationStatus, Job, JobStatus
+from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -224,10 +225,12 @@ def retry(app_id: int):
         # (or one aimed at a newer result) finds the row changed and stops.
         # An unconfirmed note stays in the history.
         verb = "Reopened" if reopen else "Retried"
+        earlier = application.error_message or ""
         history = (
-            f"{verb} after checking the platform; earlier: {application.error_message}"[
-                :500
-            ]
+            (
+                f"{verb} after checking the platform"
+                + (f"; earlier: {earlier}" if earlier else "")
+            )[:500]
             if (unconfirmed or reopen)
             else ""
         )
@@ -253,6 +256,14 @@ def retry(app_id: int):
         # PENDING only labels "waiting to be retried"; it is not a lease.
         # The job goes back to APPROVED, immediately claimable, unless it was
         # applied meanwhile or a worker holds a live attempt on it.
+        # API-source jobs have no automated applicator: they go back to the
+        # manual queue, never to a worker that cannot submit them.
+        pre = job_repo.get_by_id(application.job_id)
+        target_status = (
+            JobStatus.QUEUED
+            if pre is not None and is_api_platform(pre.platform.value)
+            else JobStatus.APPROVED
+        )
         moved = session.execute(
             update(Job)
             .where(
@@ -277,7 +288,7 @@ def retry(app_id: int):
                 ),
                 ~apply_state.live_attempt(),
             )
-            .values(status=JobStatus.APPROVED, **apply_state.attempt_clear_values())
+            .values(status=target_status, **apply_state.attempt_clear_values())
         )
         if not moved.rowcount:
             session.rollback()

@@ -2802,3 +2802,27 @@ def test_checked_reopen_is_allowed_for_a_queued_job(tmp_path, monkeypatch):
         r = _post_retry(c, settings, app_id, reopen="1", checked="1")
         assert r.status_code == 200
     reset_engine()
+
+
+def test_reopened_api_source_job_goes_back_to_the_manual_queue(tmp_path, monkeypatch):
+    from job_agent.db.models import Platform
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLIED, plat=Platform.GREENHOUSE))
+    s.commit()
+    s.add(Application(job_id=s.query(Job).one().id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        assert (
+            _post_retry(c, settings, app_id, reopen="1", checked="1").status_code == 200
+        )
+    s = get_session(settings)
+    assert s.query(Job).one().status == JobStatus.QUEUED  # not APPROVED
+    assert s.query(Application).one().error_message == (
+        "Reopened after checking the platform"  # no "earlier: None"
+    )
+    s.close()
+    reset_engine()
