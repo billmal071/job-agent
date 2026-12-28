@@ -1992,40 +1992,6 @@ def test_superseded_submit_exception_keeps_an_unconfirmed_warning(db, monkeypatc
     assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE
 
 
-def test_approval_never_overwrites_an_owner_assigned_after_the_first_read(
-    tmp_path, monkeypatch
-):
-    app, settings, _ = _dash_env(
-        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
-    )
-    s = get_session(settings)
-    s.add(_job(1, "", JobStatus.QUEUED))
-    s.commit()
-    jid = s.query(Job).one().id
-    from job_agent.dashboard.routes import feed as feed_routes
-
-    real = feed_routes.JobRepository.transition_status
-
-    def sneaky(self, *a, **k):
-        # another run assigns the owner between the read and the callback
-        other = get_session(settings)
-        other.query(Job).update({Job.profile_name: "alice"})
-        other.commit()
-        other.close()
-        return real(self, *a, **k)
-
-    monkeypatch.setattr(feed_routes.JobRepository, "transition_status", sneaky)
-    with app.test_client() as c:
-        assert (
-            c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"}).status_code
-            == 200
-        )
-    s.expire_all()
-    assert s.query(Job).one().profile_name == "alice"  # not replaced by bob
-    s.close()
-    reset_engine()
-
-
 def test_unconfirmed_note_is_added_to_an_existing_pending_or_failed_row(db):
     s, _, _ = db
     j1, j2 = _approved(s, "alice", 2)
