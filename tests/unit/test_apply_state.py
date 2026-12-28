@@ -2987,3 +2987,10 @@ def test_a_whitespace_owner_counts_as_blank_for_the_claim(db):
     s.commit()
     s.expire_all()
     assert s.query(Job).one().profile_name == "bob"
+
+
+def test_all_countries_except_is_global_eligibility_not_a_place():
+    from job_agent.utils.job_text import classify_remote
+
+    assert classify_remote("All countries except US", remote_board=True) == (True, [])
+    assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
