@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 
 from job_agent.config import DiscoveryConfig
-from job_agent.utils.job_text import detect_regions
+from job_agent.utils.job_text import EU_COUNTRIES, detect_regions
 
 
 @dataclass(frozen=True)
@@ -125,7 +125,7 @@ _COUNTRY_REGIONS: dict[str, tuple[str, ...]] = {
 }
 # A broader region implies these narrower ones are covered.
 _IMPLIES: dict[str, tuple[str, ...]] = {
-    "EU": ("Europe", "EMEA"),
+    "EU": ("Europe", "EMEA", *EU_COUNTRIES),
     "Europe": ("EMEA",),
     "Africa": ("EMEA",),
     "US": ("North America", "Americas"),
@@ -159,6 +159,8 @@ def eligible_regions(profile: dict) -> set[str]:
         if not key:
             continue
         regions = set(_COUNTRY_REGIONS.get(key, ())) | set(detect_regions(key))
+        # The country itself, for roles limited to it ("Remote, Poland").
+        regions |= set(detect_regions(f"remote {key}"))
         out |= regions
     for region in list(out):
         out |= set(_IMPLIES.get(region, ()))

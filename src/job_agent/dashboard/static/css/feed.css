@@ -150,6 +150,7 @@ summary:focus-visible, .job-card:focus-visible, [tabindex]:focus-visible {
 .job-where span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: center; margin-top: var(--sp-2); }
 .job-found { color: var(--text-muted); font-size: var(--fs-xs); }
+.job-found.job-stale { color: var(--warn-text, #b45309); }
 .muted { color: var(--text-muted); }
 .small { font-size: var(--fs-xs); margin: var(--sp-3) 0 var(--sp-1); }
 

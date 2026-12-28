@@ -38,7 +38,8 @@ def index():
         queue_size = counts["queued"]
 
         # Real totals from the DB (never a capped row list).
-        app_counts = app_repo.count_by_status()
+        # Same rows as the Applications page's All tab: deleted jobs excluded.
+        app_counts = app_repo.count_by_status(job_deleted=False)
         total_applications = sum(app_counts.values())
         submitted = app_counts.get(ApplicationStatus.SUBMITTED.value, 0)
         confirmed = app_counts.get(ApplicationStatus.CONFIRMED.value, 0)

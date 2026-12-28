@@ -91,6 +91,63 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
         "India": r"\bindia\b",
     }.items()
 }
+# Countries a *remote* role is often limited to ("Remote, Poland"). Only
+# read together with "remote": an on-site "Berlin, Germany" is a place, not a
+# remote-eligibility restriction. Names that are also US states or common
+# words (Georgia, Jersey, Chad...) are left out on purpose.
+_REMOTE_COUNTRY_PATTERNS: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"\b{pat}\b", re.IGNORECASE)
+    for name, pat in {
+        "Germany": "germany|deutschland",
+        "France": "france",
+        "Spain": "spain",
+        "Portugal": "portugal",
+        "Italy": "italy",
+        "Netherlands": "netherlands|the netherlands",
+        "Belgium": "belgium",
+        "Poland": "poland",
+        "Ireland": "ireland",
+        "Sweden": "sweden",
+        "Denmark": "denmark",
+        "Finland": "finland",
+        "Norway": "norway",
+        "Austria": "austria",
+        "Switzerland": "switzerland",
+        "Czechia": "czechia|czech republic",
+        "Romania": "romania",
+        "Greece": "greece",
+        "Israel": "israel",
+        "Turkey": "turkey|türkiye",
+        "Mexico": "mexico",
+        "Brazil": "brazil",
+        "Argentina": "argentina",
+        "Colombia": "colombia",
+        "Chile": "chile",
+        "Japan": "japan",
+        "Singapore": "singapore",
+        "Philippines": "philippines",
+        "New Zealand": "new zealand",
+    }.items()
+}
+# EU members above: an EU work authorisation covers them.
+EU_COUNTRIES = (
+    "Germany",
+    "France",
+    "Spain",
+    "Portugal",
+    "Italy",
+    "Netherlands",
+    "Belgium",
+    "Poland",
+    "Ireland",
+    "Sweden",
+    "Denmark",
+    "Finland",
+    "Austria",
+    "Czechia",
+    "Romania",
+    "Greece",
+)
 _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?![-\s]+(?:office|person|site|house|store|branch)\b))\b"
 )
@@ -218,7 +275,8 @@ def regions_in_text(text: str) -> list[str]:
 def detect_regions(text: str) -> list[str]:
     """Canonical regions a location string restricts the role to ([] = none).
 
-    "Remote - US or Canada" -> ["US", "Canada"]; "Worldwide" -> [].
+    "Remote - US or Canada" -> ["US", "Canada"]; "Remote, Poland" ->
+    ["Poland"] (countries count only next to "remote"); "Worldwide" -> [].
     Ambiguous mixes such as "Worldwide (excluding US)" return [] so the job
     is never dropped on a guess.
     """
@@ -226,6 +284,12 @@ def detect_regions(text: str) -> list[str]:
     if not low.strip():
         return []
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
+    if mentions_remote(low):
+        found += [
+            name
+            for name, rx in _REMOTE_COUNTRY_PATTERNS.items()
+            if name not in found and rx.search(low)
+        ]
     if found and _WORLDWIDE_RE.search(low):
         return []
     return found
@@ -307,3 +371,52 @@ def classify_remote(
             )
         ), regions
     return False, regions
+
+
+# A pay range written in a posting body, e.g. "$150,000 - $200,000 USD",
+# "£60k–£75k", "€70.000 to €90.000" or "$45 - $60 per hour". Both ends are
+# required: a lone amount is too often a funding figure or a bonus.
+_AMOUNT = r"(?:\d{1,3}(?:[,.]\d{3})+|\d+(?:\.\d+)?)\s*[kK]?"
+_SALARY_RE = re.compile(
+    rf"(?P<cur>[$£€])\s?(?P<lo>{_AMOUNT})"
+    rf"\s*(?:-|–|—|to|and)\s*"
+    rf"(?:(?P=cur)\s?)?(?P<hi>{_AMOUNT})"
+    r"(?:\s*(?P<code>USD|CAD|AUD|EUR|GBP|SGD|NZD)\b)?"
+    r"(?:\s*(?P<per>(?:/|per\s+)(?:hour|hr|year|yr|annum)))?",
+)
+
+
+def _amount_value(raw: str) -> float:
+    raw = raw.strip()
+    mult = 1000 if raw[-1:] in "kK" else 1
+    digits = raw.rstrip("kK").strip()
+    if re.fullmatch(r"\d{1,3}(?:[,.]\d{3})+", digits):
+        digits = re.sub(r"[,.]", "", digits)
+    try:
+        return float(digits) * mult
+    except ValueError:
+        return 0.0
+
+
+def extract_salary(text: str | None) -> str | None:
+    """First pay range stated in ``text`` (as written), or None.
+
+    Annual ranges need both ends of at least 1,000; hourly ranges must say so
+    ("/hr", "per hour"). The low end may not exceed the high end.
+    """
+    if not text:
+        return None
+    for m in _SALARY_RE.finditer(text):
+        lo, hi = _amount_value(m.group("lo")), _amount_value(m.group("hi"))
+        if not lo or not hi or lo > hi:
+            continue
+        hourly = bool(m.group("per")) and m.group("per").lower().rstrip("s").endswith(
+            ("hour", "hr")
+        )
+        if hourly:
+            if hi > 1000:
+                continue
+        elif lo < 1000:
+            continue
+        return " ".join(m.group(0).split())[:100]
+    return None

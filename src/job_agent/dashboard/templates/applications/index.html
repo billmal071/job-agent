@@ -7,7 +7,7 @@
         <h2>Applications</h2>
         <p class="page-sub">{% if deleted_view %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} whose job was deleted (not counted in the other tabs){% elif current_status %}{{ "{:,}".format(total) }} {{ current_status }} of {{ "{:,}".format(total_all) }} application{{ 's' if total_all != 1 }}{% else %}{{ "{:,}".format(total) }} application{{ 's' if total != 1 }} on record{% endif %}{% if total_pages > 1 %} &middot; showing {{ first_shown }}&ndash;{{ last_shown }}{% endif %}.{% if deleted_count and not deleted_view %} {{ "{:,}".format(deleted_count) }} more belong to deleted jobs.{% endif %}</p>
     </div>
-    <a href="/applications/export" class="btn btn-ghost">
+    <a href="{{ url_for('applications.export', status=(deleted_value if deleted_view else current_status or None)) }}" class="btn btn-ghost" title="Download the rows of this tab as CSV">
         <i class="bi bi-download" aria-hidden="true"></i> Export CSV
     </a>
 </div>

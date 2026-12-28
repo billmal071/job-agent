@@ -182,6 +182,21 @@ def run_reason(run) -> str:
     return ""
 
 
+def run_message_items(message: str) -> list[str]:
+    """Split "Completed with 2 warnings; a; b" into its headline and notes.
+
+    Only the "Completed with" / "N applications failed" summaries are lists;
+    any other message (e.g. a single error) stays one item.
+    """
+    msg = (message or "").strip()
+    head, sep, rest = msg.partition("; ")
+    if not sep or not (
+        head.startswith("Completed with") or head.endswith(("failed", "failed;"))
+    ):
+        return [msg] if msg else []
+    return [head] + [p.strip() for p in rest.split("; ") if p.strip()]
+
+
 def truncate_reason(text: str, limit: int = RUN_REASON_MAX) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
@@ -195,5 +210,6 @@ def register(app) -> None:
     env.filters["run_reason"] = run_reason
     env.filters["run_kind"] = run_kind
     env.filters["profile_label"] = profile_label
+    env.filters["run_message_items"] = run_message_items
     env.filters["truncate_reason"] = truncate_reason
     env.globals["status_tag"] = status_tag

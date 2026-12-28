@@ -22,7 +22,7 @@
             {% if job.location %}<span class="job-where" title="{{ job.location }}"><i class="bi bi-geo-alt" aria-hidden="true"></i><span>{{ job.location }}</span></span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
             {% if st %}<span class="tag tag-status{{ ' tag-manual' if manual }}"{% if manual %} title="API-source job: apply on the original posting, then press Mark applied"{% endif %}>{{ st }}</span>{% endif %}
-            <span class="job-found">found {{ job.discovered_at|reltime }}</span>
+            {% if job.posted_at %}<span class="job-found{{ ' job-stale' if job is stale_posting }}"{% if job is stale_posting %} title="Posted a long time ago: it may already be filled"{% endif %}>posted {{ job.posted_at|reltime }}</span>{% else %}<span class="job-found">found {{ job.discovered_at|reltime }}</span>{% endif %}
         </div>
         {% if (job is show_remote_tag) or job.region or job.salary or job.easy_apply %}
         <div class="job-tags">

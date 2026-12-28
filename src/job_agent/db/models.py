@@ -116,6 +116,8 @@ class Job(Base):
     last_match_attempt_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, default=None
     )
+    # When the source says the posting was published (UTC); None if unknown.
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow

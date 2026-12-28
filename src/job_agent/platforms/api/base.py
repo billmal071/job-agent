@@ -8,6 +8,8 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from abc import abstractmethod
 from typing import Any
@@ -75,6 +77,9 @@ _ESCAPED_TAG_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+_DOUBLE_ENTITY_RE = re.compile(
+    r"&amp;(#\d+;|#x[0-9a-fA-F]+;|[a-zA-Z][a-zA-Z0-9]{1,31};)"
+)
 _BLOCK_RE = re.compile(r"</?(p|div|br|li|ul|ol|h[1-6])\b[^>]*>", re.IGNORECASE)
 _WS_RE = re.compile(r"[ \t]+")
 
@@ -83,6 +88,42 @@ def _is_worldwide(loc: str) -> bool:
     if _RESTRICTED_ANYWHERE_RE.search(loc):
         loc = _RESTRICTED_ANYWHERE_RE.sub("", loc)
     return any(w in loc for w in _WORLDWIDE)
+
+
+def parse_posted(value: Any) -> datetime | None:
+    """Publication time from a feed as naive UTC, or None when unusable.
+
+    Accepts ISO 8601 strings (with or without offset), RFC 2822 dates (RSS)
+    and Unix epochs in seconds or milliseconds (int or digit string). A time
+    in the future (clock skew, bad data) is clamped to now.
+    """
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    dt: datetime | None = None
+    try:
+        if isinstance(value, (int, float)) or (
+            isinstance(value, str) and value.strip().isdigit()
+        ):
+            n = float(value)
+            if n > 1e11:  # milliseconds
+                n /= 1000
+            dt = datetime.fromtimestamp(n, tz=timezone.utc)
+        elif isinstance(value, str):
+            text = value.strip()
+            try:
+                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                dt = parsedate_to_datetime(text)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if dt.year < 2000:
+        return None
+    return min(dt, now)
 
 
 def html_to_text(raw: str | None) -> str:
@@ -95,10 +136,14 @@ def html_to_text(raw: str | None) -> str:
         # tags): decode only escaped *HTML* tags so literals like
         # "&lt;vector&gt;" survive.
         text = _ESCAPED_TAG_RE.sub(lambda m: f"<{html.unescape(m.group(1))}>", text)
+        # Entities inside escaped HTML arrive escaped twice ("&amp;nbsp;",
+        # "&amp;mdash;"): undo the outer layer so one unescape below decodes
+        # them, instead of leaving "&nbsp;" in the text.
+        text = _DOUBLE_ENTITY_RE.sub(r"&\1", text)
     # Strip real tags first so escaped text like "&lt;vector&gt;" survives.
     text = _BLOCK_RE.sub("\n", text)
     text = _TAG_RE.sub("", text)
-    text = html.unescape(text)
+    text = html.unescape(text).replace("\xa0", " ")
     text = _WS_RE.sub(" ", text)
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
@@ -144,6 +189,8 @@ class ApiJobSource(PlatformDriver):
         self._accepted: set[str] = set()
         self.feed_size = 0
         self._by_url: dict[str, JobPosting] = {}
+        # Partial failures worth telling the user (e.g. a mistyped board slug).
+        self.source_warnings: list[str] = []
 
     # -- PlatformDriver API -------------------------------------------------
 

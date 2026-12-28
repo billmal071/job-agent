@@ -61,8 +61,10 @@ STATUS_LABELS = {
 }
 # Only these states may transition to APPROVED via the feed; never downgrade
 # APPLIED (or in-flight/finished states) from a stale request.
+# SKIPPED is included so a job the matcher (or a filter) skipped can be
+# rescued from the Skipped view; Undo puts it back.
 APPLY_FROM_STATUSES = frozenset(
-    {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED}
+    {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.QUEUED, JobStatus.SKIPPED}
 )
 # Skip is only valid for not-yet-applied jobs; never touch APPLIED/terminal states.
 SKIP_FROM_STATUSES = frozenset(
@@ -80,11 +82,13 @@ MANUAL_PENDING_STATUSES = frozenset(
     {JobStatus.QUEUED, JobStatus.APPROVED, JobStatus.AUTO_APPROVED}
 )
 MARK_APPLIED_FROM_STATUSES = frozenset(
-    {JobStatus.DISCOVERED, JobStatus.MATCHED} | MANUAL_PENDING_STATUSES
+    {JobStatus.DISCOVERED, JobStatus.MATCHED, JobStatus.SKIPPED}
+    | MANUAL_PENDING_STATUSES
 )
 SORTS = {
     "score": "Best match",
-    "newest": "Newest",
+    "posted": "Newest posting",
+    "newest": "Newest found",
     "company": "Company A-Z",
 }
 
@@ -198,6 +202,8 @@ def _sort_key(job: Job, sort: str):
         return None  # computed by the DB (see _query_jobs) to match ORDER BY
     if sort == "newest":
         return 0
+    if sort == "posted":
+        return (job.posted_at or job.discovered_at).isoformat()
     match = job.match_result
     if match is None or match.score is None or _is_match_error(match):
         return -1.0
@@ -272,6 +278,23 @@ def _query_jobs(
                 or_(
                     Job.discovered_at < cd,
                     and_(Job.discovered_at == cd, Job.id < cid),
+                )
+            )
+    elif f["sort"] == "posted":
+        # Unknown publication dates fall back to when the job was found.
+        key = func.coalesce(Job.posted_at, Job.discovered_at)
+        stmt = stmt.order_by(key.desc(), Job.discovered_at.desc(), Job.id.desc())
+        if cur:
+            ck, cd, cid = cur
+            try:
+                ck = datetime.fromisoformat(str(ck))
+            except ValueError:
+                ck = cd
+            stmt = stmt.where(
+                or_(
+                    key < ck,
+                    and_(key == ck, Job.discovered_at < cd),
+                    and_(key == ck, Job.discovered_at == cd, Job.id < cid),
                 )
             )
     elif f["sort"] == "company":
@@ -405,6 +428,18 @@ def _platform_name(platform) -> str:
     return PLATFORM_NAMES.get(str(value).lower(), str(value).title())
 
 
+STALE_POSTING_DAYS = 60
+
+
+def is_stale_posting(job) -> bool:
+    """Published so long ago that it is probably filled (source date known)."""
+    posted = getattr(job, "posted_at", None)
+    if not posted:
+        return False
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return (now - posted).days >= STALE_POSTING_DAYS
+
+
 def _show_remote_tag(job) -> bool:
     """Show a Remote tag only if the location doesn't already say Remote."""
     if not job.remote:
@@ -428,6 +463,7 @@ def _register_helpers(state) -> None:
         job.platform.value
     )
     state.app.jinja_env.tests["manual_job"] = is_manual_job
+    state.app.jinja_env.tests["stale_posting"] = is_stale_posting
     state.app.jinja_env.globals["apply_from"] = APPLY_FROM_STATUSES
     state.app.jinja_env.globals["skip_from"] = SKIP_FROM_STATUSES
 
@@ -790,6 +826,10 @@ UNDO_FROM_STATUSES = frozenset(
 )
 
 
+# ...and the states it may restore (a rescued skipped job goes back to SKIPPED).
+UNDO_TO_STATUSES = SKIP_FROM_STATUSES | {JobStatus.SKIPPED}
+
+
 @bp.route("/feed/<int:job_id>/undo", methods=["POST"])
 def undo(job_id: int):
     """Restore the status a job had before Apply/Skip.
@@ -805,7 +845,7 @@ def undo(job_id: int):
         token = datetime.fromisoformat(request.form.get("token", ""))
     except ValueError:
         return _toast(make_response("", 400), "Cannot undo", "danger", False)
-    if current not in UNDO_FROM_STATUSES or previous not in SKIP_FROM_STATUSES:
+    if current not in UNDO_FROM_STATUSES or previous not in UNDO_TO_STATUSES:
         return _toast(make_response("", 400), "Cannot undo", "danger", False)
     session = get_session(current_app.config["SETTINGS"])
     try:

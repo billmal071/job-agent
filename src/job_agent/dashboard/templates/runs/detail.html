@@ -54,7 +54,13 @@
 <div class="card">
     <div class="card-header"><h5>{{ 'What went wrong' if run.status.value == 'failed' else ('Why it stopped' if run.status.value == 'cancelled' else 'Warnings') }}</h5></div>
     <div class="card-body">
+        {% set items = run.error_message|run_message_items %}
+        {% if items|length > 1 %}
+        <p class="text-sm"><strong>{{ items[0] }}</strong></p>
+        <ul class="text-sm run-notes">{% for item in items[1:] %}<li>{{ item }}</li>{% endfor %}</ul>
+        {% else %}
         <p class="text-sm" style="white-space: pre-wrap; color: var(--bad-text);">{{ run.error_message }}</p>
+        {% endif %}
     </div>
 </div>
 {% endif %}

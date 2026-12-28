@@ -70,6 +70,7 @@ _MIGRATIONS = [
     ("jobs", "apply_attempt_expires_at", "DATETIME"),
     ("jobs", "apply_attempt_adopted", "BOOLEAN DEFAULT 0"),
     ("agent_runs", "kind", "VARCHAR(20) DEFAULT 'pipeline'"),
+    ("jobs", "posted_at", "DATETIME"),
     ("agent_runs", "dry_run", "BOOLEAN DEFAULT 0"),
 ]
 

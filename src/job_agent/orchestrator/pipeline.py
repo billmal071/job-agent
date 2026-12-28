@@ -55,7 +55,7 @@ from job_agent.notifications.service import AlertCollector
 from job_agent.platforms.base import JobPosting, PlatformDriver
 from job_agent.platforms.linkedin.driver import LinkedInDriver
 from job_agent.utils.crypto import decrypt
-from job_agent.utils.job_text import dedupe_key, detect_regions
+from job_agent.utils.job_text import extract_salary, dedupe_key, detect_regions
 from job_agent.utils.logging import bind_contextvars, get_logger
 
 log = get_logger(__name__)
@@ -151,6 +151,7 @@ def _job_extras(posting: JobPosting) -> dict:
     return {
         "region": region,
         "dedupe_key": dedupe_key(posting.title, posting.company, posting.location),
+        "posted_at": getattr(posting, "posted_at", None),
     }
 
 
@@ -800,7 +801,7 @@ def discover_jobs(
                         location=posting.location,
                         description=posting.description,
                         url=posting.url,
-                        salary=posting.salary,
+                        salary=posting.salary or extract_salary(posting.description),
                         easy_apply=posting.easy_apply,
                         remote=posting.remote,
                         duplicate_of_id=duplicate_of.id if duplicate_of else None,
@@ -1049,6 +1050,10 @@ def run_pipeline(
                 )
                 stats["duplicates"] = dup_counters.get("duplicates", 0)
                 total_found = len(postings_with_flags)
+                for msg in getattr(driver, "source_warnings", None) or []:
+                    if msg not in stats["notes"]:
+                        warnings.append(msg)
+                        stats["notes"].append(msg)
                 summary_fn = getattr(driver, "discovery_summary", None)
                 if total_found == 0 and callable(summary_fn):
                     why = summary_fn()
@@ -1098,7 +1103,8 @@ def run_pipeline(
                             location=posting.location,
                             description=posting.description,
                             url=posting.url,
-                            salary=posting.salary,
+                            salary=posting.salary
+                            or extract_salary(posting.description),
                             easy_apply=posting.easy_apply,
                             remote=posting.remote,
                             # Search Only and dry runs never take ownership.

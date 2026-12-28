@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from job_agent.browser.humanizer import human_delay
@@ -71,6 +72,8 @@ class JobPosting:
     remote: bool = False
     # Region restriction (e.g. "Asia", "US, Canada"); "" = unrestricted.
     region: str = ""
+    # Publication time reported by the source (naive UTC); None if unknown.
+    posted_at: datetime | None = None
     extra: dict = field(default_factory=dict)
 
 

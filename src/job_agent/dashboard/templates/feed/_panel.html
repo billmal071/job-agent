@@ -13,7 +13,9 @@
         <p class="job-meta"><span class="job-company">{{ job.company }}</span>
             {% if job.location %}<span>{{ job.location }}</span>{% endif %}
             <span class="plat plat-{{ job.platform.value }}">{{ job.platform|platform_name }}</span>
-            {% if job.salary %}<span class="tag tag-money">{{ job.salary }}</span>{% endif %}</p>
+            {% if job.salary %}<span class="tag tag-money">{{ job.salary }}</span>{% endif %}
+            {% if job.posted_at %}<span class="job-found{{ ' job-stale' if job is stale_posting }}">posted {{ job.posted_at|reltime }}</span>{% endif %}
+            <span class="job-found">found {{ job.discovered_at|reltime }}</span></p>
     </div>
 </header>
 

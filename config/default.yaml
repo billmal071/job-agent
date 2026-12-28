@@ -94,7 +94,10 @@ platforms:
   # Opt in with enabled: true.
   greenhouse:
     enabled: false
-    companies: []  # board slugs, e.g. ["anthropic"]
+    # Board slugs, e.g. ["anthropic"]. Add "=Name" to set the company name
+    # shown for that board, e.g. ["openai=OpenAI"] (Lever/Ashby only expose
+    # the slug, shown capitalised otherwise).
+    companies: []
     max_requests_per_minute: 30
   lever:
     enabled: false

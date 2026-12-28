@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from job_agent.db.models import Platform
-from job_agent.platforms.api.base import ApiJobSource, html_to_text
+from job_agent.platforms.api.base import ApiJobSource, html_to_text, parse_posted
 from job_agent.platforms.base import JobPosting
 from job_agent.utils.job_text import (
     classify_remote,
@@ -26,13 +26,18 @@ class _BoardSource(ApiJobSource):
     def _fetch_boards(self) -> list[JobPosting]:
         out: list[JobPosting] = []
         attempted = failed = 0
-        for slug in (s.strip() for s in self.config.companies):
+        for entry in self.config.companies:
+            slug, name = split_board_entry(entry)
             if not slug:
                 continue
             attempted += 1
             try:
                 resp = self._get_cached(self.board_url(slug))
-                out.extend(self.parse(slug, resp.json()))
+                postings = self.parse(slug, resp.json())
+                if name:
+                    for p in postings:
+                        p.company = name
+                out.extend(postings)
             except Exception as e:
                 failed += 1
                 log.warning(
@@ -41,6 +46,7 @@ class _BoardSource(ApiJobSource):
                     slug=slug,
                     error=str(e),
                 )
+                self.source_warnings.append(_board_failure(self.source_name, slug, e))
         if attempted and failed == attempted:
             # Surface total failure so discovery does not report an empty success.
             raise RuntimeError(
@@ -53,6 +59,34 @@ class _BoardSource(ApiJobSource):
 
     def parse(self, slug: str, data) -> list[JobPosting]:
         raise NotImplementedError
+
+
+def split_board_entry(entry: str) -> tuple[str, str]:
+    """``"openai=OpenAI"`` -> ``("openai", "OpenAI")``; ``"ramp"`` -> ``("ramp", "")``.
+
+    The optional display name is used as the company for that board's jobs
+    (Lever and Ashby only expose the slug).
+    """
+    slug, _, name = str(entry or "").partition("=")
+    return slug.strip(), name.strip()
+
+
+def company_from_slug(slug: str) -> str:
+    """Readable company name for a board slug: "acme-corp" -> "Acme Corp"."""
+    words = slug.replace("_", " ").replace("-", " ").split()
+    return " ".join(w[:1].upper() + w[1:] for w in words) or slug
+
+
+def _board_failure(source: str, slug: str, exc: Exception) -> str:
+    """One line for the run's warnings: which board failed and what to do."""
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    if code == 404:
+        return (
+            f"{source} board '{slug}' was not found (404): check the slug in "
+            f"platforms.{source.lower()}.companies"
+        )
+    reason = (str(exc).splitlines() or [type(exc).__name__])[0][:120]
+    return f"{source} board '{slug}' could not be loaded: {reason}"
 
 
 def _is_remote(*texts: str) -> bool:
@@ -101,6 +135,11 @@ class GreenhouseSource(_BoardSource):
                     url=url,
                     remote=_is_remote(loc, j.get("title", "")),
                     region=_region(loc),
+                    # first_published is the original date; updated_at moves
+                    # on every edit and would make old postings look new.
+                    posted_at=parse_posted(
+                        j.get("first_published") or j.get("updated_at")
+                    ),
                     extra={"slug": slug, "source": self.source_name},
                 )
             )
@@ -143,13 +182,14 @@ class LeverSource(_BoardSource):
                     external_id=f"{slug}:{j['id']}",
                     platform=self.platform,
                     title=(j.get("text") or "").strip(),
-                    company=slug,
+                    company=company_from_slug(slug),
                     location=loc,
                     description=self._attribute(self._description(j), url),
                     url=url,
                     salary=salary,
                     remote=_lever_remote(j, loc),
                     region=_region(loc),
+                    posted_at=parse_posted(j.get("createdAt")),
                     extra={
                         "slug": slug,
                         "source": self.source_name,
@@ -180,7 +220,7 @@ class AshbySource(_BoardSource):
                     external_id=f"{slug}:{j['id']}",
                     platform=self.platform,
                     title=(j.get("title") or "").strip(),
-                    company=slug,
+                    company=company_from_slug(slug),
                     location=loc,
                     description=self._attribute(
                         j.get("descriptionPlain")
@@ -191,6 +231,7 @@ class AshbySource(_BoardSource):
                     salary=comp or None,
                     remote=_ashby_remote(j, loc),
                     region=_region(loc),
+                    posted_at=parse_posted(j.get("publishedAt")),
                     extra={
                         "slug": slug,
                         "source": self.source_name,

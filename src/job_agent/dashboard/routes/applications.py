@@ -86,11 +86,25 @@ def index():
 
 @bp.route("/export")
 def export():
-    """CSV export of all applications."""
+    """CSV export of the selected Applications tab (All by default).
+
+    Like the page, All and the status tabs leave out rows whose job was
+    deleted; ``?status=job-deleted`` exports those.
+    """
     session = get_session(current_app.config["SETTINGS"])
     try:
         app_repo = ApplicationRepository(session)
-        applications = app_repo.list_all(limit=1_000_000)
+        status_filter = request.args.get("status") or ""
+        deleted_view = status_filter == DELETED_VIEW
+        status = None
+        if status_filter and not deleted_view:
+            try:
+                status = ApplicationStatus(status_filter)
+            except ValueError:
+                pass
+        applications = app_repo.list_all(
+            status=status, limit=1_000_000, job_deleted=deleted_view
+        )
 
         output = io.StringIO()
         writer = csv.writer(output)
@@ -134,7 +148,16 @@ def export():
         return Response(
             csv_content,
             mimetype="text/csv",
-            headers={"Content-Disposition": "attachment; filename=applications.csv"},
+            headers={
+                "Content-Disposition": "attachment; filename="
+                + (
+                    "applications-job-deleted.csv"
+                    if deleted_view
+                    else f"applications-{status.value}.csv"
+                    if status
+                    else "applications.csv"
+                )
+            },
         )
     finally:
         session.close()

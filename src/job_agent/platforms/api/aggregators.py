@@ -5,7 +5,7 @@ from __future__ import annotations
 from defusedxml import ElementTree as ET
 
 from job_agent.db.models import Platform
-from job_agent.platforms.api.base import ApiJobSource, html_to_text
+from job_agent.platforms.api.base import ApiJobSource, html_to_text, parse_posted
 from job_agent.platforms.base import JobPosting
 from job_agent.utils.job_text import classify_remote
 from job_agent.utils.logging import get_logger
@@ -44,6 +44,7 @@ class RemotiveSource(ApiJobSource):
                     salary=j.get("salary") or None,
                     remote=remote,
                     region=", ".join(regions),
+                    posted_at=parse_posted(j.get("publication_date")),
                     extra={
                         "tags": j.get("tags", []) + [j.get("category", "")],
                         "source": self.source_name,
@@ -101,6 +102,7 @@ class ArbeitnowSource(ApiJobSource):
                     url=url,
                     remote=remote,
                     region=", ".join(regions),
+                    posted_at=parse_posted(j.get("created_at")),
                     extra={"tags": j.get("tags", []), "source": self.source_name},
                 )
             )
@@ -143,6 +145,7 @@ class RemoteOKSource(ApiJobSource):
                     salary=salary,
                     remote=remote,
                     region=", ".join(regions),
+                    posted_at=parse_posted(j.get("epoch") or j.get("date")),
                     extra={
                         "tags": j.get("tags", []),
                         "source": self.source_name,
@@ -203,6 +206,7 @@ class WeWorkRemotelySource(ApiJobSource):
                     url=url,
                     remote=remote,
                     region=", ".join(regions),
+                    posted_at=parse_posted(item.findtext("pubDate")),
                     extra={
                         "tags": [category] if category else [],
                         "source": self.source_name,
