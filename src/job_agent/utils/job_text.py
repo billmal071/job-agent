@@ -283,7 +283,8 @@ def detect_regions(text: str) -> list[str]:
     Ambiguous mixes such as "Worldwide (excluding US)" return [] so the job
     is never dropped on a guess.
     """
-    low = strip_exclusions((text or "").lower())
+    # One space between words, so "New\nMexico" is still New Mexico.
+    low = strip_exclusions(" ".join((text or "").lower().split()))
     if not low.strip():
         return []
     found = [name for name, rx in _REGION_PATTERNS.items() if rx.search(low)]
@@ -386,6 +387,7 @@ _SALARY_RE = re.compile(
     rf"(?:(?P=cur)\s?)?(?P<hi>{_AMOUNT})"
     r"(?:\s*(?P<code>USD|CAD|AUD|EUR|GBP|SGD|NZD)\b)?"
     r"(?:\s*(?P<per>(?:/\s*|per\s+)(?:hour|hr|year|yr|annum)))?",
+    re.IGNORECASE,
 )
 
 

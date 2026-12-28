@@ -516,3 +516,30 @@ def test_rescued_skipped_job_is_picked_up_by_apply_approved(env):
     )
     assert [j.id for j in picked] == [jid]
     s.close()
+
+
+@pytest.mark.parametrize(
+    "loc,regions",
+    [
+        ("Remote, New\nMexico", []),
+        ("Remote, Northern\n  Ireland", ["UK"]),
+        ("Remote,\tMexico", ["Mexico"]),
+    ],
+)
+def test_place_names_tolerate_any_whitespace(loc, regions):
+    from job_agent.utils.job_text import detect_regions
+
+    assert detect_regions(loc) == regions
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("$45 - $60 per Hour", "$45 - $60 per Hour"),
+        ("£60K TO £75K", "£60K TO £75K"),
+    ],
+)
+def test_salary_units_any_case(text, expected):
+    from job_agent.utils.job_text import extract_salary
+
+    assert extract_salary(text) == expected
