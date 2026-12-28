@@ -94,6 +94,10 @@ def api_platforms() -> list[Platform]:
     return [p for p in Platform if is_api_platform(p.value)]
 
 
+class _OwnerChanged(Exception):
+    """The job got a different owner than the selected profile since it was read."""
+
+
 class ProfileUnavailable(LookupError):
     """The profile file the request named is not (or no longer) available."""
 
@@ -108,9 +112,9 @@ def selected_profile_id(
     read-only views; with ``strict`` (every write path) it raises instead, so a
     default is never substituted for an explicit request.
     """
-    requested = (requested or "").strip()
+    requested = requested or ""  # exact filename; strip() only decides "blank"
     profiles = _get_profiles()
-    if requested:
+    if requested.strip():
         if requested in profiles:
             return profile_id_from_path(requested)
         if strict:
@@ -641,6 +645,14 @@ def _set_status(
             ),
             undo=undo,
         )
+    except _OwnerChanged as changed:
+        session.rollback()  # nothing was committed
+        return _toast(
+            make_response("", 409),
+            f"Owned by {changed}: switch to that profile to approve it.",
+            "warning",
+            False,
+        )
     except Exception as e:  # pragma: no cover - defensive
         session.rollback()
         log.warning("feed_action_failed", job_id=job_id, error=str(e))
@@ -676,7 +688,7 @@ def apply(job_id: int):
     # profile selected on the page (sent with the request) wins over the
     # default so Apply Approved, which submits the same selection, finds the
     # job under that profile.
-    requested = (request.form.get("profile") or "").strip()
+    requested = request.form.get("profile") or ""
     try:
         active_id = selected_profile_id(
             current_app.config["SETTINGS"], requested, strict=True
@@ -702,7 +714,15 @@ def apply(job_id: int):
     def _assign_owner(session, job):
         # A blank owner (e.g. from the standalone `search`) would never be
         # picked up by a profile's run; give it the active profile's id.
-        session.refresh(job)  # an owner assigned since the first read must win
+        session.refresh(job)  # the status UPDATE above holds the write lock
+        if (
+            active_id
+            and (job.profile_name or "").strip()
+            and job.profile_name != active_id
+        ):
+            # Another run assigned an owner after the first read: refuse, never
+            # approve the job under a profile that does not own it.
+            raise _OwnerChanged(job.profile_name)
         if active_id and not (job.profile_name or "").strip():
             job.profile_name = active_id
             # Undo hands the ownership back along with the status.

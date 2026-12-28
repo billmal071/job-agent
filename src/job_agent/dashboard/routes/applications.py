@@ -9,6 +9,7 @@ import math
 from datetime import datetime
 from pathlib import Path
 
+from markupsafe import escape
 from flask import Blueprint, render_template, request, current_app, Response, send_file
 
 from job_agent.db.session import get_session
@@ -313,10 +314,14 @@ def retry(app_id: int):
         session.commit()
         job = job_repo.get_by_id(application.job_id)
 
-        job_title = job.title if job else "Unknown"
+        job_title = escape(job.title if job else "Unknown")
+        if target_status == JobStatus.QUEUED:
+            how = "It is back in the manual queue: open the posting and apply by hand."
+        else:
+            how = 'Run "Apply Approved" to process.'
         return (
             f'<div class="alert alert-success">'
-            f'Retrying: {job_title}. Run "Apply Approved" to process.'
+            f"Retrying: {job_title}. {how}"
             f"</div>"
             # Refresh the row: the old error and "Failed" badge no longer apply.
             f'<div id="app-error-{app_id}" hx-swap-oob="true" '

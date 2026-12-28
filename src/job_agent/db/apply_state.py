@@ -404,6 +404,14 @@ def record_late_submission(
     external submission really happened, so the application row records it with
     a note. Without this the result would be recorded nowhere.
     """
+    # Take the write lock before reading the row (as ``finish`` does), so a
+    # successor's recorded documents cannot change between the read and write.
+    session.execute(
+        update(Job)
+        .where(Job.id == attempt.job_id)
+        .values(updated_at=Job.updated_at)
+        .execution_options(synchronize_session=False)
+    )
     app = session.scalars(
         select(Application).where(Application.job_id == attempt.job_id)
     ).first()

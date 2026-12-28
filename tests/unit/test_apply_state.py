@@ -2839,3 +2839,174 @@ def test_profile_filenames_are_matched_exactly_not_trimmed(tmp_path, monkeypatch
     path, refused = _strict_profile_path("   ", settings)  # blank means the default
     assert refused is None and path.endswith("alice.yaml")
     reset_engine()
+
+
+# ---- escaping, exact filenames, locks and the legacy-schema preview ----------
+
+
+def test_reopen_response_escapes_the_job_title(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    j = _job(1, "alice", JobStatus.APPLY_FAILED)
+    j.title = "<script>alert(1)</script>"
+    s.add(j)
+    s.commit()
+    s.add(
+        Application(
+            job_id=s.query(Job).one().id,
+            status=ApplicationStatus.FAILED,
+            error_message="x",
+        )
+    )
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        html = _post_retry(c, settings, app_id).data.decode()
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    reset_engine()
+
+
+def test_resume_error_responses_escape_the_message(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.MATCHED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    with (
+        app.test_client() as c,
+        patch(
+            "job_agent.ai.client.AIClient", side_effect=RuntimeError("<img onerror=x>")
+        ),
+    ):
+        r = c.post(f"/jobs/{jid}/save-resume", data={"resume_md": "# hi"})
+    assert r.status_code == 500
+    assert b"<img onerror" not in r.data and b"&lt;img" in r.data
+    reset_engine()
+
+
+def test_api_source_reopen_gives_manual_queue_instructions(tmp_path, monkeypatch):
+    from job_agent.db.models import Platform
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.APPLIED, plat=Platform.GREENHOUSE))
+    s.commit()
+    s.add(Application(job_id=s.query(Job).one().id, status=ApplicationStatus.SUBMITTED))
+    s.commit()
+    app_id = s.query(Application).one().id
+    s.close()
+    with app.test_client() as c:
+        html = _post_retry(c, settings, app_id, reopen="1", checked="1").data.decode()
+    assert "manual queue" in html and "Apply Approved" not in html
+    reset_engine()
+
+
+def test_feed_selection_uses_the_exact_profile_filename(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes import feed as feed_routes
+
+    app, settings, profiles = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    (profiles / " alice.yaml").write_text("name: padded\n")
+    assert (
+        feed_routes.selected_profile_id(settings, " alice.yaml", strict=True)
+        == " alice"
+    )
+    assert (
+        feed_routes.selected_profile_id(settings, "alice.yaml", strict=True) == "alice"
+    )
+    with pytest.raises(feed_routes.ProfileUnavailable):
+        feed_routes.selected_profile_id(settings, "alice.yaml ", strict=True)
+    reset_engine()
+
+
+def test_approval_checks_the_owner_inside_its_transaction(tmp_path, monkeypatch):
+    app, settings, _ = _dash_env(
+        tmp_path, monkeypatch, {"alice": "name: A\n", "bob": "name: B\n"}
+    )
+    s = get_session(settings)
+    s.add(_job(1, "", JobStatus.QUEUED))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.close()
+    from job_agent.dashboard.routes import feed as feed_routes
+
+    real = feed_routes.JobRepository.transition_status
+
+    def alice_gets_it_first(self, *a, **k):
+        other = get_session(settings)  # after the page read the job as unowned
+        other.query(Job).update({Job.profile_name: "alice"})
+        other.commit()
+        other.close()
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(
+        feed_routes.JobRepository, "transition_status", alice_gets_it_first
+    )
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/apply", data={"profile": "bob.yaml"})
+        assert r.status_code == 409
+    s = get_session(settings)
+    row = s.get(Job, jid)
+    assert (
+        row.status == JobStatus.QUEUED and row.profile_name == "alice"
+    )  # not approved
+    s.close()
+    reset_engine()
+
+
+def test_late_submission_takes_the_write_lock_before_reading(db):
+    import inspect
+
+    src = inspect.getsource(apply_state.record_late_submission)
+    assert src.index("update(Job)") < src.index("select(Application)")
+
+
+def test_migrate_dry_run_previews_a_database_without_the_new_columns(
+    tmp_path, monkeypatch
+):
+    import sqlalchemy
+    from click.testing import CliRunner
+
+    import job_agent.main as main_mod
+
+    reset_engine()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 'legacy.db'}",
+        flask_secret_key="t",
+    )
+    init_db(settings)
+    s = get_session(settings)
+    s.add(_job(1, "Williams Dev", JobStatus.APPROVED))
+    s.commit()
+    s.close()
+    reset_engine()
+    engine = sqlalchemy.create_engine(settings.database_url)
+    with engine.begin() as conn:
+        for col in (
+            "apply_attempt_id",
+            "apply_attempt_expires_at",
+            "apply_attempt_adopted",
+        ):
+            conn.execute(sqlalchemy.text(f"ALTER TABLE jobs DROP COLUMN {col}"))
+    engine.dispose()
+    profiles = _profiles(tmp_path / "pr", williams="name: Williams Dev\n")
+    monkeypatch.setattr(main_mod, "load_settings", lambda c=None: settings)
+    res = CliRunner().invoke(
+        main_mod.cli,
+        ["migrate-profile-names", "--profiles-dir", str(profiles), "--dry-run"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "Would map 1 job(s)" in res.output and "without --dry-run" not in res.output
+    # nothing was written: the old schema is exactly as it was
+    engine = sqlalchemy.create_engine(settings.database_url)
+    cols = {c["name"] for c in sqlalchemy.inspect(engine).get_columns("jobs")}
+    assert "apply_attempt_id" not in cols
+    with engine.connect() as conn:
+        owner = conn.execute(sqlalchemy.text("SELECT profile_name FROM jobs")).scalar()
+    assert owner == "Williams Dev"
+    engine.dispose()
+    reset_engine()

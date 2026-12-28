@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from markupsafe import escape
 from flask import Blueprint, render_template, request, current_app, send_file
 
 from job_agent.dashboard.documents import find_resume_pdf, flat_name
@@ -257,7 +258,7 @@ def preview_resume(job_id: int):
             resume_md=tailored_md,
         )
     except Exception as e:
-        return f'<div class="alert alert-danger">Error: {e}</div>', 500
+        return f'<div class="alert alert-danger">Error: {escape(str(e))}</div>', 500
     finally:
         session.close()
 
@@ -303,7 +304,7 @@ def save_resume(job_id: int):
             "</div>"
         )
     except Exception as e:
-        return f'<div class="alert alert-danger">Error: {e}</div>', 500
+        return f'<div class="alert alert-danger">Error: {escape(str(e))}</div>', 500
     finally:
         session.close()
 

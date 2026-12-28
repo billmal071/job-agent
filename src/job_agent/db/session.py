@@ -204,3 +204,21 @@ def reset_engine() -> None:
         _engine.dispose()
     _engine = None
     _session_factory = None
+
+
+def can_preview_ownership(settings: Settings | None = None) -> bool:
+    """True if an existing database has the tables the ownership preview reads.
+
+    The preview selects only ``jobs.profile_name`` and ``agent_runs.profile_name``,
+    so it works on a database that predates newer columns, without creating or
+    migrating anything.
+    """
+    import sqlalchemy
+
+    engine = get_engine(settings)
+    if engine.dialect.name == "sqlite":
+        path = _sqlite_file_path(engine.url)
+        if path is not None and not path.exists():
+            return False  # connecting would create the file
+    tables = set(sqlalchemy.inspect(engine).get_table_names())
+    return {"jobs", "agent_runs"} <= tables

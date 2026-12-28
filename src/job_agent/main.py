@@ -9,7 +9,12 @@ import click
 
 from job_agent.config import load_settings
 from job_agent.db.models import Platform
-from job_agent.db.session import get_session, init_db, schema_needs_migration
+from job_agent.db.session import (
+    can_preview_ownership,
+    get_session,
+    init_db,
+    schema_needs_migration,
+)
 from job_agent.utils.crypto import encrypt
 from job_agent.utils.logging import setup_logging
 
@@ -224,9 +229,11 @@ def cmd_migrate_profile_names(
 
     settings = ctx.obj["settings"]
     if dry_run:
-        if schema_needs_migration(settings):
+        # The preview only reads two columns, so an older schema is fine: it
+        # never creates, migrates or writes anything.
+        if not can_preview_ownership(settings):
             raise click.ClickException(
-                "Database schema needs migration; run without --dry-run first."
+                "No existing database with jobs to preview; nothing to migrate."
             )
     else:
         init_db(settings)
