@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
@@ -1419,7 +1419,8 @@ def _claim_blank_owner(
             update(Job)
             .where(
                 Job.id == job.id,
-                or_(Job.profile_name == "", Job.profile_name.is_(None)),
+                # the same "blank" as the guard above: whitespace counts as blank
+                or_(func.trim(Job.profile_name) == "", Job.profile_name.is_(None)),
             )
             .values(profile_name=profile_id)
             .execution_options(synchronize_session=False)

@@ -2976,3 +2976,14 @@ def test_migrate_dry_run_previews_a_database_without_the_new_columns(
     assert owner == "Williams Dev"
     engine.dispose()
     reset_engine()
+
+
+def test_a_whitespace_owner_counts_as_blank_for_the_claim(db):
+    s, _, _ = db
+    s.add(_job(1, "  ", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()
+    assert pipeline._claim_blank_owner(job, "bob", session=s) is True
+    s.commit()
+    s.expire_all()
+    assert s.query(Job).one().profile_name == "bob"
