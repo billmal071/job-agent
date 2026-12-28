@@ -74,7 +74,10 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
     for name, pat in {
         "US": r"(?<![a-z])(?:usa|u\.s\.a?\.?|us|united states(?: of america)?)(?![a-z])",
         "Canada": r"\bcanada\b",
-        "UK": r"(?<![a-z])(?:uk|u\.k\.|united kingdom|great britain)(?![a-z])",
+        "UK": (
+            r"(?<![a-z])(?:uk|u\.k\.|united kingdom|great britain"
+            r"|northern ireland)(?![a-z])"
+        ),
         "EU": r"(?<![a-z])(?:eu|european union)(?![a-z])",
         "Europe": r"\beurope(?:an)?\b",
         "EMEA": r"\bemea\b",
@@ -96,7 +99,7 @@ _REGION_PATTERNS: dict[str, re.Pattern[str]] = {
 # remote-eligibility restriction. Names that are also US states or common
 # words (Georgia, Jersey, Chad...) are left out on purpose.
 _REMOTE_COUNTRY_PATTERNS: dict[str, re.Pattern[str]] = {
-    name: re.compile(rf"\b{pat}\b", re.IGNORECASE)
+    name: re.compile(rf"\b(?:{pat})\b", re.IGNORECASE)
     for name, pat in {
         "Germany": "germany|deutschland",
         "France": "france",
@@ -106,7 +109,7 @@ _REMOTE_COUNTRY_PATTERNS: dict[str, re.Pattern[str]] = {
         "Netherlands": "netherlands|the netherlands",
         "Belgium": "belgium",
         "Poland": "poland",
-        "Ireland": "ireland",
+        "Ireland": "(?<!northern )ireland",
         "Sweden": "sweden",
         "Denmark": "denmark",
         "Finland": "finland",
@@ -118,7 +121,7 @@ _REMOTE_COUNTRY_PATTERNS: dict[str, re.Pattern[str]] = {
         "Greece": "greece",
         "Israel": "israel",
         "Turkey": "turkey|türkiye",
-        "Mexico": "mexico",
+        "Mexico": "(?<!new )mexico",
         "Brazil": "brazil",
         "Argentina": "argentina",
         "Colombia": "colombia",
@@ -382,7 +385,7 @@ _SALARY_RE = re.compile(
     rf"\s*(?:-|–|—|to|and)\s*"
     rf"(?:(?P=cur)\s?)?(?P<hi>{_AMOUNT})"
     r"(?:\s*(?P<code>USD|CAD|AUD|EUR|GBP|SGD|NZD)\b)?"
-    r"(?:\s*(?P<per>(?:/|per\s+)(?:hour|hr|year|yr|annum)))?",
+    r"(?:\s*(?P<per>(?:/\s*|per\s+)(?:hour|hr|year|yr|annum)))?",
 )
 
 

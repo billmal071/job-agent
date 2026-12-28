@@ -454,3 +454,65 @@ def test_run_warnings_render_as_a_list():
     ]
     assert run_message_items("boom; with detail") == ["boom; with detail"]
     assert run_message_items("") == []
+
+
+# ---- review follow-ups -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "loc,regions",
+    [
+        ("Remote, New Mexico", []),
+        ("Remote, Mexico", ["Mexico"]),
+        ("Remote, Northern Ireland", ["UK"]),
+        ("Remote, Ireland", ["Ireland"]),
+        ("Remote, Upper Turkeyfoot, PA", []),
+        ("Remote, Türkiye", ["Turkey"]),
+    ],
+)
+def test_country_names_need_whole_place_names(loc, regions):
+    from job_agent.utils.job_text import detect_regions
+
+    assert detect_regions(loc) == regions
+
+
+def test_hourly_range_with_spaced_slash():
+    from job_agent.utils.job_text import extract_salary
+
+    assert extract_salary("$45 - $60 / hour") == "$45 - $60 / hour"
+
+
+@pytest.mark.parametrize(
+    "value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"]
+)
+def test_parse_posted_survives_unrepresentable_dates(value):
+    assert parse_posted(value) is None
+
+
+def test_posting_extra_keeps_its_positional_slot():
+    from job_agent.platforms.base import JobPosting
+
+    p = JobPosting(
+        "1", Platform.DICE, "T", "C", "", "", "", None, False, False, "", {"k": 1}
+    )
+    assert p.extra == {"k": 1} and p.posted_at is None
+
+
+def test_rescued_skipped_job_is_picked_up_by_apply_approved(env):
+    from job_agent.db.repository import JobRepository
+
+    c, settings = env
+    jid = _job(
+        settings,
+        "r",
+        status=JobStatus.SKIPPED,
+        platform=Platform.LINKEDIN,
+        skip_reason="Skipped: none of your skills appear in the posting",
+    )
+    assert c.post(f"/feed/{jid}/apply", data={"profile": "me.yaml"}).status_code == 200
+    s = get_session(settings)
+    picked = JobRepository(s).list_by_status(
+        JobStatus.APPROVED, limit=100, claimable_by="me"
+    )
+    assert [j.id for j in picked] == [jid]
+    s.close()

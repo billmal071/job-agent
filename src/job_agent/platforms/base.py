@@ -72,9 +72,10 @@ class JobPosting:
     remote: bool = False
     # Region restriction (e.g. "Asia", "US, Canada"); "" = unrestricted.
     region: str = ""
-    # Publication time reported by the source (naive UTC); None if unknown.
-    posted_at: datetime | None = None
     extra: dict = field(default_factory=dict)
+    # Publication time reported by the source (naive UTC); None if unknown.
+    # Last, so positional construction (extra 12th) keeps working.
+    posted_at: datetime | None = None
 
 
 class PlatformDriver(ABC):

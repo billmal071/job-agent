@@ -114,12 +114,13 @@ def parse_posted(value: Any) -> datetime | None:
                 dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
             except ValueError:
                 dt = parsedate_to_datetime(text)
+        if dt is not None and dt.tzinfo is not None:
+            # Inside the try: converting e.g. year 1 with an offset overflows.
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     except (ValueError, TypeError, OverflowError, OSError):
         return None
     if dt is None:
         return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if dt.year < 2000:
         return None
