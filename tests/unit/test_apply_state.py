@@ -2994,3 +2994,21 @@ def test_all_countries_except_is_global_eligibility_not_a_place():
 
     assert classify_remote("All countries except US", remote_board=True) == (True, [])
     assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
+
+
+def test_claiming_an_unowned_retry_does_not_hold_the_write_lock(db):
+    s, settings, _ = db
+    s.add_all([_job(1, "", JobStatus.DISCOVERED), _job(2, "alice", JobStatus.MATCHED)])
+    s.commit()
+    job = s.query(Job).filter_by(external_id="j1").one()
+    assert pipeline._claim_blank_owner(job, "bob", session=s) is True
+    other = get_session(settings)  # a dashboard action while matching would run
+    try:
+        other.execute(
+            Job.__table__.update()
+            .where(Job.__table__.c.external_id == "j2")
+            .values(bookmarked=True)
+        )
+        other.commit()  # would block (lock timeout) if the claim still held it
+    finally:
+        other.close()

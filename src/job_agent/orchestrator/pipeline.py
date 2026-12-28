@@ -1430,6 +1430,8 @@ def _claim_blank_owner(
         )
         if claimed.rowcount:
             job.profile_name = profile_id  # keep the loaded object in step
+            # End the transaction now: slow matching must not hold the write lock.
+            session.commit()
         else:
             session.refresh(job)  # lost the race: show the real owner
             return False
