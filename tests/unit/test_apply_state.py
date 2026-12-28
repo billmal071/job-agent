@@ -2826,3 +2826,16 @@ def test_reopened_api_source_job_goes_back_to_the_manual_queue(tmp_path, monkeyp
     )
     s.close()
     reset_engine()
+
+
+def test_profile_filenames_are_matched_exactly_not_trimmed(tmp_path, monkeypatch):
+    from job_agent.dashboard.routes.actions import _strict_profile_path
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    path, refused = _strict_profile_path("alice.yaml", settings)
+    assert refused is None and path.endswith("alice.yaml")
+    path, refused = _strict_profile_path(" alice.yaml", settings)  # not the same file
+    assert refused is not None and refused[1] == 400
+    path, refused = _strict_profile_path("   ", settings)  # blank means the default
+    assert refused is None and path.endswith("alice.yaml")
+    reset_engine()

@@ -89,8 +89,8 @@ def _strict_profile_path(requested: str | None, settings) -> tuple[str, tuple | 
     the default); only a blank request means "the default". Returns
     ``(path, None)`` or ``("", error_response)``.
     """
-    requested = (requested or "").strip()
-    if requested:
+    requested = requested or ""
+    if requested.strip():  # strip() only decides "blank"; a name is exact
         if requested not in _get_profiles():
             return "", (
                 '<div id="action-status"><div class="alert alert-danger">'
