@@ -399,7 +399,7 @@ def _render_status(info: dict) -> str:
                     f"{escape(info['name'])} failed: {escape(message)}"
                     f"</div>{_progress_detail(info.get('progress') or {})}</div>"
                 )
-            if result.get("notes") or result.get("failed_platforms"):
+            if result.get("notes") or result.get("failed_platforms") or unsaved or late:
                 return (
                     f'<div id="action-status">'
                     f'<div class="alert alert-warning">'

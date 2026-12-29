@@ -3215,3 +3215,18 @@ def test_a_closed_posting_failure_write_is_retried(db, monkeypatch):
     assert seen["n"] == 2 and calls == []
     s.expire_all()
     assert "Job closed" in s.query(Application).one().error_message
+
+
+def test_a_full_run_with_unsaved_or_late_results_never_renders_as_plain_success():
+    from job_agent.dashboard.routes import actions
+
+    for key in ("unsaved_results", "late_submissions"):
+        html = actions._render_status(
+            {
+                "task_id": "t",
+                "name": "Run Pipeline",
+                "status": "completed",
+                "result": {"failed_platforms": [], "notes": [], "applied": 1, key: 1},
+            }
+        )
+        assert "alert-warning" in html and "alert-success" not in html
