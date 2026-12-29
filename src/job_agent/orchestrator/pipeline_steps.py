@@ -198,7 +198,7 @@ def apply_to_job(
     cl_path = ""
     try:
         if not driver.is_job_open(posting):
-            ok = apply_state.finish(
+            ok = _record_outcome(
                 session, attempt, success=False, error="Job closed before applying"
             )
             resolved = True
@@ -358,7 +358,7 @@ def apply_to_job(
             session.rollback()
             # An error once the submit step began may follow an accepted
             # application: keep the warning even on this fallback route.
-            recorded_early = apply_state.finish(
+            recorded_early = _record_outcome(
                 session,
                 attempt,
                 success=False,
@@ -407,7 +407,7 @@ def apply_to_job(
                 if submission_started:
                     # Interrupted while the submit was in flight: the outcome is
                     # unknown, so never hand the job back for another submit.
-                    recorded = apply_state.finish(
+                    recorded = _record_outcome(
                         session,
                         attempt,
                         success=False,

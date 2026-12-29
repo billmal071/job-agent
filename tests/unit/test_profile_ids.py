@@ -182,6 +182,7 @@ def _patch_apply_env(
     on_open=None,
     submitted=True,
     confirmed=True,
+    job_open=True,
 ):
     """Fake browser, driver, AI and credentials; the real apply_to_job runs.
 
@@ -208,7 +209,7 @@ def _patch_apply_env(
         def is_job_open(self, posting):
             if on_open:
                 on_open(posting)
-            return True
+            return job_open
 
         def apply(self, posting, resume_path, cover_letter_path=""):
             calls.append(posting.external_id)

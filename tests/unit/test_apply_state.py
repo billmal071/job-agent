@@ -3163,3 +3163,55 @@ def test_a_heartbeat_failure_after_generation_keeps_the_document_paths(db, monke
     app = s.query(Application).one()
     assert app.resume_path.endswith("r.pdf") and app.cover_letter_path.endswith("c.pdf")
     assert calls == []  # the click never happened
+
+
+def test_the_fallback_failure_write_is_retried(db, monkeypatch):
+    # The error comes from the submit step, but the inner handler's first write
+    # is made to fail; the fallback outcome write itself must also be retried so
+    # the unconfirmed-submission warning is not lost to one transient error.
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice")
+    real = apply_state.finish
+    seen = {"n": 0}
+
+    def flaky(session, attempt, **kw):
+        seen["n"] += 1
+        if seen["n"] <= 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt, **kw)
+
+    monkeypatch.setattr(apply_state, "finish", flaky)
+    monkeypatch.setattr(
+        apply_state,
+        "heartbeat",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("hb")),
+    )
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    pipeline.apply_approved(settings, path)
+    assert seen["n"] == 2  # one transient failure, then the retry succeeded
+    s.expire_all()
+    assert s.query(Application).one().status == ApplicationStatus.FAILED
+
+
+def test_a_closed_posting_failure_write_is_retried(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch, job_open=False)
+    _approved(s, "alice")
+    real = apply_state.finish
+    seen = {"n": 0}
+
+    def flaky(session, attempt, **kw):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt, **kw)
+
+    monkeypatch.setattr(apply_state, "finish", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    pipeline.apply_approved(settings, path)
+    assert seen["n"] == 2 and calls == []
+    s.expire_all()
+    assert "Job closed" in s.query(Application).one().error_message
