@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 from datetime import timedelta
 
 import pytest
@@ -864,7 +865,7 @@ def test_generated_documents_are_scoped_to_the_attempt(db, monkeypatch):
     _approved(s, "alice", 2)
     pipeline.apply_approved(settings, path)
     dirs = [d for d in helpers.DOC_DIRS if d]
-    attempts = {d.split("attempts/")[1].split("/")[0] for d in dirs}
+    attempts = {Path(d).parts[Path(d).parts.index("attempts") + 1] for d in dirs}
     assert len(attempts) == 2  # one private directory per attempt
     assert all(str(settings.data_dir) in d for d in dirs)
 
