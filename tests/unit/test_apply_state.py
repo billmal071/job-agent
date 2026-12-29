@@ -3346,3 +3346,50 @@ def test_releasing_after_a_hold_stops_the_submit_is_retried(db, monkeypatch):
     pipeline.apply_approved(settings, path)
     assert calls == [] and seen["n"] == 2
     assert _row(settings, s.query(Job).one().id)["attempt"] is None
+
+
+def test_undo_of_mark_applied_restores_a_plain_pending_application(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from job_agent.db.models import Platform
+
+    app, settings, _ = _dash_env(tmp_path, monkeypatch, {"alice": "name: A\n"})
+    s = get_session(settings)
+    s.add(_job(1, "alice", JobStatus.QUEUED, plat=Platform.GREENHOUSE))
+    s.commit()
+    jid = s.query(Job).one().id
+    s.add(Application(job_id=jid, status=ApplicationStatus.PENDING, error_message=""))
+    s.commit()  # an ordinary retry of an API-source job: PENDING, no message
+    s.close()
+    with app.test_client() as c:
+        r = c.post(f"/feed/{jid}/mark-applied")
+        undo = json.loads(r.headers["HX-Trigger"])["toast"]["undo"]
+        form = {k: undo[k] for k in ("status", "from", "token")}
+        assert c.post(undo["url"], data=form).status_code == 200
+    s = get_session(settings)
+    rows = s.query(Application).all()
+    assert len(rows) == 1  # not deleted as if it were a new manual record
+    assert rows[0].status == ApplicationStatus.PENDING and rows[0].applied_at is None
+    assert rows[0].error_message == ""
+    s.close()
+    reset_engine()
+
+
+def test_reapply_filters_include_unassigned_covers_whitespace_owners(db):
+    from job_agent.db.models import Platform  # noqa: F401
+    from job_agent.orchestrator.pipeline_steps import reapply_filters
+
+    s, settings, _ = db
+    s.add_all([_job(1, " \t\n ", JobStatus.MATCHED), _job(2, "bob", JobStatus.MATCHED)])
+    s.commit()
+    out = reapply_filters(
+        s,
+        {"name": "x", "search": {"country": "Germany"}},
+        settings.discovery,
+        profile_id="alice",
+        apply=False,
+        include_unassigned=True,
+    )
+    assert out["checked"] == 1  # the whitespace owner counts, bob's job does not

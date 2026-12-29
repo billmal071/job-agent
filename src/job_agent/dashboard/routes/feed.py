@@ -765,6 +765,9 @@ def mark_applied(job_id: int):
     )
 
 
+MARKED_BY_HAND = "Marked applied by hand"
+
+
 def _record_manual_application(session, job: Job) -> None:
     """Create the Application row a real apply would, so the job shows up on
     the Applications page. Idempotent: an existing record is left untouched."""
@@ -778,8 +781,13 @@ def _record_manual_application(session, job: Job) -> None:
         )
     elif existing.status == ApplicationStatus.PENDING:
         # A reopened row (waiting for a retry) that was then applied by hand.
+        earlier = existing.error_message or ""
         existing.status = ApplicationStatus.SUBMITTED
         existing.applied_at = datetime.now(timezone.utc)
+        # Marked so Undo can tell a promoted row from a new manual record.
+        existing.error_message = MARKED_BY_HAND + (
+            f"; earlier: {earlier}" if earlier else ""
+        )
 
 
 def _is_manual_application(app) -> bool:
@@ -886,12 +894,20 @@ def undo(job_id: int):
                 app is not None
                 and app.status == ApplicationStatus.SUBMITTED
                 and (app.error_message or "").startswith(
-                    ("Reopened after checking", "Retried after checking")
+                    (
+                        "Reopened after checking",
+                        "Retried after checking",
+                        MARKED_BY_HAND,
+                    )
                 )
             ):
-                # Mark applied had promoted a reopened row: put it back.
+                # Mark applied had promoted an existing row: put it back.
                 app.status = ApplicationStatus.PENDING
                 app.applied_at = None
+                message = app.error_message or ""
+                if message.startswith(MARKED_BY_HAND):
+                    _, _, earlier = message.partition("; earlier: ")
+                    app.error_message = earlier
         session.commit()
         return _toast(make_response("", 200), "Undone")
     except Exception as e:  # pragma: no cover - defensive

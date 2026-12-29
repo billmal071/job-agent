@@ -550,3 +550,19 @@ def test_a_discarded_cache_hit_rolls_back_and_is_not_decided(monkeypatch):
     assert sent.session.rollback.called  # the claim's transaction was dropped
     assert "decide" not in events  # nothing decided over the reviewer's change
     assert sent.result["skipped"] >= 1
+
+
+def test_a_new_job_survives_a_preparation_rollback(monkeypatch):
+    events: list[str] = []
+    sent = _run_pipeline_with_decisions(
+        monkeypatch,
+        ["auto_apply"],
+        True,
+        new_jobs=True,
+        events=events,
+        skills_error=RuntimeError("unreadable"),
+    )
+    assert sent.created  # the new job was created ...
+    decided = events.index("decide")
+    # ... and committed before the fallible preparation could roll it back
+    assert "commit" in events[decided : events.index("prep")]

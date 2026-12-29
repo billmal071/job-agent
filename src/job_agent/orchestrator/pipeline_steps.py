@@ -679,12 +679,18 @@ def reapply_filters(
     from job_agent.orchestrator.prefilter import prefilter_posting
 
     # Ownership is the profile *file* id, never the YAML display name.
-    owners = {profile_id} if profile_id else set()
+    from sqlalchemy import or_
+
+    owner_parts = []
+    if profile_id:
+        owner_parts.append(Job.profile_name == profile_id)
     if include_unassigned:
-        owners.add("")
-    if not owners:
+        # the same "blank" as selection and claims (whitespace-only included)
+        owner_parts.append(apply_state.blank_sql(Job.profile_name))
+    if not owner_parts:
         # No profile id: owns nothing it could prove; touch nothing.
         return {"checked": 0, "skipped": 0}
+    owner_clause = or_(*owner_parts)
     scope = None
     if platforms is not None:
         scope = [p if isinstance(p, Platform) else Platform(p) for p in platforms]
@@ -695,7 +701,7 @@ def reapply_filters(
         .where(Job.status.in_(_UNREVIEWED))
         .where(Job.bookmarked.is_(False))
         # Jobs belong to the profile that discovered them.
-        .where(Job.profile_name.in_(owners))
+        .where(owner_clause)
     )
     if scope is not None:
         stmt = stmt.where(Job.platform.in_(scope))
@@ -714,7 +720,7 @@ def reapply_filters(
                     Job.id == job.id,
                     Job.status.in_(_UNREVIEWED),
                     Job.bookmarked.is_(False),
-                    Job.profile_name.in_(owners),
+                    owner_clause,
                     *([Job.platform.in_(scope)] if scope is not None else []),
                 )
                 .values(status=JobStatus.SKIPPED, skip_reason=skip.reason[:255])
