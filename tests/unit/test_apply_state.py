@@ -3230,3 +3230,119 @@ def test_a_full_run_with_unsaved_or_late_results_never_renders_as_plain_success(
             }
         )
         assert "alert-warning" in html and "alert-success" not in html
+
+
+def test_a_closed_posting_keeps_its_reason_when_every_first_write_fails(
+    db, monkeypatch
+):
+    s, settings, path, calls = _setup_run(db, monkeypatch, job_open=False)
+    _approved(s, "alice")
+    real = apply_state.finish
+    seen = {"n": 0}
+
+    def flaky(session, attempt, **kw):
+        seen["n"] += 1
+        if seen["n"] <= 3:  # all three retries of the first write fail
+            raise RuntimeError("database is busy")
+        return real(session, attempt, **kw)
+
+    monkeypatch.setattr(apply_state, "finish", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    pipeline.apply_approved(settings, path)
+    s.expire_all()
+    msg = s.query(Application).one().error_message
+    assert msg == "Job closed before applying"  # not "database is busy"
+
+
+def test_the_interrupted_cleanup_retries_the_unconfirmed_note(db, monkeypatch):
+    def skip_then_interrupt(posting):
+        _reviewer(
+            settings,
+            lambda o, r: r.transition_status(
+                o.query(Job).one().id, JobStatus.SKIPPED, frozenset({A})
+            ),
+        )
+        raise KeyboardInterrupt
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_apply=skip_then_interrupt)
+    _approved(s, "alice")
+    real = apply_state.record_unconfirmed_note
+    seen = {"n": 0}
+
+    def flaky(*a, **k):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("database is busy")
+        return real(*a, **k)
+
+    monkeypatch.setattr(apply_state, "record_unconfirmed_note", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    assert seen["n"] == 2
+    s.expire_all()
+    assert s.query(Application).one().error_message == apply_state.UNCONFIRMED_NOTE
+
+
+def test_releasing_an_attempt_after_an_early_interrupt_is_retried(db, monkeypatch):
+    def interrupt(posting):
+        raise KeyboardInterrupt  # before anything was submitted
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_open=interrupt)
+    _approved(s, "")
+    real = apply_state.release
+    seen = {"n": 0}
+
+    def flaky(session, attempt):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt)
+
+    monkeypatch.setattr(apply_state, "release", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.apply_approved(settings, path)
+    assert seen["n"] == 2
+    row = _row(settings, s.query(Job).one().id)
+    assert row == {"status": A, "owner": "", "attempt": None, "adopted": False}
+
+
+def test_releasing_after_a_hold_stops_the_submit_is_retried(db, monkeypatch):
+    def record_submission(posting):
+        other = get_session(settings)
+        try:
+            other.add(
+                Application(
+                    job_id=other.query(Job).one().id,
+                    status=ApplicationStatus.SUBMITTED,
+                )
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    s, settings, path, calls = _setup_run(db, monkeypatch, on_open=record_submission)
+    _approved(s, "alice")
+    real = apply_state.release
+    seen = {"n": 0}
+
+    def flaky(session, attempt):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("database is busy")
+        return real(session, attempt)
+
+    monkeypatch.setattr(apply_state, "release", flaky)
+    monkeypatch.setattr(
+        "job_agent.orchestrator.pipeline_steps.time.sleep", lambda s: None
+    )
+    pipeline.apply_approved(settings, path)
+    assert calls == [] and seen["n"] == 2
+    assert _row(settings, s.query(Job).one().id)["attempt"] is None

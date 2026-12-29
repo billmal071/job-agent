@@ -196,8 +196,12 @@ def apply_to_job(
     # documents generated so far (for example after a heartbeat failure).
     resume_path = ""
     cl_path = ""
+    # The reason an outcome write is about to record. If that write fails, the
+    # fallback records this reason, never the database error text.
+    intended_error: str | None = None
     try:
         if not driver.is_job_open(posting):
+            intended_error = "Job closed before applying"
             ok = _record_outcome(
                 session, attempt, success=False, error="Job closed before applying"
             )
@@ -228,8 +232,12 @@ def apply_to_job(
         if not apply_state.heartbeat(session, attempt, lease=apply_state.SUBMIT_LEASE):
             log.info("apply_attempt_superseded", job_id=attempt.job_id)
             resolved = True
-            # If a hold (not a reviewer) stopped it, free the attempt too.
-            apply_state.release(session, attempt)
+            # If a hold (not a reviewer) stopped it, free the attempt too
+            # (retried; the lease would lapse anyway, so never fatal).
+            try:
+                _retry(lambda: apply_state.release(session, attempt), session)
+            except Exception:
+                log.error("attempt_release_failed", job_id=attempt.job_id)
             return SUPERSEDED
 
         submission_started = True
@@ -367,7 +375,7 @@ def apply_to_job(
                 error=(
                     f"{apply_state.UNCONFIRMED_NOTE}: {e}"
                     if submission_started
-                    else str(e)
+                    else (intended_error or str(e))
                 ),
             )
             resolved = True
@@ -418,14 +426,17 @@ def apply_to_job(
                     )
                     if not recorded:
                         # Superseded meanwhile: keep the uncertainty on record.
-                        apply_state.record_unconfirmed_note(
+                        _retry(
+                            lambda: apply_state.record_unconfirmed_note(
+                                session,
+                                attempt,
+                                resume_path=resume_path,
+                                cover_letter_path=cl_path,
+                            ),
                             session,
-                            attempt,
-                            resume_path=resume_path,
-                            cover_letter_path=cl_path,
                         )
                 else:  # nothing was submitted
-                    apply_state.release(session, attempt)
+                    _retry(lambda: apply_state.release(session, attempt), session)
             except Exception:
                 log.error("attempt_cleanup_failed", job_id=attempt.job_id)
                 try:
