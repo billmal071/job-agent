@@ -192,6 +192,10 @@ def apply_to_job(
     """
     resolved = False
     submission_started = False
+    # Initialised before the try so every fallback route can still record the
+    # documents generated so far (for example after a heartbeat failure).
+    resume_path = ""
+    cl_path = ""
     try:
         if not driver.is_job_open(posting):
             ok = apply_state.finish(
@@ -358,6 +362,8 @@ def apply_to_job(
                 session,
                 attempt,
                 success=False,
+                resume_path=resume_path,
+                cover_letter_path=cl_path,
                 error=(
                     f"{apply_state.UNCONFIRMED_NOTE}: {e}"
                     if submission_started

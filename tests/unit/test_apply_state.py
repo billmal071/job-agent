@@ -3150,13 +3150,16 @@ def test_a_skip_is_not_overwritten_on_a_cache_hit(db):
     assert s.query(MatchResult).count() == 1  # no copy was stored
 
 
-def test_a_discarded_match_resets_the_failure_streak_and_every_store_is_guarded():
-    import inspect
-    import re
-
-    src = inspect.getsource(pipeline.run_pipeline)
-    blocks = re.findall(r'"discarded", False\) is True:.*?continue', src, re.S)
-    assert len(blocks) == 2  # the cached-match and the AI-match paths
-    assert any("budget.fail_streak = 0" in b for b in blocks)
-    # all three paths that store a match (prefilter skip, cache hit, AI) are guarded
-    assert src.count("_match_claim(session, job, profile_id)") >= 3
+def test_a_heartbeat_failure_after_generation_keeps_the_document_paths(db, monkeypatch):
+    s, settings, path, calls = _setup_run(db, monkeypatch)
+    _approved(s, "alice")
+    monkeypatch.setattr(
+        apply_state,
+        "heartbeat",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database is busy")),
+    )
+    pipeline.apply_approved(settings, path)
+    s.expire_all()
+    app = s.query(Application).one()
+    assert app.resume_path.endswith("r.pdf") and app.cover_letter_path.endswith("c.pdf")
+    assert calls == []  # the click never happened

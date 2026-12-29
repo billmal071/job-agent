@@ -275,6 +275,8 @@ def _run_pipeline_with_decisions(
     repo_out=None,
     skills_error=None,
     repo_setup=None,
+    match_results=None,
+    cache_results=None,
 ):
     """Run run_pipeline with mocked drivers/AI/notifier; return notify_all mock."""
     from contextlib import nullcontext
@@ -348,6 +350,7 @@ def _run_pipeline_with_decisions(
     if events is not None:
         session_mock.commit.side_effect = lambda: events.append("commit")
     monkeypatch.setattr(pipeline, "get_session", lambda s: session_mock)
+    match_iter = iter(match_results) if match_results is not None else None
     monkeypatch.setattr(pipeline, "JobRepository", lambda s: repo)
     for name in (
         "MatchResultRepository",
@@ -360,7 +363,14 @@ def _run_pipeline_with_decisions(
         monkeypatch.setattr(pipeline, name, MagicMock())
     pipeline.AIClient.return_value.call_count = 0
     pipeline.JobMatcher.return_value.prefilter.return_value = None
-    monkeypatch.setattr(pipeline, "cached_match", lambda **k: None)
+    cache_iter = iter(cache_results) if cache_results is not None else None
+    monkeypatch.setattr(
+        pipeline,
+        "cached_match",
+        (lambda **k: next(cache_iter))
+        if cache_iter is not None
+        else (lambda **k: None),
+    )
     monkeypatch.setattr(pipeline, "build_candidate_summary", lambda p: "")
     monkeypatch.setattr(
         pipeline, "_open_browser", lambda *a, **k: nullcontext(MagicMock())
@@ -375,7 +385,11 @@ def _run_pipeline_with_decisions(
     monkeypatch.setattr(pipeline, "_login_driver", _login)
     monkeypatch.setattr(pipeline, "_discover_postings", lambda *a, **k: postings)
     monkeypatch.setattr(
-        pipeline, "match_job", lambda **k: SimpleNamespace(score=0.9, error=None)
+        pipeline,
+        "match_job",
+        (lambda **k: next(match_iter))
+        if match_iter is not None
+        else (lambda **k: SimpleNamespace(score=0.9, error=None)),
     )
 
     def _decide(*a, **k):
@@ -420,6 +434,7 @@ def _run_pipeline_with_decisions(
         )
     sent.jobs = jobs
     sent.created = created
+    sent.session = session_mock
     sent.apply_calls = apply_calls
     return sent
 
@@ -493,3 +508,45 @@ def test_new_jobs_stay_unowned_in_read_only_runs(monkeypatch):
         assert sent.created and sent.created[0]["profile_name"] == ""
     sent = _run_pipeline_with_decisions(monkeypatch, ["queue"], True, new_jobs=True)
     assert sent.created[0]["profile_name"] == "p"
+
+
+def _ai_error():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(score=0.0, error=True, discarded=False)
+
+
+def _discarded():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        score=0.0, error=False, prefiltered=False, discarded=True, reasoning=""
+    )
+
+
+def test_a_discarded_ai_match_resets_the_failure_streak(monkeypatch):
+    # error, error, (reviewer changed the job: discarded), error: with the
+    # reset the streak is 1,2,0,1 and the circuit breaker never trips; without
+    # it the third error would make three in a row and trip it.
+    sent = _run_pipeline_with_decisions(
+        monkeypatch,
+        ["queue"] * 4,
+        True,
+        match_results=[_ai_error(), _ai_error(), _discarded(), _ai_error()],
+    )
+    assert sent.result["circuit_breaker_trips"] == 0
+    assert sent.result["errors"] == 3
+
+
+def test_a_discarded_cache_hit_rolls_back_and_is_not_decided(monkeypatch):
+    events: list[str] = []
+    sent = _run_pipeline_with_decisions(
+        monkeypatch,
+        ["queue"],
+        True,
+        events=events,
+        cache_results=[_discarded()],
+    )
+    assert sent.session.rollback.called  # the claim's transaction was dropped
+    assert "decide" not in events  # nothing decided over the reviewer's change
+    assert sent.result["skipped"] >= 1
