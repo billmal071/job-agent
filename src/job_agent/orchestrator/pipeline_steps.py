@@ -45,8 +45,12 @@ def cached_match(
     matcher: JobMatcher,
     match_repo: MatchResultRepository,
     profile: dict,
+    claim_store=None,
 ) -> MatchScore | None:
     """Reuse the stored score of an identical job (same prompt hash), if any.
+
+    ``claim_store`` is the same guard ``match_job`` takes: if it reports the job
+    changed (a reviewer's Skip), the copy is discarded (``score.discarded``).
 
     Costs no AI call. Returns the MatchScore after storing a copy for ``job``,
     or None when the job has never been scored with this content.
@@ -55,6 +59,11 @@ def cached_match(
     prior = match_repo.get_by_content_hash(chash)
     if prior is None or prior.job_id == job.id:
         return None
+    if claim_store is not None and not claim_store():
+        log.info("job_match_discarded_job_changed", job_id=job.id)
+        return SimpleNamespace(
+            score=0.0, error=False, prefiltered=False, discarded=True, reasoning=""
+        )
     score = MatchScore(
         score=prior.score,
         reasoning=prior.reasoning,

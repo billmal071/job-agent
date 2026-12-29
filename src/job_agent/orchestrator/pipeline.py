@@ -1121,6 +1121,10 @@ def run_pipeline(
                         pre = matcher.prefilter(posting, profile)
                         reason = pre.reasoning if pre else ""
                     if reason:
+                        if not _match_claim(session, job, profile_id)():
+                            session.rollback()  # a reviewer changed it: theirs stands
+                            stats["skipped"] += 1
+                            continue
                         skip_job(job, reason)
                         stats["skipped"] += 1
                         session.commit()
@@ -1133,7 +1137,12 @@ def run_pipeline(
                         matcher=matcher,
                         match_repo=match_repo,
                         profile=profile,
+                        claim_store=_match_claim(session, job, profile_id),
                     )
+                    if getattr(score, "discarded", False) is True:
+                        session.rollback()
+                        stats["skipped"] += 1
+                        continue
                     if score is not None:
                         stats["matched"] += 1
                         stats["cache_hits"] = stats.get("cache_hits", 0) + 1
@@ -1174,6 +1183,7 @@ def run_pipeline(
                             # stands and this result is dropped.
                             session.rollback()
                             stats["skipped"] += 1
+                            budget.fail_streak = 0  # the AI call itself succeeded
                             continue
                         if score.error:
                             # Leave unscored/DISCOVERED; retried later with backoff.

@@ -3114,3 +3114,48 @@ def test_all_countries_keeps_a_narrower_qualifier():
     assert detect_regions("All countries in Europe (except UK)") == ["Europe"]
     assert detect_regions("All regions of Canada") == ["Canada"]
     assert classify_remote("All countries except US", remote_board=True) == (True, [])
+
+
+def test_a_skip_is_not_overwritten_on_a_cache_hit(db):
+    from types import SimpleNamespace
+
+    from job_agent.db.models import MatchResult
+    from job_agent.db.repository import MatchResultRepository
+    from job_agent.orchestrator.pipeline_steps import cached_match
+
+    s, settings, _ = db
+    s.add_all(
+        [_job(1, "alice", JobStatus.MATCHED), _job(2, "alice", JobStatus.DISCOVERED)]
+    )
+    s.commit()
+    first, job = s.query(Job).order_by(Job.id).all()
+    s.add(MatchResult(job_id=first.id, score=0.9, content_hash="h"))
+    s.commit()
+    s.query(Job).filter_by(id=job.id).update({Job.status: JobStatus.SKIPPED})
+    s.commit()  # the reviewer skipped it before this run stored the cached score
+    matcher = SimpleNamespace(content_hash=lambda p, pr: "h")
+    score = cached_match(
+        job=job,
+        posting=SimpleNamespace(),
+        matcher=matcher,
+        match_repo=MatchResultRepository(s),
+        profile={},
+        claim_store=pipeline._match_claim(s, job, "alice"),
+    )
+    assert score.discarded is True
+    s.rollback()
+    s.expire_all()
+    assert s.query(Job).filter_by(id=job.id).one().status == JobStatus.SKIPPED
+    assert s.query(MatchResult).count() == 1  # no copy was stored
+
+
+def test_a_discarded_match_resets_the_failure_streak_and_every_store_is_guarded():
+    import inspect
+    import re
+
+    src = inspect.getsource(pipeline.run_pipeline)
+    blocks = re.findall(r'"discarded", False\) is True:.*?continue', src, re.S)
+    assert len(blocks) == 2  # the cached-match and the AI-match paths
+    assert any("budget.fail_streak = 0" in b for b in blocks)
+    # all three paths that store a match (prefilter skip, cache hit, AI) are guarded
+    assert src.count("_match_claim(session, job, profile_id)") >= 3
