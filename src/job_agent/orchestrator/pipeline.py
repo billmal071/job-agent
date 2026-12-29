@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 
 from job_agent.ai.client import AIClient
 from job_agent.ai.cover_letter import CoverLetterGenerator
@@ -271,11 +271,38 @@ def _login_driver(
     return True
 
 
+def _match_claim(session, job, profile_id: str):
+    """Callback for ``match_job``: atomically move DISCOVERED -> MATCHED.
+
+    One conditional UPDATE on status and owner (this run's profile or unowned).
+    It returns False when the row no longer matches, so nothing is stored over
+    a reviewer's change. The ORM store that follows sets the same status.
+    """
+
+    def claim() -> bool:
+        res = session.execute(
+            update(Job)
+            .where(
+                Job.id == job.id,
+                Job.status == JobStatus.DISCOVERED,
+                or_(
+                    Job.profile_name == profile_id,
+                    apply_state.blank_sql(Job.profile_name),
+                ),
+            )
+            .values(status=JobStatus.MATCHED)
+            .execution_options(synchronize_session=False)
+        )
+        return bool(res.rowcount)
+
+    return claim
+
+
 def _owned_by_other(job, profile_id: str) -> bool:
     """A stored row owned by a different profile (blank rows stay eligible)."""
     owner = getattr(job, "profile_name", "") or ""
-    # strip() only decides "blank"; a nonblank owner is compared exactly
-    return bool(profile_id and owner.strip() and owner != profile_id)
+    # blank is decided by the shared predicate; a nonblank owner is exact
+    return bool(profile_id and not apply_state.is_blank(owner) and owner != profile_id)
 
 
 def _discover_postings(
@@ -1075,7 +1102,7 @@ def run_pipeline(
                         # Only a real run (which reviews the job) takes
                         # ownership, never Search Only or a dry run.
                         owner = job.profile_name or ""
-                        if owner.strip() and owner != profile_id:
+                        if not apply_state.is_blank(owner) and owner != profile_id:
                             # Another profile's row: left alone (never decided or
                             # skipped by this run), like reapply_filters does.
                             continue
@@ -1139,7 +1166,15 @@ def run_pipeline(
                             matcher=matcher,
                             match_repo=match_repo,
                             profile=profile,
+                            claim_store=_match_claim(session, job, profile_id),
                         )
+                        if getattr(score, "discarded", False) is True:
+                            # A reviewer changed the job while the AI ran (a
+                            # Skip, a re-approval, a new owner): their decision
+                            # stands and this result is dropped.
+                            session.rollback()
+                            stats["skipped"] += 1
+                            continue
                         if score.error:
                             # Leave unscored/DISCOVERED; retried later with backoff.
                             stats["errors"] += 1
@@ -1408,7 +1443,7 @@ def _claim_blank_owner(
     if (
         not read_only
         and profile_id
-        and not (getattr(job, "profile_name", None) or "").strip()
+        and apply_state.is_blank(getattr(job, "profile_name", None))
     ):
         if session is None:
             job.profile_name = profile_id
@@ -1420,10 +1455,7 @@ def _claim_blank_owner(
             .where(
                 Job.id == job.id,
                 # the same "blank" as the guard above: whitespace counts as blank
-                or_(
-                    func.trim(Job.profile_name, " \t\n\r") == "",
-                    Job.profile_name.is_(None),
-                ),
+                apply_state.blank_sql(Job.profile_name),
             )
             .values(profile_name=profile_id)
             .execution_options(synchronize_session=False)

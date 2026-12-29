@@ -3012,3 +3012,105 @@ def test_claiming_an_unowned_retry_does_not_hold_the_write_lock(db):
         other.commit()  # would block (lock timeout) if the claim still held it
     finally:
         other.close()
+
+
+def test_whitespace_owner_is_blank_in_selection_counts_and_claims(db):
+    from sqlalchemy import select
+
+    s, settings, _ = db
+    s.add_all(
+        [
+            _job(1, " \t\n ", A),  # a legacy whitespace owner
+            _job(2, "bob", A),
+            _job(3, "alice ", A),  # a nonblank id is exact, never trimmed
+        ]
+    )
+    s.commit()
+    got = s.scalars(
+        select(Job).where(Job.status == A, apply_state.claimable_by("alice"))
+    ).all()
+    assert [j.external_id for j in got] == ["j1"]  # not bob's, not "alice "
+    j1 = s.query(Job).filter_by(external_id="j1").one()
+    assert apply_state.effective_owner(j1) == ""
+    assert _claim(s, j1, "alice") is not None  # adopted like any blank owner
+    assert JobRepository(s).count_approved_owned_by_others("alice") == 2
+    assert apply_state.is_blank("\t\n ") and not apply_state.is_blank("alice ")
+
+
+def test_a_skip_during_matching_is_never_overwritten(db):
+    from types import SimpleNamespace
+
+    from job_agent.orchestrator.pipeline_steps import match_job
+
+    s, settings, _ = db
+    s.add(_job(1, "alice", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()
+
+    class Matcher:
+        def match(self, posting, profile):
+            # the reviewer skips the job while the AI request runs
+            other = get_session(settings)
+            other.query(Job).update({Job.status: JobStatus.SKIPPED})
+            other.commit()
+            other.close()
+            return SimpleNamespace(score=0.9, error=False, prefiltered=False)
+
+        def content_hash(self, posting, profile):
+            return "h"
+
+    stored = []
+    score = match_job(
+        job=job,
+        posting=SimpleNamespace(),
+        matcher=Matcher(),
+        match_repo=SimpleNamespace(create=lambda **k: stored.append(k)),
+        profile={},
+        claim_store=pipeline._match_claim(s, job, "alice"),
+    )
+    assert score.discarded is True and stored == []  # nothing was written
+    s.rollback()
+    s.expire_all()
+    assert s.query(Job).one().status == JobStatus.SKIPPED  # the Skip stands
+
+
+def test_an_unchanged_job_is_matched_normally(db):
+    from types import SimpleNamespace
+
+    from job_agent.orchestrator.pipeline_steps import match_job
+
+    s, settings, _ = db
+    s.add(_job(1, "", JobStatus.DISCOVERED))
+    s.commit()
+    job = s.query(Job).one()
+    matcher = SimpleNamespace(
+        match=lambda p, pr: SimpleNamespace(
+            score=0.9,
+            error=False,
+            prefiltered=False,
+            reasoning="",
+            matched_skills="",
+            missing_skills="",
+            role_fit="",
+            red_flags="",
+        ),
+        content_hash=lambda p, pr: "h",
+    )
+    stored = []
+    score = match_job(
+        job=job,
+        posting=SimpleNamespace(),
+        matcher=matcher,
+        match_repo=SimpleNamespace(create=lambda **k: stored.append(k)),
+        profile={},
+        claim_store=pipeline._match_claim(s, job, "alice"),
+    )
+    assert getattr(score, "discarded", False) is False and len(stored) == 1
+
+
+def test_all_countries_keeps_a_narrower_qualifier():
+    from job_agent.utils.job_text import classify_remote, detect_regions
+
+    assert detect_regions("All countries in Europe (except UK)") == ["Europe"]
+    assert detect_regions("All regions of Canada") == ["Canada"]
+    assert classify_remote("All countries except US", remote_board=True) == (True, [])

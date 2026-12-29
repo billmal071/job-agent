@@ -28,7 +28,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, case, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from job_agent.db.models import (
@@ -101,13 +101,22 @@ def expired_adopted_attempt(now: datetime | None = None):
     )
 
 
+BLANK_CHARS = " \t\n\r"
+
+
+def is_blank(value) -> bool:
+    """Python side of "no owner": None, empty or only whitespace characters."""
+    return not (value or "").strip(BLANK_CHARS)
+
+
+def blank_sql(column):
+    """SQL side of ``is_blank`` (same character set; the one shared predicate)."""
+    return or_(column.is_(None), func.trim(column, BLANK_CHARS) == "")
+
+
 def blank_owner(now: datetime | None = None):
     """SQL: unowned, or owned only through a lapsed adopting attempt."""
-    return or_(
-        Job.profile_name == "",
-        Job.profile_name.is_(None),
-        expired_adopted_attempt(now),
-    )
+    return or_(blank_sql(Job.profile_name), expired_adopted_attempt(now))
 
 
 def claimable_by(profile_id: str, now: datetime | None = None):
@@ -134,7 +143,8 @@ def effective_owner(job: Job, now: datetime | None = None) -> str:
         and expires <= now
     ):
         return ""
-    return getattr(job, "profile_name", "") or ""
+    owner = getattr(job, "profile_name", "") or ""
+    return "" if is_blank(owner) else owner  # nonblank ids are kept exactly
 
 
 def attempt_clear_values() -> dict:

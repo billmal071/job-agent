@@ -95,7 +95,7 @@ _EXCLUSION_RE = re.compile(
     r"\b(?:excluding|except|excl\.?|outside(?: of)?|other than|apart from|not in(?![-\s]+(?:office|person|site|house|store|branch)\b))\b"
 )
 _WORLDWIDE_RE = re.compile(
-    r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide|all\s+(?:countries|regions))\b"
+    r"\b(?:worldwide|anywhere|global(?:ly)?|world[\s-]?wide|all\s+(?:countries|regions)(?!\s+(?:in|of|within)\b))\b"
 )
 _OPEN_TO_CLOSE = {"(": ")", "[": "]"}
 _CLOSERS = frozenset(_OPEN_TO_CLOSE.values())

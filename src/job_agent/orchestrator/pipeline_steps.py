@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 from job_agent.ai.cold_email import ColdEmailGenerator
 from job_agent.ai.client import AIClient
@@ -90,8 +91,15 @@ def match_job(
     matcher: JobMatcher,
     match_repo: MatchResultRepository,
     profile: dict,
+    claim_store=None,
 ) -> object:
     """Run AI matching on a single job. Updates job status to MATCHED and stores result.
+
+    ``claim_store`` (optional) is called after the slow AI call, before anything
+    is stored: it must atomically confirm the job is still the one this run
+    started on (status, owner) and return False if a reviewer changed it, in
+    which case the result is discarded (``score.discarded``) and nothing is
+    written.
 
     If matching failed (``score.error``), nothing is stored and the job stays
     DISCOVERED so a later run can retry it.
@@ -100,6 +108,11 @@ def match_job(
     if getattr(score, "error", False) is True:
         log.warning("job_match_error_unscored", job_id=job.id, title=job.title)
         return score
+    if claim_store is not None and not claim_store():
+        log.info("job_match_discarded_job_changed", job_id=job.id)
+        return SimpleNamespace(
+            score=0.0, error=False, prefiltered=False, discarded=True, reasoning=""
+        )
     if getattr(score, "prefiltered", False) is True:
         # Decided by a cheap rule, not the AI: no fake score is stored.
         skip_job(job, score.reasoning)

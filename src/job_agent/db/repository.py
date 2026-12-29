@@ -85,8 +85,7 @@ class JobRepository:
         """APPROVED jobs owned by some profile other than ``profile_id``."""
         stmt = select(func.count()).where(
             Job.status.in_(apply_state.CLAIMABLE),
-            Job.profile_name.is_not(None),
-            Job.profile_name != "",
+            ~apply_state.blank_sql(Job.profile_name),
             Job.profile_name != profile_id,
             ~apply_state.expired_adopted_attempt(),
         )
