@@ -38,17 +38,26 @@ def client(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "auto,review",
-    [("5", "0.7"), ("nan", "0.7"), ("0.9", "-1"), ("0.6", "0.8")],
+    [
+        ("5", "0.7"),
+        ("nan", "0.7"),
+        ("0.9", "-1"),
+        ("0.6", "0.8"),
+        ("high", "0.7"),
+        ("0.9", "0,7"),
+    ],
 )
 def test_invalid_thresholds_rejected(client, auto, review):
     before = (
         client.settings.matching.auto_apply_threshold,
         client.settings.matching.review_threshold,
     )
-    client.post(
+    resp = client.post(
         "/settings/thresholds",
         data={"auto_apply_threshold": auto, "review_threshold": review},
+        follow_redirects=True,
     )
+    assert b"Thresholds updated" not in resp.data
     after = (
         client.settings.matching.auto_apply_threshold,
         client.settings.matching.review_threshold,
@@ -64,6 +73,20 @@ def test_valid_thresholds_saved(client):
     )
     assert client.settings.matching.auto_apply_threshold == 0.85
     assert client.settings.matching.review_threshold == 0.65
+    assert client.env.read_text().splitlines() == [
+        "JOB_AGENT_MATCHING__AUTO_APPLY_THRESHOLD=0.85",
+        "JOB_AGENT_MATCHING__REVIEW_THRESHOLD=0.65",
+    ]
+
+
+def test_blank_threshold_keeps_its_value_but_is_still_compared(client):
+    client.settings.matching.auto_apply_threshold = 0.8
+    client.settings.matching.review_threshold = 0.7
+    client.post("/settings/thresholds", data={"auto_apply_threshold": "0.6"})
+    assert client.settings.matching.auto_apply_threshold == 0.8
+    client.post("/settings/thresholds", data={"auto_apply_threshold": "0.75"})
+    assert client.settings.matching.auto_apply_threshold == 0.75
+    assert client.settings.matching.review_threshold == 0.7
 
 
 def test_openai_provider_saved(client):
@@ -76,13 +99,20 @@ def test_openai_provider_saved(client):
     assert "JOB_AGENT_AI_PROVIDER=openai" in client.env.read_text()
 
 
-def test_multiline_secret_rejected(client):
-    client.post(
-        "/settings/ai-provider",
-        data={"ai_provider": "groq", "groq_api_key": "abc\nJOB_AGENT_X=1"},
-    )
+@pytest.mark.parametrize("sep", ["\n", "\r", "\x0b", "\x85", "\u2028"])
+@pytest.mark.parametrize(
+    "path,field,extra",
+    [
+        ("/settings/ai-provider", "groq_api_key", {"ai_provider": "groq"}),
+        ("/settings/email", "smtp_password", {"smtp_user": "me@example.com"}),
+    ],
+)
+def test_multiline_secret_rejected(client, path, field, extra, sep):
+    before = (client.settings.ai_provider, client.settings.smtp_user)
+    client.post(path, data={**extra, field: f"abc{sep}JOB_AGENT_X=1"})
     assert not client.env.exists()
-    assert client.settings.groq_api_key == ""
+    assert getattr(client.settings, field) == ""
+    assert (client.settings.ai_provider, client.settings.smtp_user) == before
 
 
 def test_groq_default_model_is_not_the_retired_one():
@@ -100,9 +130,11 @@ def test_flush_does_not_keep_process_alive_for_hung_endpoint(monkeypatch):
     monkeypatch.setattr("job_agent.notifications.notify_all", hang)
     c = AlertCollector(Settings(_env_file=None))
     c.add(JobAlert("queued", 1, "t", "c", "greenhouse", "u", 0.8))
-    start = time.monotonic()
-    c.flush()
-    assert time.monotonic() - start < 5
-    worker = [t for t in threading.enumerate() if t.name == "notify"]
-    assert worker and all(t.daemon for t in worker)
-    release.set()
+    try:
+        start = time.monotonic()
+        c.flush()
+        assert time.monotonic() - start < 5
+        worker = [t for t in threading.enumerate() if t.name == "notify"]
+        assert worker and all(t.daemon for t in worker)
+    finally:
+        release.set()

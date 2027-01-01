@@ -47,9 +47,17 @@ _PROVIDER_KEY_FIELDS = {
 }
 
 
+def _is_single_line(value: str) -> bool:
+    """False if ``value`` would spill onto another line of the .env file.
+
+    Uses ``splitlines`` because that is how the file is split when rewritten.
+    """
+    return value.splitlines() in ([], [value])
+
+
 def _write_env_var(key: str, value: str) -> None:
     """Update or append a key=value in the project .env file."""
-    if "\n" in value or "\r" in value:
+    if not _is_single_line(value):
         raise ValueError("Value must be a single line")
     if _ENV_PATH.exists():
         lines = _ENV_PATH.read_text().splitlines(keepends=True)
@@ -227,19 +235,32 @@ def delete_credentials():
         session.close()
 
 
+def _threshold_from_form(field: str) -> float | None:
+    """Posted threshold, or None when left blank; ValueError when invalid.
+
+    The form's min/max are not enforced for direct posts.
+    """
+    raw = request.form.get(field, "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if not 0.0 <= value <= 1.0:  # also rejects NaN
+        raise ValueError(f"{field} out of range")
+    return value
+
+
 @bp.route("/thresholds", methods=["POST"])
 def update_thresholds():
     """Update matching score thresholds."""
     settings = current_app.config["SETTINGS"]
 
-    auto_apply = request.form.get("auto_apply_threshold", type=float)
-    review = request.form.get("review_threshold", type=float)
+    try:
+        auto_apply = _threshold_from_form("auto_apply_threshold")
+        review = _threshold_from_form("review_threshold")
+    except ValueError:
+        flash("Thresholds must be numbers between 0 and 1.", "danger")
+        return redirect(url_for("settings_page.index"))
 
-    # Server-side bounds: the form's min/max are not enforced for direct posts.
-    for value in (auto_apply, review):
-        if value is not None and not (0.0 <= value <= 1.0):  # also rejects NaN
-            flash("Thresholds must be between 0 and 1.", "danger")
-            return redirect(url_for("settings_page.index"))
     eff_auto = (
         settings.matching.auto_apply_threshold if auto_apply is None else auto_apply
     )
@@ -272,7 +293,7 @@ def update_ai_provider():
         flash(f"Invalid AI provider: {provider}", "danger")
         return redirect(url_for("settings_page.index"))
 
-    if any(("\n" in v or "\r" in v) for v in request.form.values()):
+    if not all(_is_single_line(v) for v in request.form.values()):
         flash("Values must be a single line.", "danger")
         return redirect(url_for("settings_page.index"))
 
@@ -316,7 +337,7 @@ def update_email():
     """Update SMTP / email settings."""
     settings = current_app.config["SETTINGS"]
 
-    if any(("\n" in v or "\r" in v) for v in request.form.values()):
+    if not all(_is_single_line(v) for v in request.form.values()):
         flash("Values must be a single line.", "danger")
         return redirect(url_for("settings_page.index"))
 

@@ -18,7 +18,8 @@ matching:
   model: ""
   # Gemini thinking effort for matching: off | low | medium | high | default.
   # gemini-flash-latest can take 20-45s per call with dynamic thinking; "low"
-  # caps it. Ignored by other providers.
+  # caps it. Groq's gpt-oss models use low/medium/high and treat off/default as
+  # low. Ignored by other providers.
   thinking_effort: "low"
 
 discovery:

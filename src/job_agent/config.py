@@ -26,8 +26,9 @@ class MatchingConfig(BaseModel):
     # Global AI budget per run, shared across all platforms (see default.yaml)
     max_ai_calls_per_run: int = 20
     # Gemini thinking effort for matching: off | low | medium | high | default
-    # ("default" leaves the model's dynamic thinking untouched). Ignored by
-    # other providers.
+    # ("default" leaves the model's dynamic thinking untouched). Groq's gpt-oss
+    # models use low/medium/high and treat off/default as low. Ignored by other
+    # providers.
     thinking_effort: str = "low"
 
 

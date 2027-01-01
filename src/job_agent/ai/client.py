@@ -50,6 +50,8 @@ API_URLS = {
 # Groq reasoning models (gpt-oss) count reasoning tokens against max_tokens, so a
 # small cap can be spent entirely on reasoning and return empty content. We set
 # a low reasoning_effort and add headroom on top of the caller's answer budget.
+# The headroom is sized for low effort: only matching passes a higher one, and its
+# 4096-token budget already leaves room for the extra reasoning.
 GROQ_REASONING_PREFIXES = ("openai/gpt-oss",)
 GROQ_REASONING_HEADROOM = 512
 GROQ_MAX_OUTPUT_TOKENS = 65536
@@ -188,7 +190,9 @@ class AIClient:
         """Send a completion request with retry logic and provider fallback.
 
         ``effort`` (off/low/medium/high) caps Gemini's thinking budget for
-        latency-sensitive calls such as matching; other providers ignore it.
+        latency-sensitive calls such as matching. Groq's gpt-oss models take
+        low/medium/high as ``reasoning_effort`` (anything else means low);
+        other providers ignore it.
         ``seed`` makes sampling reproducible where the provider supports it.
 
         The configured provider is tried first, then each available entry of

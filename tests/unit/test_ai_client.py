@@ -320,6 +320,24 @@ class TestGroqReasoningModel:
         assert "reasoning_effort" not in payload
         assert payload["max_tokens"] == 128
 
+    def test_openai_provider_pointed_at_groq_sends_one_token_field(self):
+        client = AIClient(
+            _settings(
+                ai_provider="openai",
+                openai_api_key="k",
+                openai_base_url="https://api.groq.com/openai/v1/",
+                openai_model="openai/gpt-oss-120b",
+            )
+        )
+        resp = MagicMock()
+        resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        with patch.object(client._http, "post", return_value=resp) as post:
+            client.complete("hi", max_tokens=128)
+        payload = post.call_args.kwargs["json"]
+        assert payload["max_completion_tokens"] == 128 + 512
+        assert "max_tokens" not in payload
+        assert payload["reasoning_effort"] == "low"
+
     def test_dispatch_passes_effort_through(self):
         client = AIClient(_settings(ai_provider="groq"))
         with patch.object(client, "_complete_openai_compat", return_value="ok") as m:
