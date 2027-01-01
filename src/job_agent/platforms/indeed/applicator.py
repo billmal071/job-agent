@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from job_agent.utils.logging import safe_url
 from job_agent.ai.screening import FormField
 from job_agent.browser.humanizer import human_delay
 from job_agent.platforms.base import JobPosting
@@ -25,7 +26,7 @@ class IndeedApplicator(BaseApplicator):
         # If we were redirected to an external ATS already (rc/clk URLs do this),
         # handle it immediately
         if "indeed.com" not in self.page.url:
-            log.info("external_ats_redirect", url=self.page.url)
+            log.info("external_ats_redirect", url=safe_url(self.page.url))
             from job_agent.platforms.external_ats import ExternalATSApplicator
 
             ats_applicator = ExternalATSApplicator(self.page, self._get_answerer())
@@ -69,7 +70,7 @@ class IndeedApplicator(BaseApplicator):
 
         # Indeed may redirect to company ATS after clicking apply
         if "indeed.com" not in self.page.url:
-            log.info("external_ats_redirect", url=self.page.url)
+            log.info("external_ats_redirect", url=safe_url(self.page.url))
             from job_agent.platforms.external_ats import ExternalATSApplicator
 
             ats = ExternalATSApplicator(self.page, self._get_answerer())

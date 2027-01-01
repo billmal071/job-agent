@@ -234,3 +234,40 @@ def test_prefilter_posting_respects_config():
     assert prefilter_posting(p, profile, off).code == "region"
     none = DiscoveryConfig(seniority_filter=False, region_filter=False)
     assert prefilter_posting(p, profile, none) is None
+
+
+def test_detect_regions_countries_and_exclusions():
+    assert detect_regions("Luxor, Egypt") == ["Africa"]
+    assert detect_regions("Remote (excluding Nigeria)") == []
+
+
+def test_remote_board_region_exclusion_and_concrete_country():
+    from job_agent.utils.job_text import classify_remote
+
+    assert classify_remote("US (except Alaska)", remote_board=True)[0] is True
+    assert classify_remote("Luxor, Egypt", remote_board=True)[0] is False
+    assert classify_remote("Africa", remote_board=True)[0] is True
+
+
+def test_detect_regions_keeps_affirmative_before_exclusion():
+    from job_agent.utils.job_text import detect_regions
+
+    assert detect_regions("Remote - US (except Alaska)") == ["US"]
+    assert detect_regions("Worldwide (excluding US)") == []
+    assert detect_regions("excluding Nigeria") == []
+    assert detect_regions("Remote - US (except Alaska), Canada") == ["US", "Canada"]
+    assert detect_regions("Remote - Worldwide (excluding US), Canada") == []
+    assert detect_regions("Remote (US only, except Alaska)") == ["US"]
+    assert detect_regions("Remote - US (except Alaska (AK)), Canada") == [
+        "US",
+        "Canada",
+    ]
+
+
+def test_excluded_region_is_not_a_remote_signal():
+    from job_agent.utils.job_text import classify_remote
+
+    assert (
+        classify_remote("Luxor, Egypt (excluding Europe)", remote_board=True)[0]
+        is False
+    )

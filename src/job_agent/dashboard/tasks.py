@@ -28,6 +28,10 @@ class TaskInfo:
     error: str | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     progress: dict = field(default_factory=dict)
+    group: str | None = None
+    # True from start until the worker function returns: a cancelled task
+    # still holds its name/group until its thread has really stopped.
+    worker_alive: bool = True
 
 
 _current = threading.local()
@@ -45,18 +49,34 @@ class TaskRunner:
         return self._start(name, fn, args, kwargs, exclusive=False)[0]
 
     def run_exclusive(
-        self, name: str, fn: Callable, *args: Any, **kwargs: Any
+        self,
+        name: str,
+        fn: Callable,
+        *args: Any,
+        exclusive_group: str | None = None,
+        **kwargs: Any,
     ) -> tuple[str, bool]:
-        """Start ``fn`` unless a task with this name is already running.
+        """Start ``fn`` unless a task with this name (or group) is already running.
+
+        ``exclusive_group`` makes tasks with different names (e.g. one per
+        profile) exclude each other.
 
         The check and the registration happen under one lock, so concurrent
         requests cannot both start. Returns (task_id, started); when not
         started, task_id is the already-running task.
         """
-        return self._start(name, fn, args, kwargs, exclusive=True)
+        return self._start(
+            name, fn, args, kwargs, exclusive=True, group=exclusive_group
+        )
 
     def _start(
-        self, name: str, fn: Callable, args: tuple, kwargs: dict, exclusive: bool
+        self,
+        name: str,
+        fn: Callable,
+        args: tuple,
+        kwargs: dict,
+        exclusive: bool,
+        group: str | None = None,
     ) -> tuple[str, bool]:
         task_id = uuid.uuid4().hex[:12]
         info = TaskInfo(
@@ -64,18 +84,30 @@ class TaskRunner:
             name=name,
             status=TaskStatus.RUNNING,
             started_at=datetime.now(timezone.utc),
+            group=group,
         )
         with self._lock:
             if exclusive:
                 for t in self._tasks.values():
-                    if t.name == name and t.status == TaskStatus.RUNNING:
+                    if t.worker_alive and (
+                        t.name == name or (group is not None and t.group == group)
+                    ):
                         return t.task_id, False
             self._tasks[task_id] = info
 
         thread = threading.Thread(
             target=self._execute, args=(task_id, fn, args, kwargs), daemon=True
         )
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            # The worker never ran: release the reservation and mark it failed.
+            with self._lock:
+                info.worker_alive = False
+                info.status = TaskStatus.FAILED
+                info.error = "Could not start the worker thread"
+                info.finished_at = datetime.now(timezone.utc)
+            raise
         return task_id, True
 
     def is_running(self, name: str) -> bool:
@@ -113,6 +145,10 @@ class TaskRunner:
                 task.finished_at = datetime.now(timezone.utc)
         finally:
             _current.task_id = None
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is not None:
+                    task.worker_alive = False
 
     def cancel(self, task_id: str) -> bool:
         """Signal cancellation for a running task."""

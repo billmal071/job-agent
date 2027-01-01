@@ -103,6 +103,19 @@ class TestDecideJob:
         assert decision == "auto_apply"
         assert job.status == JobStatus.AUTO_APPROVED
 
+    def test_dry_run_never_records_an_auto_approval(self, settings):
+        from job_agent.orchestrator.pipeline_steps import decide_job
+
+        mock_score = MagicMock()
+        mock_score.score = 90.0
+        job = MagicMock()
+        settings.matching.auto_apply_threshold = 80
+        settings.matching.review_threshold = 50
+        settings.agent.dry_run = True
+
+        assert decide_job(job, mock_score, settings) == "auto_apply"
+        assert job.status == JobStatus.QUEUED  # never a claimable AUTO_APPROVED
+
     def test_queue_between_thresholds(self, settings):
         from job_agent.orchestrator.pipeline_steps import decide_job
 
@@ -135,13 +148,13 @@ class TestDecideJob:
 
 
 class TestApplyToJob:
-    def test_success_sets_applied_status(self, db_session, settings):
+    def test_success_sets_applied_status(self, db_session, settings, tmp_path):
+        from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
-        from job_agent.db.repository import ApplicationRepository, JobRepository
+        from job_agent.db.repository import JobRepository
 
         job_repo = JobRepository(db_session)
-        app_repo = ApplicationRepository(db_session)
 
         posting = JobPosting(
             external_id="ext-1",
@@ -161,7 +174,15 @@ class TestApplyToJob:
             description=posting.description,
             url=posting.url,
         )
+        job.status = JobStatus.APPROVED
         db_session.commit()
+        attempt = apply_state.claim(
+            db_session,
+            job.id,
+            expected_owner="",
+            profile_id="",
+        )
+        assert attempt is not None
 
         mock_driver = MagicMock()
         mock_driver.apply.return_value = True
@@ -176,21 +197,25 @@ class TestApplyToJob:
             driver=mock_driver,
             resume_tailor=mock_resume_tailor,
             cover_letter_gen=mock_cl_gen,
-            app_repo=app_repo,
+            session=db_session,
+            attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )
 
-        assert result is True
+        assert result == "applied"
+        db_session.refresh(job)
         assert job.status == JobStatus.APPLIED
+        assert job.application.status.value == "submitted"
 
-    def test_failure_sets_apply_failed(self, db_session, settings):
+    def test_failure_sets_apply_failed(self, db_session, settings, tmp_path):
+        from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
-        from job_agent.db.repository import ApplicationRepository, JobRepository
+        from job_agent.db.repository import JobRepository
 
         job_repo = JobRepository(db_session)
-        app_repo = ApplicationRepository(db_session)
 
         posting = JobPosting(
             external_id="ext-2",
@@ -210,7 +235,15 @@ class TestApplyToJob:
             description=posting.description,
             url=posting.url,
         )
+        job.status = JobStatus.APPROVED
         db_session.commit()
+        attempt = apply_state.claim(
+            db_session,
+            job.id,
+            expected_owner="",
+            profile_id="",
+        )
+        assert attempt is not None
 
         mock_driver = MagicMock()
         mock_driver.apply.return_value = False
@@ -225,21 +258,24 @@ class TestApplyToJob:
             driver=mock_driver,
             resume_tailor=mock_resume_tailor,
             cover_letter_gen=mock_cl_gen,
-            app_repo=app_repo,
+            session=db_session,
+            attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )
 
-        assert result is False
+        assert result == "failed"
+        db_session.refresh(job)
         assert job.status == JobStatus.APPLY_FAILED
 
-    def test_cover_letter_failure_continues(self, db_session, settings):
+    def test_cover_letter_failure_continues(self, db_session, settings, tmp_path):
+        from job_agent.db import apply_state
         from job_agent.orchestrator.pipeline_steps import apply_to_job
         from job_agent.platforms.base import JobPosting
-        from job_agent.db.repository import ApplicationRepository, JobRepository
+        from job_agent.db.repository import JobRepository
 
         job_repo = JobRepository(db_session)
-        app_repo = ApplicationRepository(db_session)
 
         posting = JobPosting(
             external_id="ext-3",
@@ -259,7 +295,15 @@ class TestApplyToJob:
             description=posting.description,
             url=posting.url,
         )
+        job.status = JobStatus.APPROVED
         db_session.commit()
+        attempt = apply_state.claim(
+            db_session,
+            job.id,
+            expected_owner="",
+            profile_id="",
+        )
+        assert attempt is not None
 
         mock_driver = MagicMock()
         mock_driver.apply.return_value = True
@@ -274,13 +318,17 @@ class TestApplyToJob:
             driver=mock_driver,
             resume_tailor=mock_resume_tailor,
             cover_letter_gen=mock_cl_gen,
-            app_repo=app_repo,
+            session=db_session,
+            attempt=attempt,
+            document_dir=tmp_path,
             candidate_summary="Python dev",
             matched_skills=["Python"],
         )
 
-        assert result is True
+        assert result == "applied"
+        db_session.refresh(job)
         assert job.status == JobStatus.APPLIED
+        assert job.application.status.value == "submitted"
         mock_driver.apply.assert_called_once()
 
 

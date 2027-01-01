@@ -6,6 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import Browser, BrowserContext, Playwright, sync_playwright
 
+from job_agent.utils.logging import safe_url
 from job_agent.browser.stealth import apply_stealth
 from job_agent.config import Settings
 from job_agent.utils.logging import get_logger
@@ -61,12 +62,12 @@ class BrowserManager:
             self._playwright.stop()
             self._playwright = None
             raise RuntimeError(
-                f"Cannot connect to Chrome at {cdp_url}. "
+                "Cannot connect to Chrome at the configured CDP endpoint. "
                 "Launch Chrome with remote debugging:\n"
                 "  google-chrome --remote-debugging-port=9222\n"
                 "Then retry the job-agent command."
             ) from e
-        log.info("cdp_connected", url=cdp_url)
+        log.info("cdp_connected")
 
     def _camoufox_cached(self) -> bool:
         """True if Camoufox is already downloaded.
@@ -99,8 +100,17 @@ class BrowserManager:
         if self.settings.browser.proxy:
             kwargs["proxy"] = {"server": self.settings.browser.proxy}
 
-        self._camoufox_ctx = Camoufox(**kwargs)
-        self._browser = self._camoufox_ctx.__enter__()
+        ctx = Camoufox(**kwargs)
+        try:
+            self._browser = ctx.__enter__()
+        except Exception:
+            # __enter__ skips __exit__ on failure; stop the driver it started.
+            try:
+                ctx.__exit__(None, None, None)
+            except Exception:
+                pass  # keep the original launch error
+            raise
+        self._camoufox_ctx = ctx
         log.info("camoufox_started", headless=self.settings.browser.headless)
 
     def _start_playwright(self) -> None:
@@ -130,7 +140,13 @@ class BrowserManager:
         except Exception as e:
             log.warning("chrome_launch_failed_trying_chromium", error=str(e))
             kwargs.pop("channel", None)
-            self._browser = self._playwright.chromium.launch(**kwargs)
+            try:
+                self._browser = self._playwright.chromium.launch(**kwargs)
+            except Exception:
+                # __enter__ failing means close() never runs: stop the driver.
+                self._playwright.stop()
+                self._playwright = None
+                raise
         log.info("browser_started", headless=self.settings.browser.headless)
 
     def get_context(self, name: str = "default") -> BrowserContext:
@@ -233,7 +249,7 @@ class BrowserManager:
         for ctx in self._browser.contexts:
             for page in ctx.pages:
                 if domain in page.url:
-                    log.info("cdp_reusing_page", domain=domain, url=page.url[:80])
+                    log.info("cdp_reusing_page", domain=domain, url=safe_url(page.url))
                     return page
         return None
 
