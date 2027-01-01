@@ -31,7 +31,7 @@ PROVIDER_OLLAMA = "ollama"
 DEFAULT_MODELS = {
     PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
     PROVIDER_GEMINI: "gemini-flash-latest",  # overridden by settings.gemini_model
-    PROVIDER_GROQ: "llama-3.3-70b-versatile",
+    PROVIDER_GROQ: "openai/gpt-oss-120b",  # llama-3.3-70b-versatile was retired
     PROVIDER_OPENROUTER: "google/gemini-2.0-flash-exp:free",
     PROVIDER_OPENAI: "gpt-6-luna",  # overridden by settings.openai_model
     PROVIDER_OLLAMA: "llama3.1",
@@ -45,6 +45,17 @@ API_URLS = {
     PROVIDER_OPENAI: "https://api.openai.com/v1",  # overridden by settings.openai_base_url
     PROVIDER_OLLAMA: "http://localhost:11434",  # overridden by settings.ollama_url
 }
+
+
+# Groq reasoning models (gpt-oss) count reasoning tokens against max_tokens, so a
+# small cap can be spent entirely on reasoning and return empty content. We set
+# a low reasoning_effort and add headroom on top of the caller's answer budget.
+# The headroom is sized for low effort: only matching passes a higher one, and its
+# 4096-token budget already leaves room for the extra reasoning.
+GROQ_REASONING_PREFIXES = ("openai/gpt-oss",)
+GROQ_REASONING_HEADROOM = 512
+GROQ_MAX_OUTPUT_TOKENS = 65536
+GROQ_REASONING_EFFORTS = ("low", "medium", "high")
 
 
 # Upper bound on a single rate-limit sleep; honours a provider's Retry-After.
@@ -179,7 +190,9 @@ class AIClient:
         """Send a completion request with retry logic and provider fallback.
 
         ``effort`` (off/low/medium/high) caps Gemini's thinking budget for
-        latency-sensitive calls such as matching; other providers ignore it.
+        latency-sensitive calls such as matching. Groq's gpt-oss models take
+        low/medium/high as ``reasoning_effort`` (anything else means low);
+        other providers ignore it.
         ``seed`` makes sampling reproducible where the provider supports it.
 
         The configured provider is tried first, then each available entry of
@@ -377,7 +390,7 @@ class AIClient:
         else:
             raise ValueError(f"Unknown provider: {prov}")
         return self._complete_openai_compat(
-            base, key, prompt, system, max_tokens, temperature, seed=seed
+            base, key, prompt, system, max_tokens, temperature, seed=seed, effort=effort
         )
 
     @staticmethod
@@ -524,6 +537,7 @@ class AIClient:
         max_tokens: int,
         temperature: float,
         seed: int | None = None,
+        effort: str | None = None,
     ) -> str:
         """Complete using OpenAI-compatible API (Groq, OpenRouter, etc.)."""
         url = f"{base_url}/chat/completions"
@@ -549,6 +563,21 @@ class AIClient:
             payload["temperature"] = temperature
         if seed is not None:
             payload["seed"] = seed
+        if base_url == API_URLS[PROVIDER_GROQ] and self.model.lower().startswith(
+            GROQ_REASONING_PREFIXES
+        ):
+            level = (effort or "").lower()
+            payload["reasoning_effort"] = (
+                level if level in GROQ_REASONING_EFFORTS else "low"
+            )
+            budget = min(GROQ_MAX_OUTPUT_TOKENS, max_tokens + GROQ_REASONING_HEADROOM)
+            # provider=openai pointed at Groq sends max_completion_tokens; keep
+            # a single token field either way.
+            payload[
+                "max_completion_tokens"
+                if self.provider == PROVIDER_OPENAI
+                else "max_tokens"
+            ] = budget
 
         resp = self._http.post(url, json=payload, headers=headers)
         resp.raise_for_status()

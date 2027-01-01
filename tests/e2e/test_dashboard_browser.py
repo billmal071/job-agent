@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from job_agent.db.models import Job, JobStatus
+from job_agent.db.models import AgentRun, Job, JobStatus, RunStatus
 from job_agent.db.session import get_session
 
 
@@ -126,6 +126,135 @@ def test_mark_applied_removes_card_and_undo_restores(page, server):
     page.click(".toast-undo")
     page.wait_for_selector(".job-card:has-text('Epsilon API Role')")
     assert status_of(settings, "Epsilon API Role") == JobStatus.QUEUED
+
+
+def test_undo_refresh_does_not_override_newer_selection(page, server):
+    base, settings, _ = server
+    page.goto(base + "/")
+    card = page.locator(".job-card", has_text="Epsilon API Role")
+    card.locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function(
+        "![...document.querySelectorAll('.job-card')]"
+        ".some(c => c.textContent.includes('Epsilon API Role'))"
+    )
+    # Make the first card the keyboard selection, then simulate the user
+    # selecting a different card right after the undo refresh swapped the list
+    # (this listener is on the target, so it runs before the restore on body).
+    page.evaluate(
+        """() => {
+          const cards = () => [...document.querySelectorAll('.job-card')];
+          cards().forEach(c => c.classList.remove('active'));
+          cards()[0].classList.add('active');
+        }"""
+    )
+    page.evaluate(
+        """() => {
+          const res = document.getElementById('feed-results');
+          res.addEventListener('htmx:afterSettle', () => {
+            const cs = [...document.querySelectorAll('.job-card')];
+            cs.forEach(c => c.classList.remove('active'));
+            cs[cs.length - 1].classList.add('active');
+            window.__newer = cs[cs.length - 1].dataset.jobId;
+          }, { once: true });
+        }"""
+    )
+    page.click(".toast-undo")
+    page.wait_for_function("window.__newer")
+    page.wait_for_timeout(200)
+    active = page.eval_on_selector_all(
+        ".job-card.active", "els => els.map(e => e.dataset.jobId)"
+    )
+    assert active == [page.evaluate("window.__newer")]
+
+
+def test_undo_refresh_keeps_selection_made_before_swap(page, server):
+    base, settings, _ = server
+    page.goto(base + "/")
+    card = page.locator(".job-card", has_text="Epsilon API Role")
+    card.locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function(
+        "![...document.querySelectorAll('.job-card')]"
+        ".some(c => c.textContent.includes('Epsilon API Role'))"
+    )
+    page.evaluate(
+        """() => {
+          const cards = () => [...document.querySelectorAll('.job-card')];
+          cards().forEach(c => c.classList.remove('active'));
+          cards()[0].classList.add('active');
+          // Selection made while the refresh is in flight, just before the
+          // swap (this listener runs before the capture listener on body).
+          document.getElementById('feed-results').addEventListener(
+            'htmx:beforeSwap', () => {
+              const cs = cards();
+              cs.forEach(c => c.classList.remove('active'));
+              cs[cs.length - 1].classList.add('active');
+              window.__before = cs[cs.length - 1].dataset.jobId;
+            }, { once: true });
+        }"""
+    )
+    page.click(".toast-undo")
+    page.wait_for_function("window.__before")
+    page.wait_for_timeout(300)
+    active = page.eval_on_selector_all(
+        ".job-card.active", "els => els.map(e => e.dataset.jobId)"
+    )
+    assert active == [page.evaluate("window.__before")]
+
+
+def test_save_during_undo_refresh_keeps_the_saved_card_selected(page, server):
+    base, _, _ = server
+    page.goto(base + "/")
+    page.locator(".job-card", has_text="Epsilon API Role").locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function("document.querySelectorAll('.job-card').length === 4")
+    # Nothing is selected when Undo is clicked; the list refresh is held back.
+    page.evaluate(
+        "document.querySelectorAll('.job-card').forEach(c => c.classList.remove('active'))"
+    )
+    held = []
+    page.route(
+        lambda url: url.split("?")[0] == base + "/", lambda route: held.append(route)
+    )
+    with page.expect_request(lambda r: r.url.split("?")[0] == base + "/"):
+        page.click(".toast-undo")
+    card = page.locator(".job-card", has_text="Gamma Analyst")
+    # A swap inside the list while the refresh is pending must not use it up.
+    with page.expect_response("**/save"):
+        card.locator(".save-btn").click()
+    page.wait_for_selector(".job-card .save-btn[aria-pressed=true]")
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+    held[0].continue_()
+    page.wait_for_selector(".job-card:has-text('Epsilon API Role')")
+    page.wait_for_selector(".job-card.active")
+    active = page.locator(".job-card.active")
+    assert active.count() == 1 and "Gamma Analyst" in active.inner_text()
+    assert page.errors == []
+
+
+def test_failed_undo_refresh_does_not_select_a_card_later(page, server):
+    base, _, _ = server
+    page.goto(base + "/")
+    page.locator(".job-card", has_text="Epsilon API Role").locator(".act-mark").click()
+    page.wait_for_selector(".toast-undo")
+    page.wait_for_function("document.querySelectorAll('.job-card').length === 4")
+    page.locator(".job-card").first.evaluate("c => c.classList.add('active')")
+
+    def is_list(url):
+        return url.split("?")[0] == base + "/"
+
+    page.route(is_list, lambda route: route.fulfill(status=500, body="busy"))
+    with page.expect_response(lambda r: is_list(r.url)):
+        page.click(".toast-undo")
+    page.unroute(is_list)
+    page.wait_for_selector(".toast-danger")
+    # A filter change shows a new list, which starts without a selection.
+    page.select_option("#f-sort", "newest")
+    page.wait_for_selector(".job-card:has-text('Epsilon API Role')")
+    page.wait_for_timeout(200)
+    assert page.locator(".job-card.active").count() == 0
 
 
 def test_queue_page_undo_without_filter_form(page, server):
@@ -316,3 +445,30 @@ def test_no_horizontal_overflow_at_phone_widths(browser, server):
         scroll = pg.evaluate("document.documentElement.scrollWidth")
         ctx.close()
         assert scroll <= width, (path, width, scroll)
+
+
+def test_runs_list_shows_status_and_reason_on_phones(browser, server):
+    base, settings, _ = server
+    session = get_session(settings)
+    session.add(
+        AgentRun(
+            status=RunStatus.FAILED,
+            platform="linkedin",
+            error_message="Login was refused by the platform, check the credentials",
+        )
+    )
+    session.commit()
+    session.close()
+    for width in (390, 320):
+        ctx = browser.new_context(viewport={"width": width, "height": 800})
+        pg = ctx.new_page()
+        pg.goto(base + "/runs/")
+        heads = pg.locator(".runs-table th:visible").all_inner_texts()
+        rights = pg.evaluate(
+            """() => ['.badge-red', '.run-reason'].map(sel =>
+                document.querySelector('.runs-table ' + sel)
+                  .getBoundingClientRect().right)"""
+        )
+        ctx.close()
+        assert heads == ["Run", "Started", "Status"]
+        assert max(rights) <= width, (width, rights)

@@ -196,6 +196,28 @@
   window.addEventListener('popstate', syncFiltersFromUrl);
   document.body.addEventListener('htmx:historyRestore', syncFiltersFromUrl);
 
+  // ---- Keep the keyboard selection when the same list is re-rendered ----
+  // Undo, a refused action and a finished run refresh through "feedrefresh".
+  // The selection is read right before the swap, so one made while the request
+  // was pending is the one kept. A filter change is a new list: nothing is kept.
+  var keepId = null;
+  function isFeedRefresh(d) {
+    var ev = d.requestConfig && d.requestConfig.triggeringEvent;
+    return !!(ev && ev.type === 'feedrefresh' && d.target && d.target.id === 'feed-results');
+  }
+  document.body.addEventListener('htmx:beforeSwap', function (e) {
+    if (!isFeedRefresh(e.detail)) return;
+    var cur = document.querySelector('.job-card.active');
+    keepId = cur ? cur.dataset.jobId : null;
+  });
+  document.body.addEventListener('htmx:afterSettle', function (e) {
+    if (!keepId || !isFeedRefresh(e.detail)) return;
+    var card = cardFor(keepId);
+    keepId = null;
+    // Never override a selection made after the swap.
+    if (card && !document.querySelector('.job-card.active')) card.classList.add('active');
+  });
+
   // ---- Drawer ----
   var drawer = document.getElementById('drawer');
   var dScrim = document.getElementById('drawer-scrim');

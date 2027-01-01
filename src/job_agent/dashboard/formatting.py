@@ -84,9 +84,9 @@ def reason_parts(reasoning: str | None) -> dict[str, str]:
 
 
 # API-source jobs are applied by hand, so their "queued" state is never implied
-# by the list: it is the persistent "I opened this, now finish it" marker.
+# by the list (the pipeline queues them too): a persistent "apply by hand" marker.
 _MANUAL_LABELS = {
-    "queued": "Opened · manual apply",
+    "queued": "Manual apply",
     "approved": "Manual apply",
     "auto_approved": "Manual apply",
 }
