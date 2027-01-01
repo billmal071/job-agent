@@ -53,7 +53,14 @@
                             'failed': 'badge-red',
                             'withdrawn': 'badge-neutral'
                         } %}
-                        <span class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
+                        <span id="app-badge-{{ app.id }}" class="badge {{ status_map.get(app.status.value, 'badge-neutral') }}">{{ app.status.value|capitalize }}</span>
+                        <div id="app-error-{{ app.id }}" class="text-sm text-secondary" style="white-space: normal; overflow-wrap: anywhere;">
+                        {% if app.error_message %}
+                            {% if app.error_message|length > 120 %}
+                            <details><summary>{{ app.error_message|truncate(120) }}</summary>{{ app.error_message }}</details>
+                            {% else %}{{ app.error_message }}{% endif %}
+                        {% endif %}
+                        </div>
                     </td>
                     <td data-label="Applied">{{ (app.applied_at or app.created_at)|reltime }}</td>
                     <td data-label="Documents">
@@ -68,9 +75,22 @@
                         </div>
                     </td>
                     <td data-label="">
-                        {% if app.status.value in ('failed', 'withdrawn') %}
+                        {% if app.status.value == 'submitted' %}
                         <button class="btn btn-ghost btn-sm"
                                 hx-post="/applications/retry/{{ app.id }}"
+                                hx-vals='{"rev": "{{ app.updated_at.isoformat() }}", "reopen": "1", "checked": "1"}'
+                                hx-confirm="Reopen this application? Only do this if you checked the platform and nothing was actually submitted."
+                                hx-target="#retry-result-{{ app.id }}"
+                                hx-swap="innerHTML"
+                                title="Reopen after checking the platform">
+                            <i class="bi bi-unlock" aria-hidden="true"></i> Reopen
+                        </button>
+                        <div id="retry-result-{{ app.id }}"></div>
+                        {% elif app.status.value in ('failed', 'withdrawn') or (app.status.value == 'pending' and (app.error_message or '').startswith('Submitted but not confirmed')) %}
+                        <button class="btn btn-ghost btn-sm"
+                                hx-post="/applications/retry/{{ app.id }}"
+                                hx-vals='{"rev": "{{ app.updated_at.isoformat() }}"{% if (app.error_message or '').startswith('Submitted but not confirmed') %}, "checked": "1"{% endif %}}'
+                                {% if (app.error_message or '').startswith('Submitted but not confirmed') %}hx-confirm="This application may already have been submitted. Have you checked the platform and confirmed nothing was submitted?"{% endif %}
                                 hx-target="#retry-result-{{ app.id }}"
                                 hx-swap="innerHTML"
                                 title="Retry this application">

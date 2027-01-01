@@ -68,7 +68,10 @@ def test_retry_resets_failed_application():
             app = create_app(settings)
             app.config["TESTING"] = True
             with app.test_client() as client:
-                resp = client.post(f"/applications/retry/{app_id}")
+                from job_agent.db.models import Application
+
+                rev = session.get(Application, app_id).updated_at.isoformat()
+                resp = client.post(f"/applications/retry/{app_id}", data={"rev": rev})
                 assert resp.status_code == 200
                 assert b"Retrying" in resp.data
 

@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Page
 
+from job_agent.utils.logging import safe_url
 from job_agent.ai.screening import FormField, ScreeningAnswerer
 from job_agent.browser.humanizer import human_delay
 from job_agent.platforms.base import JobPosting
@@ -881,7 +882,7 @@ class ExternalATSApplicator:
 
         success = self._check_success()
         if not success:
-            log.warning("ats_submit_no_success_detected", url=self.page.url[:100])
+            log.warning("ats_submit_no_success_detected", url=safe_url(self.page.url))
         return success
 
     def _check_success(self) -> bool:

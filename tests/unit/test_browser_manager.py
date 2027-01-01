@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 from unittest.mock import MagicMock, patch
 
 
@@ -321,3 +322,19 @@ class TestContextManager:
             with mgr:
                 mock_start.assert_called_once()
             mock_close.assert_called_once()
+
+
+class TestLaunchFailureStopsDriver:
+    @patch("job_agent.browser.manager.apply_stealth")
+    @patch("job_agent.browser.manager.sync_playwright")
+    def test_driver_stopped_when_both_launches_fail(self, mock_sp, _st, tmp_path):
+        mock_pw = MagicMock()
+        mock_sp.return_value.start.return_value = mock_pw
+        mock_pw.chromium.launch.side_effect = [Exception("a"), Exception("b")]
+
+        mgr = BrowserManager(_settings(tmp_path))
+        with pytest.raises(Exception, match="b"):
+            mgr._start_playwright()
+
+        mock_pw.stop.assert_called_once()
+        assert mgr._playwright is None

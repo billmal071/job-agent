@@ -10,7 +10,11 @@ from job_agent.db.repository import JobRepository
 from sqlalchemy import select
 
 from job_agent.db.models import Job, JobStatus
-from job_agent.dashboard.routes.feed import STATUS_GROUPS, queue_counts
+from job_agent.dashboard.routes.feed import (
+    STATUS_GROUPS,
+    queue_counts,
+    selected_profile_id,
+)
 from job_agent.platforms.api.base import is_api_platform
 from job_agent.utils.logging import get_logger
 
@@ -37,7 +41,9 @@ def index():
     """Queue: the same jobs the feed counts as "Queued" (shared STATUS_GROUPS)."""
     session = get_session(current_app.config["SETTINGS"])
     try:
-        counts = queue_counts(session)
+        counts = queue_counts(
+            session, selected_profile_id(current_app.config["SETTINGS"])
+        )
         statuses = STATUS_GROUPS["queued"]
         ctx = {
             "f": {"bookmarked": False, "status": "queued"},
@@ -82,7 +88,9 @@ def summary(part: str):
         return "", 404
     session = get_session(current_app.config["SETTINGS"])
     try:
-        counts = queue_counts(session)
+        counts = queue_counts(
+            session, selected_profile_id(current_app.config["SETTINGS"])
+        )
         return render_template(
             f"queue/_{part}.html",
             queue_count=counts["queued"],

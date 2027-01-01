@@ -10,6 +10,27 @@ import sys
 import structlog
 
 _REDACTED = "[REDACTED]"
+
+
+def safe_url(url: str | None, limit: int = 120) -> str:
+    """URL reduced to scheme://host/path: no query string, fragment or userinfo.
+
+    Browser URLs can carry tokens in the query or fragment, so anything that
+    is logged or shown to the user goes through this first.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(str(url or ""))
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "[unparseable url]"
+    if not host:
+        return (str(url or "").split("?", 1)[0].split("#", 1)[0])[:limit]
+    return f"{parts.scheme}://{host}{port}{parts.path}"[:limit]
+
+
 _SECRET_PATTERNS = [
     # ?key=... / &api_key=... / token=... in URLs or messages
     re.compile(r"(?i)((?:[?&]|\b)(?:api[_-]?key|key|token|access_token)=)[^&\s'\"]+"),

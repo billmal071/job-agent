@@ -87,6 +87,11 @@ class LinkedInDriver(PlatformDriver):
             raise RuntimeError("Not logged in.")
         return self._applicator.apply(job, resume_path, cover_letter_path, answers)
 
+    @property
+    def last_apply_confirmed(self) -> bool:
+        """False when the last apply finished without a seen confirmation."""
+        return getattr(self._applicator, "last_apply_confirmed", True)
+
     def is_job_open(self, job: JobPosting) -> bool:
         if not self._applicator:
             raise RuntimeError("Not logged in.")

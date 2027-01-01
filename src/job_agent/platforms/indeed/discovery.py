@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from playwright.sync_api import Page
 
+from job_agent.utils.logging import safe_url
 from job_agent.browser.humanizer import human_delay
 from job_agent.db.models import Platform
 from job_agent.platforms.base import JobPosting, safe_text
@@ -78,7 +79,7 @@ class IndeedDiscovery:
             self.page.screenshot(path=str(screenshot_path / "indeed_no_results.png"))
             log.warning(
                 "indeed_no_job_cards",
-                url=self.page.url,
+                url=safe_url(self.page.url),
                 title=self.page.title(),
             )
             raise
@@ -170,7 +171,7 @@ class IndeedDiscovery:
         if not challenge_detected:
             return
 
-        log.warning("indeed_challenge_detected", url=self.page.url)
+        log.warning("indeed_challenge_detected", url=safe_url(self.page.url))
         try:
             self.page.wait_for_selector(SELECTORS.job_card, timeout=120000)
             log.info("indeed_challenge_resolved")
